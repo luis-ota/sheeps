@@ -34,7 +34,10 @@ impl std::fmt::Debug for WriterLock {
 
 impl Drop for WriterLock {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        // Chamada qualificada: o `unlock` inerente de `std::fs::File` só é
+        // estável desde 1.89 e o MSRV do workspace é 1.85. O lock aqui é o do
+        // trait `fs2::FileExt`, o mesmo usado em `try_lock_exclusive`.
+        let _ = fs2::FileExt::unlock(&self.file);
     }
 }
 
