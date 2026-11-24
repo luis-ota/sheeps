@@ -12,7 +12,6 @@ mod tui;
 use std::process::ExitCode;
 
 use clap::Parser;
-use sheeps_herdr::HerdrPort;
 
 use crate::cli::{Cli, Command};
 
@@ -49,7 +48,7 @@ fn greeting() {
     println!("Esta fase cria apenas a fundação do workspace; não há runtime,");
     println!("banco nem TUI ainda. Crates:");
     println!("  - sheeps-core    domínio independente");
-    println!("  - sheeps-herdr   adaptador do herdr-core (stub)");
+    println!("  - sheeps-herdr   porta do herdr-core (adaptador real pendente)");
     println!("  - sheeps-store   persistência SQLite (placeholder)");
     println!();
     println!("Experimente:");
@@ -77,10 +76,7 @@ fn doctor() {
         Err(err) => println!("  store:        erro inesperado: {err}"),
     }
 
-    match ctx.herdr.spawn(&[]) {
-        Err(err) => println!("  herdr-core:   não conectado — {err}"),
-        Ok(_) => println!("  herdr-core:   conectado (inesperado no scaffold)"),
-    }
+    println!("  herdr-core:   sem adaptador real nesta fase (nenhuma conexão tentada)");
 
     match paths::config_dir() {
         Some(dir) => println!("  config dir:   {} (não criado nesta fase)", dir.display()),

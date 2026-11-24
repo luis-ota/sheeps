@@ -49,53 +49,42 @@ pub trait HerdrPort {
     fn stop(&self, terminal: &TerminalRef) -> Result<(), HerdrError>;
 }
 
-/// Implementação nula usada no scaffold — toda operação falha de forma
-/// explícita, sem tocar no `hc`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct StubHerdr;
-
-impl HerdrPort for StubHerdr {
-    fn spawn(&self, _argv: &[String]) -> Result<TerminalRef, HerdrError> {
-        Err(HerdrError::Unavailable(
-            "spawn exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
-
-    fn send(&self, _terminal: &TerminalRef, _input: &str) -> Result<(), HerdrError> {
-        Err(HerdrError::Unavailable(
-            "send exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
-
-    fn read(&self, _terminal: &TerminalRef) -> Result<String, HerdrError> {
-        Err(HerdrError::Unavailable(
-            "read exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
-
-    fn wait(&self, _terminal: &TerminalRef) -> Result<TerminalStatus, HerdrError> {
-        Err(HerdrError::Unavailable(
-            "wait exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
-
-    fn stop(&self, _terminal: &TerminalRef) -> Result<(), HerdrError> {
-        Err(HerdrError::Unavailable(
-            "stop exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Double de teste: nenhum adaptador real é montado em produção.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct UnavailableHerdr;
+
+    impl HerdrPort for UnavailableHerdr {
+        fn spawn(&self, _argv: &[String]) -> Result<TerminalRef, HerdrError> {
+            Err(HerdrError::Unavailable("spawn sem runtime"))
+        }
+
+        fn send(&self, _terminal: &TerminalRef, _input: &str) -> Result<(), HerdrError> {
+            Err(HerdrError::Unavailable("send sem runtime"))
+        }
+
+        fn read(&self, _terminal: &TerminalRef) -> Result<String, HerdrError> {
+            Err(HerdrError::Unavailable("read sem runtime"))
+        }
+
+        fn wait(&self, _terminal: &TerminalRef) -> Result<TerminalStatus, HerdrError> {
+            Err(HerdrError::Unavailable("wait sem runtime"))
+        }
+
+        fn stop(&self, _terminal: &TerminalRef) -> Result<(), HerdrError> {
+            Err(HerdrError::Unavailable("stop sem runtime"))
+        }
+    }
+
     #[test]
-    fn stub_falha_explicitamente_no_spawn() {
-        let herdr = StubHerdr;
+    fn double_de_teste_falha_explicitamente_no_spawn() {
+        let herdr = UnavailableHerdr;
         let err = herdr
             .spawn(&["hc".to_owned()])
-            .expect_err("stub nunca conecta");
+            .expect_err("double nunca conecta");
         assert!(matches!(err, HerdrError::Unavailable(_)));
     }
 
