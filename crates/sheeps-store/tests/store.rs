@@ -435,7 +435,8 @@ fn terminal_binding_tem_um_ativo_por_tentativa_e_core_terminal_unico() {
     let bot_id = create_bot(&mut store, 100);
     let run_id = create_run(&mut store, bot_id, 100);
     let attempt_id = Ulid::new();
-    let attempt_event = event(Some(run_id), serde_json::json!({"to": "running"}), 101);
+    let mut attempt_event = event(Some(run_id), serde_json::json!({"to": "running"}), 101);
+    attempt_event.attempt_id = Some(attempt_id);
     let attempt = store
         .start_attempt(StartAttemptCommand {
             attempt_id,
