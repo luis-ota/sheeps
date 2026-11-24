@@ -1,7 +1,6 @@
 //! Loop de subscrição dedicada, com heartbeat, lag e reconexão.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -11,15 +10,17 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::sleep;
 use tracing::warn;
 
+use super::EventSubscription;
+use crate::capabilities::PROTOCOL_GENERATION;
 use crate::client::HerdrConfig;
 use crate::error::HerdrError;
-use super::EventSubscription;
-use crate::events::{EventUpdate, SnapshotCause, StreamSignal, event_from_wire,
-    hello_to_capabilities, terminal_from_wire,
+use crate::events::{
+    EventUpdate, SnapshotCause, StreamSignal, event_from_wire, hello_to_capabilities,
+    terminal_from_wire,
 };
 use crate::model::EventFilter;
 use crate::rpc::wire;
-use crate::rpc::{InboundMessage, MACHINE_LIST, RpcConnection, EVENTS_SUBSCRIBE, HELLO};
+use crate::rpc::{EVENTS_SUBSCRIBE, HELLO, InboundMessage, MACHINE_LIST, RpcConnection};
 use crate::transport::{Transport, stdio::StdioTransport};
 /// Inicia o subscriber dedicado.
 pub(crate) fn spawn(
@@ -52,16 +53,7 @@ async fn run(
             break;
         }
         epoch += 1;
-        match stream_once(
-            &config,
-            &filter,
-            epoch,
-            &events,
-            &signals,
-            &mut shutdown,
-        )
-        .await
-        {
+        match stream_once(&config, &filter, epoch, &events, &signals, &mut shutdown).await {
             Ok(()) => {
                 backoff = config.reconnect_backoff;
                 if *shutdown.borrow() {
@@ -73,9 +65,15 @@ async fn run(
                     break;
                 }
                 warn!(kind = err.kind(), "subscriber Herdr será reconectado");
-                let _ = signals.send(StreamSignal::Disconnected {
-                    error: format!("{err}"),
-                });
+                let signal = match &err {
+                    HerdrError::ReconcileRequired(reason) => StreamSignal::ReconcileRequired {
+                        reason: reason.clone(),
+                    },
+                    _ => StreamSignal::Disconnected {
+                        error: format!("{err}"),
+                    },
+                };
+                let _ = signals.send(signal);
             }
         }
         tokio::select! {
@@ -96,12 +94,12 @@ async fn stream_once(
 ) -> Result<(), HerdrError> {
     let transport = StdioTransport::spawn(
         &config.hc_program,
-        &connect_args(config),
+        &config.connect_args(),
         &config.connect_environment(),
         config.max_line_bytes,
     )?;
-    let connection =
-        RpcConnection::new(Arc::new(transport) as Arc<dyn Transport>, config.event_capacity);
+    let transport: Arc<dyn Transport> = Arc::new(transport);
+    let connection = RpcConnection::new(transport, config.event_capacity);
     let mut notifications = connection
         .take_notifications()
         .ok_or_else(|| HerdrError::Internal("canal de notificações indisponível".into()))?;
@@ -109,7 +107,11 @@ async fn stream_once(
     let result = async {
         let hello: wire::HelloResult = serde_json::from_value(
             connection
-                .request(HELLO, json!({"generation": 1, "framed": false}), config.request_timeout)
+                .request(
+                    HELLO,
+                    json!({"generation": PROTOCOL_GENERATION, "framed": false}),
+                    config.request_timeout,
+                )
                 .await?,
         )
         .map_err(|err| HerdrError::Internal(format!("hello inválido: {err}")))?;
@@ -214,7 +216,7 @@ async fn stream_once(
                 InboundMessage::Notification { method, params } => match method.as_str() {
                     "event" => {
                         let event = event_from_wire(params, capabilities.core_id(), &aliases)?;
-                        validate_next_seq(current_seq, event.seq, "evento")?;
+                        require_contiguous_seq(current_seq, event.seq, "evento")?;
                         if events
                             .try_send(EventUpdate::Event { epoch, event })
                             .is_err()
@@ -227,9 +229,11 @@ async fn stream_once(
                         current_seq += 1;
                     }
                     "heartbeat" => {
-                        let heartbeat: Heartbeat = serde_json::from_value(params)
-                            .map_err(|err| HerdrError::ReconcileRequired(format!("heartbeat inválido: {err}")))?;
-                        validate_next_seq(current_seq, heartbeat.seq, "heartbeat")?;
+                        let heartbeat: Heartbeat =
+                            serde_json::from_value(params).map_err(|err| {
+                                HerdrError::ReconcileRequired(format!("heartbeat inválido: {err}"))
+                            })?;
+                        require_forward_seq(current_seq, heartbeat.seq, "heartbeat")?;
                         if events
                             .try_send(EventUpdate::Heartbeat {
                                 epoch,
@@ -245,8 +249,9 @@ async fn stream_once(
                         current_seq = heartbeat.seq;
                     }
                     "missed" => {
-                        let missed: Missed = serde_json::from_value(params)
-                            .map_err(|err| HerdrError::ReconcileRequired(format!("missed inválido: {err}")))?;
+                        let missed: Missed = serde_json::from_value(params).map_err(|err| {
+                            HerdrError::ReconcileRequired(format!("missed inválido: {err}"))
+                        })?;
                         if missed.seq < current_seq {
                             return Err(HerdrError::ReconcileRequired(
                                 "missed com sequência regressiva".into(),
@@ -255,7 +260,9 @@ async fn stream_once(
                         let terminals = missed
                             .terminals
                             .into_iter()
-                            .map(|terminal| terminal_from_wire(terminal, capabilities.core_id(), &aliases))
+                            .map(|terminal| {
+                                terminal_from_wire(terminal, capabilities.core_id(), &aliases)
+                            })
                             .collect::<Result<Vec<_>, _>>()?;
                         if events
                             .try_send(EventUpdate::Snapshot {
@@ -291,25 +298,25 @@ async fn stream_once(
     result
 }
 
-fn connect_args(config: &HerdrConfig) -> Vec<OsString> {
-    let mut args = vec![OsString::from("connect"), OsString::from("--json")];
-    if let Some(session) = &config.session {
-        args.push(OsString::from("--session"));
-        args.push(OsString::from(session));
+fn require_contiguous_seq(current: u64, next: u64, source: &str) -> Result<(), HerdrError> {
+    if next == current + 1 {
+        return Ok(());
     }
-    args
+    if next <= current {
+        return Err(HerdrError::ReconcileRequired(format!(
+            "{source} duplicado ou regressivo: {next} <= {current}"
+        )));
+    }
+    Err(HerdrError::ReconcileRequired(format!(
+        "{source} com gap: esperado {}, recebido {next}",
+        current + 1
+    )))
 }
 
-fn validate_next_seq(current: u64, next: u64, source: &str) -> Result<(), HerdrError> {
+fn require_forward_seq(current: u64, next: u64, source: &str) -> Result<(), HerdrError> {
     if next < current {
         return Err(HerdrError::ReconcileRequired(format!(
             "{source} com sequência regressiva: {next} < {current}"
-        )));
-    }
-    if next > current + 1 {
-        return Err(HerdrError::ReconcileRequired(format!(
-            "{source} com gap: esperado {}, recebido {next}",
-            current + 1
         )));
     }
     Ok(())

@@ -278,9 +278,7 @@ impl ObservedCache {
         true
     }
 
-    fn require_terminal<'a>(
-        terminal: &'a Option<TerminalRef>,
-    ) -> Result<&'a TerminalRef, HerdrError> {
+    fn require_terminal(terminal: &Option<TerminalRef>) -> Result<&TerminalRef, HerdrError> {
         terminal
             .as_ref()
             .ok_or_else(|| HerdrError::ReconcileRequired("evento sem terminal".into()))
@@ -374,12 +372,7 @@ mod tests {
         let mut cache = ObservedCache::new("core", filter);
         cache.replace_snapshot(1, 0, vec![]).unwrap();
         let terminal = TerminalRef::local("core", "t1");
-        apply(
-            &mut cache,
-            1,
-            &terminal,
-            HerdrEvent::Created(record("t1")),
-        );
+        apply(&mut cache, 1, &terminal, HerdrEvent::Created(record("t1")));
         assert_eq!(cache.get(&terminal).unwrap().state, TerminalState::Live);
         apply(
             &mut cache,
@@ -521,8 +514,7 @@ mod tests {
         let mut cache = ObservedCache::new("core", filter);
         cache.replace_snapshot(1, 0, vec![]).unwrap();
         let terminal = TerminalRef::local("core", "t2");
-        let mut new_record = record("t2");
-        new_record.labels.clear();
+        let new_record = record("t2");
         apply(
             &mut cache,
             1,

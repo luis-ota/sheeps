@@ -18,6 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::error::HerdrError;
+use crate::rpc::JsonLinesDecoder;
 use crate::transport::Transport;
 
 /// Transporte plain JSONL sobre `hc connect`.
@@ -26,8 +27,7 @@ pub struct StdioTransport {
     child: StdMutex<Option<Child>>,
     stdin: Mutex<Option<tokio::process::ChildStdin>>,
     stdout: Mutex<Option<tokio::process::ChildStdout>>,
-    read_buffer: Mutex<Vec<u8>>,
-    max_line_bytes: usize,
+    decoder: Mutex<JsonLinesDecoder>,
     stderr_bytes: Arc<AtomicU64>,
 }
 
@@ -47,18 +47,21 @@ impl StdioTransport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|err| HerdrError::Unavailable(format!("não foi possível iniciar hc: {err}")))?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            HerdrError::Internal("hc connect não expôs stdin".into())
+        let mut child = command.spawn().map_err(|err| {
+            HerdrError::Unavailable(format!("não foi possível iniciar hc: {err}"))
         })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            HerdrError::Internal("hc connect não expôs stdout".into())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            HerdrError::Internal("hc connect não expôs stderr".into())
-        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| HerdrError::Internal("hc connect não expôs stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| HerdrError::Internal("hc connect não expôs stdout".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| HerdrError::Internal("hc connect não expôs stderr".into()))?;
         let stderr_bytes = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&stderr_bytes);
         tokio::spawn(async move {
@@ -79,8 +82,7 @@ impl StdioTransport {
             child: StdMutex::new(Some(child)),
             stdin: Mutex::new(Some(stdin)),
             stdout: Mutex::new(Some(stdout)),
-            read_buffer: Mutex::new(Vec::new()),
-            max_line_bytes,
+            decoder: Mutex::new(JsonLinesDecoder::new(max_line_bytes)),
             stderr_bytes,
         })
     }
@@ -93,12 +95,7 @@ impl StdioTransport {
 
 impl Drop for StdioTransport {
     fn drop(&mut self) {
-        if let Some(mut child) = self
-            .child
-            .lock()
-            .expect("child lock envenenado")
-            .take()
-        {
+        if let Some(mut child) = self.child.lock().expect("child lock envenenado").take() {
             let _ = child.start_kill();
         }
     }
@@ -130,31 +127,10 @@ impl Transport for StdioTransport {
         let stdout = stdout
             .as_mut()
             .ok_or_else(|| HerdrError::Transport("stdout de hc connect fechado".into()))?;
-        let mut read_buffer = self.read_buffer.lock().await;
+        let mut decoder = self.decoder.lock().await;
         loop {
-            if let Some(newline) = read_buffer.iter().position(|byte| *byte == b'\n') {
-                if newline > self.max_line_bytes {
-                    return Err(HerdrError::Transport(format!(
-                        "linha JSON-RPC excede {} bytes",
-                        self.max_line_bytes
-                    )));
-                }
-                let mut line: Vec<u8> = read_buffer.drain(..=newline).collect();
-                line.pop();
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
-                if line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-                return serde_json::from_slice(&line)
-                    .map_err(|err| HerdrError::Transport(format!("JSON-RPC inválido: {err}")));
-            }
-            if read_buffer.len() > self.max_line_bytes {
-                return Err(HerdrError::Transport(format!(
-                    "linha JSON-RPC excede {} bytes",
-                    self.max_line_bytes
-                )));
+            if let Some(message) = decoder.pop() {
+                return Ok(message);
             }
             let mut chunk = [0_u8; 8192];
             let read = stdout
@@ -162,23 +138,16 @@ impl Transport for StdioTransport {
                 .await
                 .map_err(|err| HerdrError::Transport(format!("leitura de hc connect: {err}")))?;
             if read == 0 {
-                return Err(HerdrError::Transport(if read_buffer.is_empty() {
-                    "hc connect encerrou (EOF)".into()
-                } else {
-                    "hc connect encerrou com linha JSON-RPC truncada".into()
-                }));
+                decoder.finish()?;
+                return Err(HerdrError::Transport("hc connect encerrou (EOF)".into()));
             }
-            read_buffer.extend_from_slice(&chunk[..read]);
+            decoder.push(&chunk[..read])?;
         }
     }
 
     async fn close(&self) -> Result<(), HerdrError> {
         *self.stdin.lock().await = None;
-        let child = self
-            .child
-            .lock()
-            .expect("child lock envenenado")
-            .take();
+        let child = self.child.lock().expect("child lock envenenado").take();
         if let Some(mut child) = child {
             let _ = child.start_kill();
             if tokio::time::timeout(Duration::from_secs(2), child.wait())

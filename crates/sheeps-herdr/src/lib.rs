@@ -5,9 +5,13 @@
 //! fatos do runtime e operações tipadas; não decide sucesso, aprovação,
 //! fila nem política do run.
 
+// Eventos carregam o registro completo devolvido pelo Core (`TerminalRecord`);
+// o cache é reconstruível e o tamanho do enum não está no caminho crítico.
+#![allow(clippy::large_enum_variant)]
+
 pub mod attach;
-pub mod capabilities;
 pub mod cancel;
+pub mod capabilities;
 pub mod client;
 pub mod error;
 pub mod events;
@@ -26,11 +30,11 @@ pub use events::{
 };
 
 pub use model::{
-    BlockedKind, CancelOutcome, CancelPolicy, ChildrenMode, EventFilter, ForegroundProcess,
-    InterruptEffect, InterruptOutcome, LabelPatch, MachineView, ProgramStatus, ReadRequest,
-    RunOwnership, SendOutcome, SendRequest, SpawnRequest, TerminalFilter, TerminalRead,
-    TerminalRecord, TerminalRef, TerminalSize, TerminalSnapshot, TerminalState, TerminalStatus,
-    WaitOutcome, WaitRequest,
+    ATTEMPT_LABEL, BOT_LABEL, BlockedKind, CancelOutcome, CancelPolicy, ChildrenMode, EventFilter,
+    ForegroundProcess, HERD_LABEL, InterruptEffect, InterruptOutcome, LabelPatch, MachineView,
+    ProgramStatus, RUN_LABEL, ReadRequest, RunOwnership, SHEEPS_MARKER, SPAWN_LABEL, SendOutcome,
+    SendRequest, SpawnRequest, TerminalFilter, TerminalRead, TerminalRecord, TerminalRef,
+    TerminalSize, TerminalSnapshot, TerminalState, TerminalStatus, WaitOutcome, WaitRequest,
 };
 pub use transport::fake::FakeTransport;
 pub use transport::stdio::StdioTransport;
@@ -74,8 +78,11 @@ pub trait HerdrPort: Send + Sync {
     ) -> Result<TerminalRecord, HerdrError>;
 
     /// Liga/desliga recuperação com shell novo.
-    async fn set_keep(&self, terminal: &TerminalRef, keep: bool)
-        -> Result<TerminalRecord, HerdrError>;
+    async fn set_keep(
+        &self,
+        terminal: &TerminalRef,
+        keep: bool,
+    ) -> Result<TerminalRecord, HerdrError>;
 
     /// Pressiona a tecla de parada; nunca escala para kill.
     async fn interrupt(
@@ -229,7 +236,8 @@ mod tests {
             Err(HerdrError::Unavailable(_))
         ));
         assert!(matches!(
-            stub.spawn(SpawnRequest::root(vec!["agent".into()], BTreeMap::new())).await,
+            stub.spawn(SpawnRequest::root(vec!["agent".into()], BTreeMap::new()))
+                .await,
             Err(HerdrError::Unavailable(_))
         ));
         let terminal = TerminalRef::local("core", "t1");

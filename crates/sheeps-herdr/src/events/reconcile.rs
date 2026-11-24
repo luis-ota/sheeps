@@ -9,9 +9,7 @@ use crate::capabilities::{
     CoreIdentity, HerdrCapabilities, SUPPORTED_CORE_VERSION, ValidationMode,
 };
 use crate::error::HerdrError;
-use crate::events::{
-    EventEnvelope, HerdrEvent, TerminalFinish, TerminalLoss,
-};
+use crate::events::{EventEnvelope, HerdrEvent, TerminalFinish, TerminalLoss};
 use crate::model::{
     BlockedKind, ForegroundProcess, MachineView, ProgramStatus, TerminalRecord, TerminalRef,
     TerminalSnapshot, TerminalState, TerminalStatus,
@@ -140,7 +138,11 @@ pub(crate) fn snapshot_from_wire(
     Ok(TerminalSnapshot {
         terminals,
         hidden_finished: snapshot.hidden_finished,
-        machines: snapshot.machines.into_iter().map(machine_from_wire).collect(),
+        machines: snapshot
+            .machines
+            .into_iter()
+            .map(machine_from_wire)
+            .collect(),
     })
 }
 

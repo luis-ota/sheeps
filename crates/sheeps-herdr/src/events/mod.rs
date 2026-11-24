@@ -16,9 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::HerdrError;
-use crate::model::{
-    ForegroundProcess, ProgramStatus, TerminalRecord, TerminalRef, TerminalState,
-};
+use crate::model::{ForegroundProcess, ProgramStatus, TerminalRecord, TerminalRef, TerminalState};
 
 /// Motivo de um snapshot autoritativo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,25 +201,21 @@ impl EventSubscription {
     /// Recebe a próxima atualização. Reconexão é automática; todo snapshot
     /// novo vem com uma época maior.
     pub async fn next(&mut self) -> Result<EventUpdate, HerdrError> {
-        loop {
-            tokio::select! {
-                biased;
-                event = self.events.recv() => {
-                    return event.ok_or_else(|| HerdrError::Transport("subscriber encerrou".into()));
-                }
-                signal = self.signals.recv() => {
-                    match signal {
-                        Some(StreamSignal::Lagged { skipped }) => {
-                            return Ok(EventUpdate::Lagged { skipped });
-                        }
-                        Some(StreamSignal::ReconcileRequired { reason }) => {
-                            return Ok(EventUpdate::ReconcileRequired { reason });
-                        }
-                        Some(StreamSignal::Disconnected { error }) => {
-                            return Ok(EventUpdate::Disconnected { error });
-                        }
-                        None => return Err(HerdrError::Transport("subscriber encerrou".into())),
+        tokio::select! {
+            biased;
+            event = self.events.recv() => {
+                event.ok_or_else(|| HerdrError::Transport("subscriber encerrou".into()))
+            }
+            signal = self.signals.recv() => {
+                match signal {
+                    Some(StreamSignal::Lagged { skipped }) => Ok(EventUpdate::Lagged { skipped }),
+                    Some(StreamSignal::ReconcileRequired { reason }) => {
+                        Ok(EventUpdate::ReconcileRequired { reason })
                     }
+                    Some(StreamSignal::Disconnected { error }) => {
+                        Ok(EventUpdate::Disconnected { error })
+                    }
+                    None => Err(HerdrError::Transport("subscriber encerrou".into())),
                 }
             }
         }
@@ -235,15 +229,9 @@ impl EventSubscription {
 
 #[derive(Debug)]
 pub(crate) enum StreamSignal {
-    Lagged {
-        skipped: u64,
-    },
-    ReconcileRequired {
-        reason: String,
-    },
-    Disconnected {
-        error: String,
-    },
+    Lagged { skipped: u64 },
+    ReconcileRequired { reason: String },
+    Disconnected { error: String },
 }
 
 /// Atualiza um registro sem inventar status a partir do exit.

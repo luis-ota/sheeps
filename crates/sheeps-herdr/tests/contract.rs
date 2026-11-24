@@ -2,16 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use serde_json::{Value, json};
+use tokio::sync::{Mutex, mpsc};
 
+use sheeps_herdr::transport::Transport;
 use sheeps_herdr::{
-    ApplyOutcome, AttachMode, BlockedKind, EventFilter, EventReducer, FakeTransport, HerdrClient,
-    HerdrConfig, HerdrPort, LabelPatch, ReadRequest, RunOwnership, SendRequest, SpawnRequest,
-    TerminalFilter, TerminalRef, TerminalState, TerminalStatus, WaitRequest,
-    event_from_wire,
+    ApplyOutcome, BlockedKind, EventFilter, EventReducer, HerdrClient, HerdrConfig, HerdrPort,
+    LabelPatch, ReadRequest, RunOwnership, SendRequest, SpawnRequest, TerminalFilter, TerminalRef,
+    TerminalState, TerminalStatus, WaitRequest, event_from_wire,
 };
 
 const FIXTURE_DIR: &str = "tests/fixtures/herdr/0.1.22";
@@ -30,6 +32,80 @@ fn fixture_lines(name: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Transporte que responde cada request com a resposta de mesmo ID da fixture.
+///
+/// Simula um Core que responde na hora; nunca entrega respostas antes do
+/// request correspondente, então a correlação por ID é exercitada de verdade.
+#[derive(Debug, Clone)]
+struct ScriptedTransport {
+    inner: Arc<ScriptedInner>,
+}
+
+#[derive(Debug)]
+struct ScriptedInner {
+    replies: StdMutex<BTreeMap<u64, Value>>,
+    inbound: Mutex<mpsc::UnboundedReceiver<Value>>,
+    inbound_tx: mpsc::UnboundedSender<Value>,
+    sent: StdMutex<Vec<Value>>,
+}
+
+impl ScriptedTransport {
+    fn from_fixture(name: &str) -> Self {
+        let replies: BTreeMap<u64, Value> = fixture_lines(name)
+            .into_iter()
+            .filter_map(|message| {
+                let id = message["id"].as_u64()?;
+                Some((id, message))
+            })
+            .collect();
+        let (inbound_tx, inbound) = mpsc::unbounded_channel();
+        Self {
+            inner: Arc::new(ScriptedInner {
+                replies: StdMutex::new(replies),
+                inbound: Mutex::new(inbound),
+                inbound_tx,
+                sent: StdMutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        self.inner.sent.lock().expect("sent lock").clone()
+    }
+}
+
+#[async_trait]
+impl Transport for ScriptedTransport {
+    async fn send(&self, message: Value) -> Result<(), sheeps_herdr::HerdrError> {
+        let id = message["id"].as_u64();
+        self.inner.sent.lock().expect("sent lock").push(message);
+        if let Some(id) = id {
+            let reply = self.inner.replies.lock().expect("replies lock").remove(&id);
+            if let Some(reply) = reply {
+                self.inner
+                    .inbound_tx
+                    .send(reply)
+                    .map_err(|_| sheeps_herdr::HerdrError::Transport("script encerrado".into()))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn recv(&self) -> Result<Value, sheeps_herdr::HerdrError> {
+        self.inner
+            .inbound
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| sheeps_herdr::HerdrError::Transport("script encerrado".into()))
+    }
+
+    async fn close(&self) -> Result<(), sheeps_herdr::HerdrError> {
+        Ok(())
+    }
+}
+
 fn ownership() -> RunOwnership {
     RunOwnership {
         herd_id: "herd-contract".into(),
@@ -40,12 +116,8 @@ fn ownership() -> RunOwnership {
     }
 }
 
-fn transport_with_fixture() -> FakeTransport {
-    let transport = FakeTransport::with_capacity(64);
-    for message in fixture_lines("contract.jsonl") {
-        transport.push_inbound(message);
-    }
-    transport
+fn transport_with_fixture() -> ScriptedTransport {
+    ScriptedTransport::from_fixture("contract.jsonl")
 }
 
 fn config() -> HerdrConfig {
@@ -60,7 +132,8 @@ fn config() -> HerdrConfig {
 async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_label_keep_interrupt_kill()
  {
     let transport = transport_with_fixture();
-    let client = HerdrClient::connect_with(config(), Arc::new(transport.clone()))
+    let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+    let client = HerdrClient::connect_with(config(), transport_ref)
         .await
         .expect("handshake com fixture");
 
@@ -74,7 +147,11 @@ async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_l
     let owner = ownership();
     let labels = owner.labels().unwrap();
     let spawn = SpawnRequest {
-        argv: vec!["/usr/bin/contract-agent".into(), "--task".into(), "fixed".into()],
+        argv: vec![
+            "/usr/bin/contract-agent".into(),
+            "--task".into(),
+            "fixed".into(),
+        ],
         cwd: Some("/workspace".into()),
         environment: BTreeMap::new(),
         labels,
@@ -91,7 +168,10 @@ async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_l
 
     let record = client.get(&terminal).await.expect("terminal.get válido");
     assert_eq!(record.turn, 1);
-    assert_eq!(record.status.as_ref().unwrap().state, TerminalStatus::Working);
+    assert_eq!(
+        record.status.as_ref().unwrap().state,
+        TerminalStatus::Working
+    );
     assert!(record.reported);
 
     let snapshot = client
@@ -134,10 +214,16 @@ async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_l
     assert_eq!(waited.turn, 2);
 
     let labeled = client
-        .set_labels(&terminal, LabelPatch::from(BTreeMap::from([("phase".into(), "review".into())])))
+        .set_labels(
+            &terminal,
+            LabelPatch::from(BTreeMap::from([("phase".into(), "review".into())])),
+        )
         .await
         .expect("terminal.label válido");
-    assert_eq!(labeled.labels.get("phase").map(String::as_str), Some("review"));
+    assert_eq!(
+        labeled.labels.get("phase").map(String::as_str),
+        Some("review")
+    );
 
     let kept = client
         .set_keep(&terminal, true)
@@ -156,7 +242,7 @@ async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_l
     assert_eq!(killed.reason.as_deref(), Some("killed"));
     assert_eq!(killed.signal, Some(15));
 
-    let sent = transport.sent().await;
+    let sent = transport.sent();
     let methods: Vec<_> = sent
         .iter()
         .map(|request| request["method"].as_str().expect("método").to_owned())
@@ -186,7 +272,10 @@ async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_l
     assert_eq!(sent[0]["params"]["framed"], false);
     assert_eq!(sent[2]["method"], "terminal.run");
     assert_eq!(sent[2]["params"]["no_parent"], true);
-    assert_eq!(sent[2]["params"]["labels"][sheeps_herdr::RUN_LABEL], owner.run_id);
+    assert_eq!(
+        sent[2]["params"]["labels"][sheeps_herdr::RUN_LABEL],
+        owner.run_id
+    );
     assert_eq!(sent[2]["params"]["size"], json!({"cols": 120, "rows": 40}));
 }
 
@@ -219,9 +308,15 @@ fn fixtures_openrpc_fixam_versao_e_metodos_obrigatorios() {
         "terminal.label",
         "events.subscribe",
     ] {
-        assert!(methods.contains(&required), "método obrigatório ausente: {required}");
+        assert!(
+            methods.contains(&required),
+            "método obrigatório ausente: {required}"
+        );
     }
-    assert!(methods.len() >= 36, "API 0.1.22 esperava pelo menos 36 métodos");
+    assert!(
+        methods.len() >= 36,
+        "API 0.1.22 esperava pelo menos 36 métodos"
+    );
 }
 
 #[test]
@@ -233,12 +328,9 @@ fn fixtures_de_evento_alimentam_o_reducer_sem_perder_eventos() {
     for line in lines.iter().skip(16) {
         match line["method"].as_str() {
             Some("event") => {
-                let event = event_from_wire(
-                    line["params"].clone(),
-                    "core-contract",
-                    &BTreeMap::new(),
-                )
-                .unwrap();
+                let event =
+                    event_from_wire(line["params"].clone(), "core-contract", &BTreeMap::new())
+                        .unwrap();
                 assert_eq!(
                     cache.apply(event).expect("evento válido"),
                     ApplyOutcome::Changed
@@ -258,7 +350,10 @@ fn fixtures_de_evento_alimentam_o_reducer_sem_perder_eventos() {
     let created = cache
         .get(&TerminalRef::local("core-contract", "t7"))
         .expect("created entrou no cache");
-    assert_eq!(created.status.as_ref().unwrap().state, TerminalStatus::Blocked);
+    assert_eq!(
+        created.status.as_ref().unwrap().state,
+        TerminalStatus::Blocked
+    );
     assert_eq!(
         created.status.as_ref().unwrap().kind,
         Some(BlockedKind::Question)

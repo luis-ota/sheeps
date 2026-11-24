@@ -291,7 +291,10 @@ pub struct TerminalSize {
 
 impl TerminalSize {
     /// Tamanho padrão do Sheeps, sem depender do default headless do Core.
-    pub const DEFAULT: Self = Self { cols: 120, rows: 40 };
+    pub const DEFAULT: Self = Self {
+        cols: 120,
+        rows: 40,
+    };
 
     /// Valida dimensões.
     pub fn validate(&self) -> Result<(), HerdrError> {
@@ -454,9 +457,9 @@ impl SpawnRequest {
         if let Some(name) = &self.name {
             let valid = !name.is_empty()
                 && name.len() <= 32
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte));
+                && name.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_.".contains(&byte)
+                });
             if !valid {
                 return Err(HerdrError::InvalidParams(
                     "nome deve ter 1..32 caracteres a-z, 0-9, - _ .".into(),
@@ -685,9 +688,8 @@ fn validate_label_value(key: &str, value: &str) -> Result<(), HerdrError> {
             ));
         }
         BOT_LABEL | RUN_LABEL | SPAWN_LABEL => {
-            ulid::Ulid::from_string(value).map_err(|_| {
-                HerdrError::InvalidParams(format!("{key} deve ser um ULID"))
-            })?;
+            ulid::Ulid::from_string(value)
+                .map_err(|_| HerdrError::InvalidParams(format!("{key} deve ser um ULID")))?;
         }
         ATTEMPT_LABEL => {
             let attempt: u32 = value.parse().map_err(|_| {
@@ -934,7 +936,10 @@ mod tests {
     fn ownership_valida_ulids_e_attempt() {
         let owner = ownership();
         let labels = owner.labels().unwrap();
-        assert_eq!(RunOwnership::from_labels(&labels).unwrap(), Some(owner.clone()));
+        assert_eq!(
+            RunOwnership::from_labels(&labels).unwrap(),
+            Some(owner.clone())
+        );
 
         let mut invalid = owner.clone();
         invalid.attempt = 0;

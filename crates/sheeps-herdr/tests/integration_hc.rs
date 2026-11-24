@@ -14,8 +14,7 @@ use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort, SUPPORTED_CORE_VERSION, 
 async fn contrato_com_hc_real_isolado() {
     let hc = std::env::var_os("HERDR_CONTRACT_HC").expect("HERDR_CONTRACT_HC define o hc fixado");
     let hc = PathBuf::from(hc);
-    let scratch =
-        std::env::temp_dir().join(format!("sheeps-hc-contract-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("sheeps-hc-contract-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("criar scratch");
 
     let mut environment = BTreeMap::new();
@@ -41,7 +40,9 @@ async fn contrato_com_hc_real_isolado() {
         ..HerdrConfig::default()
     };
     let client = HerdrClient::new(config);
-    let capabilities = client.connect().await.expect("hello com hc real");
+    let capabilities = HerdrPort::connect(&client)
+        .await
+        .expect("hello com hc real");
     assert_eq!(capabilities.protocol_generation, 1);
     let minimum = semver::Version::parse(SUPPORTED_CORE_VERSION).unwrap();
     let found = semver::Version::parse(&capabilities.core_version).unwrap();

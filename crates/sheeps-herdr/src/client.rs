@@ -14,9 +14,7 @@ use tracing::warn;
 use crate::HerdrPort;
 use crate::attach::{AttachMode, AttachPlan};
 use crate::cancel::{needs_kill, plan_tree};
-use crate::capabilities::{
-    HerdrCapabilities, PROTOCOL_GENERATION, ValidationMode,
-};
+use crate::capabilities::{HerdrCapabilities, PROTOCOL_GENERATION, ValidationMode};
 use crate::error::HerdrError;
 use crate::events::{
     EventSubscription, hello_to_capabilities, snapshot_from_wire, terminal_from_wire,
@@ -64,7 +62,8 @@ impl Default for HerdrConfig {
     fn default() -> Self {
         Self {
             hc_program: PathBuf::from("hc"),
-            session: std::env::var_os("HC_SESSION").map(|value| value.to_string_lossy().into_owned()),
+            session: std::env::var_os("HC_SESSION")
+                .map(|value| value.to_string_lossy().into_owned()),
             environment: BTreeMap::new(),
             request_timeout: Duration::from_secs(30),
             max_line_bytes: 8 * 1024 * 1024,
@@ -77,7 +76,7 @@ impl Default for HerdrConfig {
 }
 
 impl HerdrConfig {
-    fn connect_args(&self) -> Vec<OsString> {
+    pub(crate) fn connect_args(&self) -> Vec<OsString> {
         let mut args = vec![OsString::from("connect"), OsString::from("--json")];
         if let Some(session) = &self.session {
             args.push(OsString::from("--session"));
@@ -103,6 +102,7 @@ pub struct HerdrClient {
     capabilities: StdRwLock<Option<HerdrCapabilities>>,
     aliases: StdRwLock<BTreeMap<String, String>>,
     terminal_locks: Mutex<HashMap<TerminalRef, Arc<Mutex<()>>>>,
+    connect_lock: Mutex<()>,
 }
 
 impl HerdrClient {
@@ -114,6 +114,7 @@ impl HerdrClient {
             capabilities: StdRwLock::new(None),
             aliases: StdRwLock::new(BTreeMap::new()),
             terminal_locks: Mutex::new(HashMap::new()),
+            connect_lock: Mutex::new(()),
         }
     }
 
@@ -135,43 +136,20 @@ impl HerdrClient {
 
     /// Abre `hc connect`, faz `hello` e valida capacidades.
     pub async fn connect(&self) -> Result<HerdrCapabilities, HerdrError> {
-        if let Some(capabilities) = self
-            .capabilities
-            .read()
-            .expect("capabilities lock")
-            .clone()
-        {
-            if let Some(connection) = self.connection.read().await.clone() {
-                match connection.state().await {
+        let _connect_guard = self.connect_lock.lock().await;
+        if let Some(capabilities) = self.cached_capabilities() {
+            match self.existing_connection().await? {
+                Some(connection) => match connection.state().await {
                     "ready" | "reconciling" => return Ok(capabilities),
                     "ambiguous" | "lagged" => {
                         return Err(HerdrError::ReconcileRequired(
                             "resultado de operação anterior é incerto".into(),
                         ));
                     }
-                    _ => {
-                        if let Some(closed) = self.connection.write().await.take() {
-                            closed.close().await;
-                        }
-                        *self
-                            .capabilities
-                            .write()
-                            .expect("capabilities lock") = None;
-                        self.aliases.write().expect("aliases lock").clear();
-                    }
-                }
-            } else {
-                return Ok(capabilities);
+                    _ => self.close().await,
+                },
+                None => self.close().await,
             }
-        }
-        let _connect_guard = self.connection.write().await;
-        if let Some(capabilities) = self
-            .capabilities
-            .read()
-            .expect("capabilities lock")
-            .clone()
-        {
-            return Ok(capabilities);
         }
 
         let transport = StdioTransport::spawn(
@@ -180,10 +158,8 @@ impl HerdrClient {
             &self.config.connect_environment(),
             self.config.max_line_bytes,
         )?;
-        let connection = RpcConnection::new(
-            Arc::new(transport) as Arc<dyn Transport>,
-            self.config.event_capacity,
-        );
+        let transport: Arc<dyn Transport> = Arc::new(transport);
+        let connection = RpcConnection::new(transport, self.config.event_capacity);
         let (capabilities, aliases) = match Self::handshake(&connection, &self.config).await {
             Ok(result) => result,
             Err(err) => {
@@ -192,10 +168,7 @@ impl HerdrClient {
             }
         };
         *self.connection.write().await = Some(Arc::new(connection));
-        *self
-            .capabilities
-            .write()
-            .expect("capabilities lock") = Some(capabilities.clone());
+        *self.capabilities.write().expect("capabilities lock") = Some(capabilities.clone());
         *self.aliases.write().expect("aliases lock") = aliases;
         for warning in &capabilities.warnings {
             warn!(%warning, "aviso de compatibilidade do core");
@@ -268,9 +241,7 @@ impl HerdrClient {
             .await
     }
 
-    async fn existing_connection(
-        &self,
-    ) -> Result<Option<Arc<RpcConnection>>, HerdrError> {
+    async fn existing_connection(&self) -> Result<Option<Arc<RpcConnection>>, HerdrError> {
         let connection = self.connection.read().await.clone();
         let Some(connection) = connection else {
             return Ok(None);
@@ -281,17 +252,18 @@ impl HerdrClient {
         }
     }
 
+    fn cached_capabilities(&self) -> Option<HerdrCapabilities> {
+        self.capabilities.read().expect("capabilities lock").clone()
+    }
+
     fn current_capabilities(&self) -> Result<HerdrCapabilities, HerdrError> {
-        self.capabilities
-            .read()
-            .expect("capabilities lock")
-            .clone()
+        self.cached_capabilities()
             .ok_or_else(|| HerdrError::Unavailable("cliente não conectado".into()))
     }
 
     async fn resolve_address(&self, terminal: &TerminalRef) -> Result<String, HerdrError> {
         terminal.validate()?;
-        let capabilities = self.current_capabilities()?;
+        let capabilities = self.connect().await?;
         if terminal.core_id != capabilities.core_id() {
             return Err(HerdrError::Conflict(
                 "terminal pertence a outro core".into(),
@@ -315,7 +287,10 @@ impl HerdrClient {
         terminal_from_wire(terminal, capabilities.core_id(), &aliases)
     }
 
-    fn snapshot_from_wire(&self, snapshot: wire::ListResult) -> Result<TerminalSnapshot, HerdrError> {
+    fn snapshot_from_wire(
+        &self,
+        snapshot: wire::ListResult,
+    ) -> Result<TerminalSnapshot, HerdrError> {
         let capabilities = self.current_capabilities()?;
         let aliases = self.aliases.read().expect("aliases lock").clone();
         let snapshot = snapshot_from_wire(snapshot, capabilities.core_id(), &aliases)?;
@@ -352,8 +327,7 @@ impl HerdrClient {
         let record = self.get(terminal).await?;
         if !ownership.matches(&record.labels) {
             return Err(HerdrError::Conflict(format!(
-                "terminal {} mudou de run antes do cancelamento",
-                terminal
+                "terminal {terminal} mudou de run antes do cancelamento"
             )));
         }
         if !needs_kill(&record) {
@@ -367,15 +341,11 @@ impl HerdrClient {
         request: &SpawnRequest,
         original: HerdrError,
     ) -> Result<TerminalRef, HerdrError> {
-        let spawn_id = request
-            .labels
-            .get(SPAWN_LABEL)
-            .cloned()
-            .ok_or_else(|| {
-                HerdrError::ReconcileRequired(
-                    "spawn sem sheeps.spawn_id não pode ser reconciliado".into(),
-                )
-            })?;
+        let spawn_id = request.labels.get(SPAWN_LABEL).cloned().ok_or_else(|| {
+            HerdrError::ReconcileRequired(
+                "spawn sem sheeps.spawn_id não pode ser reconciliado".into(),
+            )
+        })?;
         let connection = self
             .existing_connection()
             .await?
@@ -419,7 +389,8 @@ impl HerdrClient {
     ) -> Result<WaitOutcome, HerdrError> {
         let capabilities = self.current_capabilities()?;
         let aliases = self.aliases.read().expect("aliases lock").clone();
-        let terminal = terminal_ref_from_address(capabilities.core_id(), &result.terminal, &aliases)?;
+        let terminal =
+            terminal_ref_from_address(capabilities.core_id(), &result.terminal, &aliases)?;
         if &terminal != expected {
             return Err(HerdrError::StatusMismatch(
                 "terminal.wait retornou outro terminal".into(),
@@ -474,12 +445,12 @@ impl crate::HerdrPort for HerdrClient {
         request.validate()?;
         let capabilities = self.connect().await?;
         capabilities.require_method(TERMINAL_RUN)?;
-        let on = if let Some(machine_id) = request
-            .machine_id
-            .as_ref()
-            .map(String::clone)
-            .or_else(|| request.parent.as_ref().and_then(|parent| parent.machine_id.clone()))
-        {
+        let on = if let Some(machine_id) = request.machine_id.clone().or_else(|| {
+            request
+                .parent
+                .as_ref()
+                .and_then(|parent| parent.machine_id.clone())
+        }) {
             Some(
                 self.aliases
                     .read()
@@ -615,7 +586,9 @@ impl crate::HerdrPort for HerdrClient {
         let _guard = lock.lock().await;
         let address = self.resolve_address(&request.terminal).await?;
         if request.caller.trim().is_empty() {
-            return Err(HerdrError::InvalidParams("caller não pode ser vazio".into()));
+            return Err(HerdrError::InvalidParams(
+                "caller não pode ser vazio".into(),
+            ));
         }
         let mut params = json!({
             "terminal": address,
@@ -670,16 +643,16 @@ impl crate::HerdrPort for HerdrClient {
         self.record_from_wire(wire)
     }
 
-    async fn set_keep(&self, terminal: &TerminalRef, keep: bool) -> Result<TerminalRecord, HerdrError> {
-        self.current_capabilities()?
-            .require_method(TERMINAL_KEEP)?;
+    async fn set_keep(
+        &self,
+        terminal: &TerminalRef,
+        keep: bool,
+    ) -> Result<TerminalRecord, HerdrError> {
+        self.current_capabilities()?.require_method(TERMINAL_KEEP)?;
         self.get_owned(terminal).await?;
         let address = self.resolve_address(terminal).await?;
         let value = self
-            .request(
-                TERMINAL_KEEP,
-                json!({"terminal": address, "keep": keep}),
-            )
+            .request(TERMINAL_KEEP, json!({"terminal": address, "keep": keep}))
             .await
             .map_err(|err| map_rpc_error(err, Some(terminal)))?;
         let wire: wire::TerminalWire = serde_json::from_value(value)
@@ -777,12 +750,16 @@ impl crate::HerdrPort for HerdrClient {
                     continue;
                 }
                 let has_live_child = ordered.iter().any(|child| {
-                    live.contains(&child.terminal) && child.parent.as_ref() == Some(&record.terminal)
+                    live.contains(&child.terminal)
+                        && child.parent.as_ref() == Some(&record.terminal)
                 });
                 if has_live_child || Instant::now() >= deadline {
                     continue;
                 }
-                match self.confirm_run_ownership(&record.terminal, &ownership).await {
+                match self
+                    .confirm_run_ownership(&record.terminal, &ownership)
+                    .await
+                {
                     Err(HerdrError::UnknownTerminal(_)) | Err(HerdrError::Finished) => {
                         already_finished.insert(record.terminal.clone());
                         continue;
@@ -793,7 +770,10 @@ impl crate::HerdrPort for HerdrClient {
                     }
                     Ok(()) => {}
                 }
-                match self.interrupt(&record.terminal, policy.interrupt_timeout).await {
+                match self
+                    .interrupt(&record.terminal, policy.interrupt_timeout)
+                    .await
+                {
                     Ok(_) => {
                         interrupted.insert(record.terminal.clone());
                     }
@@ -827,7 +807,10 @@ impl crate::HerdrPort for HerdrClient {
                 if !needs_kill(record) || Instant::now() >= deadline {
                     continue;
                 }
-                match self.confirm_run_ownership(&record.terminal, &ownership).await {
+                match self
+                    .confirm_run_ownership(&record.terminal, &ownership)
+                    .await
+                {
                     Err(HerdrError::UnknownTerminal(_)) | Err(HerdrError::Finished) => {
                         already_finished.insert(record.terminal.clone());
                         continue;
@@ -861,7 +844,7 @@ impl crate::HerdrPort for HerdrClient {
         if let Ok(ordered) = plan_tree(&effective, root, &ownership) {
             remaining = ordered
                 .into_iter()
-                .filter(|record| needs_kill(record))
+                .filter(needs_kill)
                 .map(|record| record.terminal)
                 .collect();
         } else {
@@ -907,7 +890,7 @@ impl crate::HerdrPort for HerdrClient {
             .machine_id
             .as_ref()
             .and_then(|id| self.aliases.read().expect("aliases lock").get(id).cloned());
-        AttachPlan::new(
+        AttachPlan::build(
             self.config.hc_program.clone(),
             self.config.session.as_deref(),
             terminal,

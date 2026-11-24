@@ -154,12 +154,11 @@ impl HerdrCapabilities {
             });
         }
 
-        let found = Version::parse(&self.core_version).map_err(|_| {
-            HerdrError::UnsupportedCoreVersion {
+        let found =
+            Version::parse(&self.core_version).map_err(|_| HerdrError::UnsupportedCoreVersion {
                 found: self.core_version.clone(),
                 minimum: SUPPORTED_CORE_VERSION.into(),
-            }
-        })?;
+            })?;
         let minimum =
             Version::parse(SUPPORTED_CORE_VERSION).expect("versão suportada é semver válida");
         if found < minimum {
@@ -198,8 +197,10 @@ mod tests {
 
     #[test]
     fn rejeita_geracao_diferente() {
-        let mut caps = HerdrCapabilities::default();
-        caps.protocol_generation = 2;
+        let caps = HerdrCapabilities {
+            protocol_generation: 2,
+            ..HerdrCapabilities::default()
+        };
         assert!(matches!(
             caps.validate(ValidationMode::Compatible),
             Err(HerdrError::UnsupportedProtocolGeneration { found: 2, .. })
@@ -208,8 +209,10 @@ mod tests {
 
     #[test]
     fn rejeita_versao_antiga_e_metodo_ausente() {
-        let mut caps = HerdrCapabilities::default();
-        caps.core_version = "0.1.21".into();
+        let caps = HerdrCapabilities {
+            core_version: "0.1.21".into(),
+            ..HerdrCapabilities::default()
+        };
         assert!(matches!(
             caps.validate(ValidationMode::Compatible),
             Err(HerdrError::UnsupportedCoreVersion { .. })
@@ -225,8 +228,10 @@ mod tests {
 
     #[test]
     fn modo_estrito_recusa_versao_nao_testada() {
-        let mut caps = HerdrCapabilities::default();
-        caps.core_version = "0.2.0".into();
+        let caps = HerdrCapabilities {
+            core_version: "0.2.0".into(),
+            ..HerdrCapabilities::default()
+        };
         caps.validate(ValidationMode::Compatible).unwrap();
         assert!(matches!(
             caps.validate(ValidationMode::Strict),

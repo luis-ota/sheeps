@@ -1,7 +1,7 @@
 //! Transporte determinístico para testes.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -15,7 +15,9 @@ use crate::transport::Transport;
 pub struct FakeTransport {
     inbound: Arc<Mutex<mpsc::Receiver<Value>>>,
     inbound_tx: mpsc::Sender<Value>,
-    outbound_tx: mpsc::Sender<Value>,
+    outbound_tx: mpsc::UnboundedSender<Value>,
+    #[allow(dead_code)]
+    outbound_rx: Arc<Mutex<mpsc::UnboundedReceiver<Value>>>,
     sent: Arc<Mutex<Vec<Value>>>,
     closed: Arc<AtomicBool>,
 }
@@ -29,11 +31,12 @@ impl FakeTransport {
     /// Cria um transporte com capacidade explícita.
     pub fn with_capacity(capacity: usize) -> Self {
         let (inbound_tx, inbound) = mpsc::channel(capacity.max(1));
-        let (outbound_tx, _) = mpsc::channel(capacity.max(1));
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
         Self {
             inbound: Arc::new(Mutex::new(inbound)),
             inbound_tx,
             outbound_tx,
+            outbound_rx: Arc::new(Mutex::new(outbound_rx)),
             sent: Arc::new(Mutex::new(Vec::new())),
             closed: Arc::new(AtomicBool::new(false)),
         }
@@ -71,8 +74,8 @@ impl Transport for FakeTransport {
         }
         self.sent.lock().await.push(message.clone());
         self.outbound_tx
-            .try_send(message)
-            .map_err(|_| HerdrError::Transport("saída do FakeTransport cheia".into()))
+            .send(message)
+            .map_err(|_| HerdrError::Transport("saída do FakeTransport fechada".into()))
     }
 
     async fn recv(&self) -> Result<Value, HerdrError> {

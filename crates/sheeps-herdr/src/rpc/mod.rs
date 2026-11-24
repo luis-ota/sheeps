@@ -4,8 +4,8 @@ mod methods;
 pub mod wire;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -94,6 +94,7 @@ impl InboundMessage {
 #[derive(Debug)]
 pub(crate) struct JsonLinesDecoder {
     buffer: Vec<u8>,
+    messages: std::collections::VecDeque<Value>,
     max_line_bytes: usize,
 }
 
@@ -102,19 +103,19 @@ impl JsonLinesDecoder {
     pub(crate) fn new(max_line_bytes: usize) -> Self {
         Self {
             buffer: Vec::new(),
+            messages: std::collections::VecDeque::new(),
             max_line_bytes,
         }
     }
 
-    /// Alimenta bytes e retorna todas as linhas completas.
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>, HerdrError> {
+    /// Alimenta bytes; as linhas completas ficam disponíveis em `pop`.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), HerdrError> {
         self.buffer.extend_from_slice(bytes);
-        let mut messages = Vec::new();
         while let Some(newline) = self.buffer.iter().position(|byte| *byte == b'\n') {
             if newline > self.max_line_bytes {
                 return Err(HerdrError::Transport(format!(
-                    "linha JSON-RPC excede {max_line_bytes} bytes",
-                    max_line_bytes = self.max_line_bytes
+                    "linha JSON-RPC excede {} bytes",
+                    self.max_line_bytes
                 )));
             }
             let mut line: Vec<u8> = self.buffer.drain(..=newline).collect();
@@ -127,7 +128,7 @@ impl JsonLinesDecoder {
             }
             let value = serde_json::from_slice(&line)
                 .map_err(|err| HerdrError::Transport(format!("JSON-RPC inválido: {err}")))?;
-            messages.push(value);
+            self.messages.push_back(value);
         }
         if self.buffer.len() > self.max_line_bytes {
             return Err(HerdrError::Transport(format!(
@@ -135,7 +136,12 @@ impl JsonLinesDecoder {
                 self.max_line_bytes
             )));
         }
-        Ok(messages)
+        Ok(())
+    }
+
+    /// Próxima mensagem completa, se houver.
+    pub(crate) fn pop(&mut self) -> Option<Value> {
+        self.messages.pop_front()
     }
 
     /// Finaliza o stream; uma linha sem newline é considerada truncada.
@@ -240,7 +246,10 @@ impl RpcConnection {
     /// Assume resultado incerto e impede novos requests até reconciliar.
     pub(crate) async fn mark_ambiguous(&self) {
         let mut state = self.inner.state.lock().await;
-        if !matches!(*state, ConnectionState::Closed | ConnectionState::Disconnected) {
+        if !matches!(
+            *state,
+            ConnectionState::Closed | ConnectionState::Disconnected
+        ) {
             *state = ConnectionState::Ambiguous;
         }
     }
@@ -285,14 +294,13 @@ impl RpcConnection {
 
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
-        self.inner
-            .pending
-            .lock()
-            .await
-            .insert(id, Pending {
+        self.inner.pending.lock().await.insert(
+            id,
+            Pending {
                 method: method.to_owned(),
                 sender,
-            });
+            },
+        );
 
         let request = json!({
             "jsonrpc": "2.0",
@@ -303,10 +311,7 @@ impl RpcConnection {
 
         let result = tokio::time::timeout(timeout, async {
             let _writer = self.inner.write_lock.lock().await;
-            self.inner
-                .transport
-                .send(request)
-                .await?;
+            self.inner.transport.send(request).await?;
             drop(_writer);
             receiver.await.map_err(|_| {
                 HerdrError::Transport("reader JSON-RPC encerrou antes da resposta".into())
@@ -319,13 +324,13 @@ impl RpcConnection {
             Ok(Err(err)) => {
                 self.inner.pending.lock().await.remove(&id);
                 if matches!(err, HerdrError::Transport(_)) {
-                    *self.inner.state.lock().await = ConnectionState::Ambiguous;
+                    self.mark_ambiguous().await;
                 }
                 Err(err)
             }
             Err(_) => {
                 self.inner.pending.lock().await.remove(&id);
-                *self.inner.state.lock().await = ConnectionState::Ambiguous;
+                self.mark_ambiguous().await;
                 Err(HerdrError::Timeout {
                     method: method.to_owned(),
                     request_id: id,
@@ -454,12 +459,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn decoder_aceita_fragmentos_multiplas_linhas_e_utf8() {        let mut decoder = JsonLinesDecoder::new(1024);
-        assert!(decoder.push(br#"{"a":"x"#).unwrap().is_empty());
-        let messages = decoder.push("\"\u{e7}\"\n{\"b\":2}\r\n".as_bytes()).unwrap();
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0]["a"], "ç");
-        assert_eq!(messages[1]["b"], 2);
+    fn decoder_aceita_fragmentos_multiplas_linhas_e_utf8() {
+        let mut decoder = JsonLinesDecoder::new(1024);
+        // "ç" (U+00E7) dividido entre dois pushes: o split é por linha, não por UTF-8.
+        decoder.push(b"{\"a\":\"\xc3").unwrap();
+        assert!(decoder.pop().is_none());
+        decoder.push(b"\xa7\"}\n{\"b\":2}\r\n").unwrap();
+        let first = decoder.pop().unwrap();
+        let second = decoder.pop().unwrap();
+        assert_eq!(first["a"], "ç");
+        assert_eq!(second["b"], 2);
+        assert!(decoder.pop().is_none());
         decoder.finish().unwrap();
     }
 
@@ -485,29 +495,67 @@ mod tests {
         ));
     }
 
+    async fn wait_sent(transport: &FakeTransport, expected: usize) -> Vec<Value> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let sent = transport.sent().await;
+                if sent.len() >= expected {
+                    break sent;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("requests enviados a tempo")
+    }
+
+    fn request_id(sent: &[Value], method: &str) -> u64 {
+        sent.iter()
+            .find(|message| message["method"] == method)
+            .and_then(|message| message["id"].as_u64())
+            .expect("request enviado com id")
+    }
+
     #[tokio::test]
     async fn respostas_fora_de_ordem_e_notificacoes_intercaladas() {
         let transport = FakeTransport::new();
-        transport.push_inbound(json!({
-            "jsonrpc":"2.0","method":"event","params":{"seq":1}
-        }));
-        transport.push_inbound(json!({
-            "jsonrpc":"2.0","id":2,"result":{"second":true}
-        }));
-        transport.push_inbound(json!({
-            "jsonrpc":"2.0","id":1,"result":{"first":true}
-        }));
-        let connection = RpcConnection::new(Arc::new(transport.clone()) as Arc<dyn Transport>, 8);
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 8);
         let mut notifications = connection.take_notifications().unwrap();
 
         let first = tokio::spawn({
             let connection = connection.clone();
-            async move { connection.request("terminal.get", json!({}), Duration::from_secs(1)).await }
+            async move {
+                connection
+                    .request("terminal.get", json!({}), Duration::from_secs(5))
+                    .await
+            }
         });
         let second = tokio::spawn({
             let connection = connection.clone();
-            async move { connection.request("terminal.list", json!({}), Duration::from_secs(1)).await }
+            async move {
+                connection
+                    .request("terminal.list", json!({}), Duration::from_secs(5))
+                    .await
+            }
         });
+
+        let sent = wait_sent(&transport, 2).await;
+        let get_id = request_id(&sent, "terminal.get");
+        let list_id = request_id(&sent, "terminal.list");
+
+        transport.push_inbound(json!({
+            "jsonrpc":"2.0","method":"event","params":{"seq":1}
+        }));
+        let mut responses = vec![
+            (get_id, json!({"first":true})),
+            (list_id, json!({"second":true})),
+        ];
+        responses.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
+        for (id, result) in responses {
+            transport.push_inbound(json!({"jsonrpc":"2.0","id":id,"result":result}));
+        }
+
         assert_eq!(first.await.unwrap().unwrap()["first"], true);
         assert_eq!(second.await.unwrap().unwrap()["second"], true);
         assert_eq!(notifications.recv().await.unwrap()["seq"], 1);
@@ -517,13 +565,23 @@ mod tests {
     #[tokio::test]
     async fn id_desconhecido_e_ignorado() {
         let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 8);
+
         transport.push_inbound(json!({"jsonrpc":"2.0","id":99,"result":{}}));
-        transport.push_inbound(json!({"jsonrpc":"2.0","id":1,"result":{"ok":true}}));
-        let connection = RpcConnection::new(Arc::new(transport) as Arc<dyn Transport>, 8);
-        let result = connection
-            .request("terminal.list", json!({}), Duration::from_secs(1))
-            .await
-            .unwrap();
+        let request = {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                connection
+                    .request("terminal.list", json!({}), Duration::from_secs(5))
+                    .await
+            })
+        };
+
+        let sent = wait_sent(&transport, 1).await;
+        let id = request_id(&sent, "terminal.list");
+        transport.push_inbound(json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}));
+        let result = request.await.unwrap().unwrap();
         assert_eq!(result["ok"], true);
         connection.close().await;
     }
@@ -531,7 +589,8 @@ mod tests {
     #[tokio::test]
     async fn timeout_nao_repite_request_nao_idempotente() {
         let transport = FakeTransport::new();
-        let connection = RpcConnection::new(Arc::new(transport.clone()) as Arc<dyn Transport>, 8);
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 8);
         let err = connection
             .request(
                 "terminal.send",
@@ -555,17 +614,26 @@ mod tests {
     #[tokio::test]
     async fn erro_preserva_kind_hint_e_request_id() {
         let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 8);
+        let request = {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                connection
+                    .request("terminal.send", json!({}), Duration::from_secs(5))
+                    .await
+            })
+        };
+
+        let sent = wait_sent(&transport, 1).await;
+        let id = request_id(&sent, "terminal.send");
         transport.push_inbound(json!({
-            "jsonrpc":"2.0","id":1,"error":{
+            "jsonrpc":"2.0","id":id,"error":{
                 "code":-32000,"message":"livre","data":{"kind":"blocked","hint":"humano"}
             }
         }));
-        let connection = RpcConnection::new(Arc::new(transport) as Arc<dyn Transport>, 8);
-        let err = connection
-            .request("terminal.send", json!({}), Duration::from_secs(1))
-            .await
-            .unwrap_err();
-        match err {
+
+        match request.await.unwrap().unwrap_err() {
             HerdrError::Rpc {
                 code,
                 kind,
@@ -576,7 +644,7 @@ mod tests {
                 assert_eq!(code, -32000);
                 assert_eq!(kind, "blocked");
                 assert_eq!(hint.as_deref(), Some("humano"));
-                assert_eq!(request_id, 1);
+                assert_eq!(request_id, id);
             }
             other => panic!("erro inesperado: {other:?}"),
         }

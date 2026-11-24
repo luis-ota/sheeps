@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::HerdrError;
 use crate::model::{
-    HERD_LABEL, RUN_LABEL, SHEEPS_MARKER, RunOwnership, TerminalRecord, TerminalRef,
+    HERD_LABEL, RUN_LABEL, RunOwnership, SHEEPS_MARKER, TerminalRecord, TerminalRef,
     TerminalSnapshot,
 };
 
@@ -81,7 +81,7 @@ pub(crate) fn plan_tree(
         }
         for terminal in leaves {
             if let Some(record) = records.get(&terminal) {
-                ordered.push((*record).clone());
+                ordered.push((**record).clone());
             }
             remaining.remove(&terminal);
         }
@@ -97,9 +97,7 @@ pub(crate) fn needs_kill(record: &TerminalRecord) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{
-        ATTEMPT_LABEL, BOT_LABEL, SPAWN_LABEL, TerminalState,
-    };
+    use crate::model::{ATTEMPT_LABEL, BOT_LABEL, SPAWN_LABEL, TerminalState};
 
     fn ownership() -> RunOwnership {
         RunOwnership {
@@ -146,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn ordena_folhas_antes_dos_pais_e_inclui_outlive_parent() {
+    fn ordena_folhas_antes_dos_pais_e_exclui_outro_run() {
         let owner = ownership();
         let snapshot = TerminalSnapshot {
             terminals: vec![
@@ -159,18 +157,18 @@ mod tests {
             machines: vec![],
         };
         let plan = plan_tree(&snapshot, &TerminalRef::local("core", "t1"), &owner).unwrap();
-        let ids: Vec<_> = plan.iter().map(|record| record.terminal.terminal_id.as_str()).collect();
-        assert_eq!(ids, vec!["outsider", "t3", "t2", "t1"]);
+        let ids: Vec<_> = plan
+            .iter()
+            .map(|record| record.terminal.terminal_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["t3", "t2", "t1"]);
     }
 
     #[test]
     fn inclui_no_do_run_fora_da_arvore() {
         let owner = ownership();
         let snapshot = TerminalSnapshot {
-            terminals: vec![
-                record("t1", None, &owner),
-                record("t9", None, &owner),
-            ],
+            terminals: vec![record("t1", None, &owner), record("t9", None, &owner)],
             hidden_finished: 0,
             machines: vec![],
         };

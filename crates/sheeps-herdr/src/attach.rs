@@ -33,7 +33,7 @@ pub struct AttachPlan {
 
 impl AttachPlan {
     /// Monta o plano usando o endereço resolvido pelo Core.
-    pub fn new(
+    pub fn build(
         program: impl Into<PathBuf>,
         session: Option<&str>,
         terminal: &TerminalRef,
@@ -49,11 +49,8 @@ impl AttachPlan {
         }
         let address = terminal.address(machine_alias);
         let mut args = vec![OsString::from("attach"), OsString::from(address)];
-        match mode {
-            AttachMode::Active => {}
-            AttachMode::Observe => {
-                args.push(OsString::from("--observe"));
-            }
+        if mode == AttachMode::Observe {
+            args.push(OsString::from("--observe"));
         }
         if history_lines > 0 {
             args.push(OsString::from("--history"));
@@ -80,7 +77,7 @@ mod tests {
     #[test]
     fn attach_ativo_usa_endereco_e_sessao() {
         let terminal = TerminalRef::remote("core", "machine-id", "t7");
-        let plan = AttachPlan::new(
+        let plan = AttachPlan::build(
             "hc",
             Some("run-session"),
             &terminal,
@@ -89,8 +86,8 @@ mod tests {
             0,
         )
         .unwrap();
-        assert_eq!(plan.args[0], "attach");
-        assert_eq!(plan.args[1], "vps/t7");
+        assert_eq!(plan.args[0], OsString::from("attach"));
+        assert_eq!(plan.args[1], OsString::from("vps/t7"));
         assert_eq!(plan.environment["HC_SESSION"], "run-session");
         assert!(plan.inherit_stdio);
         assert!(plan.requires_tty);
@@ -99,18 +96,19 @@ mod tests {
     #[test]
     fn observe_adiciona_flags_sem_adivinhar_alias() {
         let terminal = TerminalRef::local("core", "t7");
-        let plan = AttachPlan::new(
-            "hc",
-            None,
-            &terminal,
-            None,
-            AttachMode::Observe,
-            50,
-        )
-        .unwrap();
-        assert_eq!(plan.args, vec!["attach", "t7", "--observe", "--history", "50"]);
+        let plan = AttachPlan::build("hc", None, &terminal, None, AttachMode::Observe, 50).unwrap();
+        assert_eq!(
+            plan.args,
+            vec![
+                OsString::from("attach"),
+                OsString::from("t7"),
+                OsString::from("--observe"),
+                OsString::from("--history"),
+                OsString::from("50"),
+            ]
+        );
         assert!(matches!(
-            AttachPlan::new(
+            AttachPlan::build(
                 "hc",
                 None,
                 &TerminalRef::remote("core", "machine-id", "t7"),
