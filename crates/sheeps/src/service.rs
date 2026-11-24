@@ -1,17 +1,15 @@
-//! Composition root placeholder: liga domínio (`sheeps-core`), adaptador
-//! (`sheeps-herdr`) e persistência (`sheeps-store`). Nenhum coordenador,
-//! runtime ou I/O real ainda.
+//! Composition root: liga domínio (`sheeps-core`) e persistência
+//! (`sheeps-store`). O adaptador do herdr-core ainda não existe, então
+//! nenhum runtime, coordenador ou I/O real é montado aqui.
 
 use std::path::PathBuf;
 
 use sheeps_core::config::SheepsConfig;
-use sheeps_herdr::StubHerdr;
 
-/// Contexto da aplicação montado com valores padrão (placeholder).
+/// Contexto da aplicação montado com valores padrão.
 #[derive(Debug)]
 pub struct AppContext {
     pub config: SheepsConfig,
-    pub herdr: StubHerdr,
     pub state_path: PathBuf,
 }
 
@@ -23,7 +21,6 @@ impl Default for AppContext {
         tracing::debug!(?state_path, "caminho de estado (placeholder)");
         Self {
             config: SheepsConfig::default(),
-            herdr: StubHerdr,
             state_path,
         }
     }
