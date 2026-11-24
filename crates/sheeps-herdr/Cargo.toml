@@ -1,13 +1,20 @@
 [package]
 name = "sheeps-herdr"
-description = "Adaptador do herdr-core (hc) para o Sheeps — porta de domínio, sem runtime nesta fase"
+description = "Cliente JSON-RPC/stdio do herdr-core (hc) e porta de domínio do Sheeps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
 [dependencies]
+async-trait = "0.1"
+semver = "1.0"
+serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process", "sync", "time"] }
+tracing = { workspace = true }
+ulid = { workspace = true }
 
 [lints]
 workspace = true
