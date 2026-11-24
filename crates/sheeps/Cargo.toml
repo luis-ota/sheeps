@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [[bin]]
-name = "sheeps"
+name = "sheep"
 path = "src/main.rs"
 
 [dependencies]
@@ -15,11 +15,25 @@ sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
 clap = { workspace = true }
-tokio = { workspace = true }
+clap_complete = "=4.6.12"
+tokio = { workspace = true, features = ["net", "io-util", "time", "process", "signal", "sync"] }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 directories = { workspace = true }
 tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+schemars = { workspace = true }
+thiserror = { workspace = true }
+ulid = { workspace = true }
+fs2 = "0.4"
+sha2 = "0.10"
+hex = "0.4"
+humantime = "2.2"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
