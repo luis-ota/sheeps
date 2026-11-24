@@ -13,7 +13,8 @@ use ulid::Ulid;
 use crate::StoreError;
 use crate::connection::{
     acquire_writer_lock, check_sqlite_version, now_ms, prepare_database_path, schema_version,
-    set_private_permissions, sync_directory, sync_file, validate_database,
+    set_private_directory_permissions, set_private_permissions, sync_directory, sync_file,
+    validate_database,
 };
 use crate::migrations::SCHEMA_VERSION;
 use crate::model::RestoreInfo;
@@ -93,7 +94,9 @@ fn prepare_backup_directory(directory: &Path) -> Result<PathBuf, StoreError> {
         builder.mode(0o700);
     }
     builder.create(directory).map_err(StoreError::from_io)?;
-    directory.canonicalize().map_err(StoreError::from_io)
+    let canonical = directory.canonicalize().map_err(StoreError::from_io)?;
+    set_private_directory_permissions(&canonical)?;
+    Ok(canonical)
 }
 
 fn reserve_private_file(path: &Path) -> Result<(), StoreError> {

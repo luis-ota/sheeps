@@ -7,7 +7,8 @@ use rusqlite::Connection;
 use crate::StoreError;
 use crate::connection::{
     acquire_writer_lock, count_expired_inflight, initialize_meta, now_ms, open_writer_connection,
-    prepare_database_path, recover_expired_leases, validate_database,
+    prepare_database_path, recover_expired_leases, set_private_directory_permissions,
+    validate_database,
 };
 use crate::health::{self, HealthReport};
 use crate::model::OpenReport;
@@ -114,6 +115,7 @@ fn prepare_herd_subdirectories(directory: &Path) -> Result<(), StoreError> {
         builder
             .create(directory.join(name))
             .map_err(StoreError::from_io)?;
+        set_private_directory_permissions(&directory.join(name))?;
     }
     Ok(())
 }

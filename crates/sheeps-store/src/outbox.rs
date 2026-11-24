@@ -232,8 +232,8 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        if let Some(existing) = existing {
-            if existing != receipt.request_hash.as_str() {
+        if let Some(existing) = existing.as_ref() {
+            if existing.as_str() != receipt.request_hash.as_str() {
                 return Err(StoreError::IdempotencyConflict {
                     scope: receipt.consumer,
                     key: receipt.key,

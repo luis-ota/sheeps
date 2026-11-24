@@ -99,6 +99,35 @@ fn caminho_unicode_e_permissoes_privadas() {
     assert!(ReaderStore::open(path).is_ok());
 }
 
+#[cfg(unix)]
+#[test]
+fn abertura_restringe_permissoes_de_diretorios_existentes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let herd = root.path().join("herd");
+    std::fs::create_dir(&herd).unwrap();
+    std::fs::set_permissions(&herd, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let store = Store::open(herd.join("state.sqlite3")).unwrap();
+
+    assert_eq!(
+        std::fs::metadata(&herd).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    for name in ["artifacts", "backups"] {
+        assert_eq!(
+            std::fs::metadata(herd.join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    drop(store);
+}
+
 #[test]
 fn migrations_reabrem_idempotentemente_e_reader_rejeita_schema_futuro() {
     let directory = tempfile::tempdir().unwrap();

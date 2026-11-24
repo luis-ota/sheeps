@@ -102,6 +102,7 @@ pub(crate) fn prepare_database_path(path: &Path) -> Result<PathBuf, StoreError> 
     builder.create(parent).map_err(StoreError::from_io)?;
 
     let canonical_parent = parent.canonicalize().map_err(StoreError::from_io)?;
+    set_private_directory_permissions(&canonical_parent)?;
     Ok(canonical_parent.join(file_name))
 }
 
@@ -248,6 +249,18 @@ pub(crate) fn set_private_permissions(path: &Path) -> Result<(), StoreError> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(StoreError::from_io)?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+pub(crate) fn set_private_directory_permissions(path: &Path) -> Result<(), StoreError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
             .map_err(StoreError::from_io)?;
     }
     #[cfg(not(unix))]
