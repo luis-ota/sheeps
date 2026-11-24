@@ -7,7 +7,7 @@ use std::num::NonZeroU16;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use sheeps_core::model::{BotId, RunId};
+use sheeps_core::ids::{BotId, RunId};
 use sheeps_herdr::TerminalStatus;
 
 #[cfg(test)]

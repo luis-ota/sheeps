@@ -87,7 +87,7 @@ fn request_tx(
         event.run_id = Some(command.run_id);
     }
     if event.run_id != Some(command.run_id)
-        || event.kind != sheeps_core::events::EventKind::ApprovalRequested
+        || event.kind != crate::model::EventKind::ApprovalRequested
     {
         return Err(StoreError::Conflict(
             "evento de aprovação inválido".to_owned(),

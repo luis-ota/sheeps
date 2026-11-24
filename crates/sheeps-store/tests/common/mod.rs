@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
-use sheeps_core::events::{DomainEvent, EventKind};
-use sheeps_core::model::{BotId, RunId, RunState};
+use sheeps_store::model::{EventKind, StoredDomainEvent};
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_core::model::RunState;
 use sheeps_store::model::{
     CreateRunCommand, EventInput, NewBot, NewBotVersion, NewRun, OutboxDraft,
 };
@@ -112,8 +113,8 @@ pub fn create_run(store: &mut Store, bot_id: BotId, now: i64) -> RunId {
     run_id
 }
 
-pub fn domain_event(kind: EventKind, payload: serde_json::Value) -> DomainEvent {
-    DomainEvent {
+pub fn domain_event(kind: EventKind, payload: serde_json::Value) -> StoredDomainEvent {
+    StoredDomainEvent {
         event_id: Ulid::new(),
         kind,
         payload,

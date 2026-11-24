@@ -18,10 +18,11 @@ pub(crate) use runs::*;
 pub(crate) use settings::*;
 
 use rusqlite::OptionalExtension;
-use sheeps_core::events::EventKind;
-use sheeps_core::model::{BotId, RunId, RunState};
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_core::model::RunState;
 
 use crate::StoreError;
+use crate::model::EventKind;
 use crate::validation::{parse_json, validate_text, validate_ulid};
 
 pub(crate) fn parse_bot_id(raw: &str) -> Result<BotId, StoreError> {

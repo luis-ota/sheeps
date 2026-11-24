@@ -134,7 +134,7 @@ pub(crate) fn insert_artifact(
 
 pub(crate) fn list_artifacts(
     connection: &Connection,
-    run_id: sheeps_core::model::RunId,
+    run_id: sheeps_core::ids::RunId,
     limit: u32,
 ) -> Result<Vec<ArtifactRecord>, StoreError> {
     let limit = page_limit(limit)?;
@@ -163,7 +163,7 @@ impl Store {
 
     pub fn list_artifacts(
         &self,
-        run_id: sheeps_core::model::RunId,
+        run_id: sheeps_core::ids::RunId,
         limit: u32,
     ) -> Result<Vec<ArtifactRecord>, StoreError> {
         list_artifacts(self.connection(), run_id, limit)

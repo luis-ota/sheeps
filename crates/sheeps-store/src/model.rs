@@ -1,19 +1,49 @@
 //! Tipos da fronteira do store.
 //!
-//! `sheeps-core` ainda não possui os modelos completos de bot/run nem portas de
-//! persistência. Este módulo usa as identidades e estados já disponíveis em
-//! `sheeps-core` e mantém o restante como DTOs do adaptador, sem rusqlite.
+//! O domínio completo (agregados, portas e fatos tipados) vive em
+//! `sheeps-core`. Este módulo usa dele as identidades e estados e mantém o
+//! restante como DTOs do adaptador, sem rusqlite: o log `run_events` tem
+//! vocabulário próprio (ver `EventKind`), e o mapeamento do fato de domínio
+//! (`sheeps_core::DomainEvent`) para este vocabulário é do composition root.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use sheeps_core::events::{DomainEvent, EventKind};
-use sheeps_core::model::{BotId, RunId, RunState};
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_core::model::RunState;
 use ulid::Ulid;
 
 use crate::validation::Sha256Hash;
 
 pub type TimestampMs = i64;
+
+/// Vocabulário de fatos aceito pelo log `run_events` (contrato do schema).
+///
+/// É um subconjunto deliberado dos tipos do domínio: o store persiste a
+/// trilha de auditoria e a outbox; a decisão de qual fato de domínio vira
+/// qual entrada do log não é do store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    /// Estado de um run mudou.
+    RunStateChanged,
+    /// Aprovação solicitada a um humano.
+    ApprovalRequested,
+    /// Anotação livre no histórico do run.
+    Note,
+}
+
+/// Fato do log: identidade, tipo estável e payload JSON.
+///
+/// DTO do adaptador — não é `sheeps_core::DomainEvent` (que exige bot_id,
+/// correlation_id e payload tipado). O log guarda exatamente o que o schema
+/// persiste, para auditoria e replay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredDomainEvent {
+    pub event_id: Ulid,
+    pub kind: EventKind,
+    pub payload: serde_json::Value,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdempotencyKey {
@@ -224,7 +254,7 @@ pub struct EventInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredEvent {
     pub seq: i64,
-    pub event: DomainEvent,
+    pub event: StoredDomainEvent,
     pub run_id: Option<RunId>,
     pub attempt_id: Option<Ulid>,
     pub occurred_at_ms: TimestampMs,

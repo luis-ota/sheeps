@@ -3,7 +3,7 @@ mod common;
 use std::process::{Child, Command, Stdio};
 
 use common::*;
-use sheeps_core::model::RunId;
+use sheeps_core::ids::RunId;
 use sheeps_store::model::ClaimOutbox;
 use sheeps_store::{ReaderStore, Store};
 
@@ -70,8 +70,8 @@ fn kill_libera_lock_preserva_commit_e_recupera_claim_expirado() {
         .expect("filho não sinalizou prontidão dentro do timeout");
     assert!(line.starts_with("READY"), "handshake inválido: {line}");
     let fields: Vec<&str> = line.split_whitespace().collect();
-    let run_id = sheeps_core::model::RunId::parse(fields[1]).unwrap();
-    let bot_id = sheeps_core::model::BotId::parse(fields[2]).unwrap();
+    let run_id = sheeps_core::ids::RunId::parse(fields[1]).unwrap();
+    let bot_id = sheeps_core::ids::BotId::parse(fields[2]).unwrap();
     let outbox_id = ulid::Ulid::from_string(fields[3]).unwrap();
 
     // A existência do arquivo não é lock: a segunda abertura deve falhar.

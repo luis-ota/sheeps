@@ -1,5 +1,4 @@
 use rusqlite::{Connection, OptionalExtension};
-use sheeps_core::events::{DomainEvent, EventKind};
 
 use super::{
     find_optional, page_limit, parse_event_kind, parse_run_id, parse_ulid, require_row,
@@ -7,8 +6,8 @@ use super::{
 };
 use crate::StoreError;
 use crate::model::{
-    AuditDecision, AuditEventInput, AuditEventRecord, EventInput, RecordEventOutcome, StoredEvent,
-    TimelinePage,
+    AuditDecision, AuditEventInput, AuditEventRecord, EventInput, EventKind, RecordEventOutcome,
+    StoredDomainEvent, StoredEvent, TimelinePage,
 };
 use crate::validation::{json_text, parse_json, payload_hash, validate_text, validate_timestamp};
 use crate::writer::Store;
@@ -30,7 +29,7 @@ fn map_stored_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
         .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
     Ok(StoredEvent {
         seq: row.get(0)?,
-        event: DomainEvent {
+        event: StoredDomainEvent {
             event_id,
             kind,
             payload,
@@ -203,7 +202,7 @@ pub(crate) fn insert_event(
 
 pub(crate) fn timeline(
     connection: &Connection,
-    run_id: sheeps_core::model::RunId,
+    run_id: sheeps_core::ids::RunId,
     page: &TimelinePage,
 ) -> Result<Vec<StoredEvent>, StoreError> {
     require_row(
@@ -372,7 +371,7 @@ impl Store {
 
     pub fn timeline(
         &self,
-        run_id: sheeps_core::model::RunId,
+        run_id: sheeps_core::ids::RunId,
         page: &TimelinePage,
     ) -> Result<Vec<StoredEvent>, StoreError> {
         timeline(self.connection(), run_id, page)

@@ -2,8 +2,9 @@ mod common;
 
 use common::*;
 use rusqlite::Connection;
-use sheeps_core::events::EventKind;
-use sheeps_core::model::{BotId, RunId, RunState};
+use sheeps_store::model::EventKind;
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_core::model::RunState;
 use sheeps_store::backup::{BackupOptions, backup_database, restore_database};
 use sheeps_store::model::*;
 use sheeps_store::{ReaderStore, Store, StoreError};

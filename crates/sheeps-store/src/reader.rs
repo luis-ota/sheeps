@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
-use sheeps_core::model::{BotId, RunId};
+use sheeps_core::ids::{BotId, RunId};
 
 use crate::StoreError;
 use crate::connection::{open_reader_connection, prepare_reader_path};

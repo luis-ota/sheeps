@@ -8,7 +8,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-pub use sheeps_core::model::{BotId, RunId, RunState};
+pub use sheeps_core::ids::{BotId, RunId};
+pub use sheeps_core::model::RunState;
 
 /// Estado de apresentação. `Done` significa pronto/não visto, nunca sucesso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -1,5 +1,5 @@
 use rusqlite::Connection;
-use sheeps_core::model::BotId;
+use sheeps_core::ids::BotId;
 
 use super::{find_optional, page_limit, parse_bot_id, require_row, validate_optional_text};
 use crate::StoreError;

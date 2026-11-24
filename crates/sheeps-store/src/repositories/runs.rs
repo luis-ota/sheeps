@@ -117,7 +117,7 @@ pub(crate) fn insert_run(connection: &Connection, run: &NewRun) -> Result<RunRec
 
 pub(crate) fn get_run(
     connection: &Connection,
-    run_id: sheeps_core::model::RunId,
+    run_id: sheeps_core::ids::RunId,
 ) -> Result<RunRecord, StoreError> {
     let sql = format!("SELECT {RUN_COLUMNS} FROM runs WHERE run_id = ?1");
     let run = find_optional(connection, &sql, &[&run_id.to_string()], map_run)?;
@@ -183,7 +183,7 @@ pub(crate) fn run_state_text(state: RunState) -> &'static str {
     }
 }
 
-fn validate_event_run(event: &mut EventInput, run_id: sheeps_core::model::RunId) {
+fn validate_event_run(event: &mut EventInput, run_id: sheeps_core::ids::RunId) {
     if event.run_id.is_none() {
         event.run_id = Some(run_id);
     }
@@ -331,7 +331,7 @@ impl Store {
         }
     }
 
-    pub fn get_run(&self, run_id: sheeps_core::model::RunId) -> Result<RunRecord, StoreError> {
+    pub fn get_run(&self, run_id: sheeps_core::ids::RunId) -> Result<RunRecord, StoreError> {
         get_run(self.connection(), run_id)
     }
 
