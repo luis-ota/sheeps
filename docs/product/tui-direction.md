@@ -134,6 +134,8 @@ Ela deve ser a base da identidade das ovelhinhas:
 - badges de estado ficam ao lado, sem poluir a face;
 - variacoes de escala e expressao serao estudadas sem perder a silhueta.
 
+Previa terminal reutilizavel: [`docs/assets/sheep-faces.sh`](../assets/sheep-faces.sh). Execute com `./docs/assets/sheep-faces.sh` ou `./docs/assets/sheep-faces.sh --plain`.
+
 ## 7. Acessorios de referencia
 
 O usuario forneceu estes acessorios para variar a personalidade das ovelhas. Eles sao referencias visuais textuais, ainda sem implementacao.
