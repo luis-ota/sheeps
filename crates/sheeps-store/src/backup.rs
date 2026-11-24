@@ -330,7 +330,7 @@ fn apply_retention(
         }
         backups.push((manifest.created_at_ms, path, manifest_file));
     }
-    backups.sort_by(|left, right| right.0.cmp(&left.0));
+    backups.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     let now = now_ms();
     let max_age_ms = options
         .retain_max_age
