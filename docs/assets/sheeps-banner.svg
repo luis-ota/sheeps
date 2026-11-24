@@ -10,28 +10,30 @@
       <feGaussianBlur stdDeviation="12"/>
     </filter>
 
-    <!-- Exact 8x3 sheep face, drawn as terminal cells. -->
+    <!-- Exact 8x3 sheep face with the new skin-tone center. -->
     <g id="pixel-face" shape-rendering="crispEdges">
       <!-- ██▀▀▀▀██ -->
-      <rect x="0" y="0" width="2" height="1" fill="#FFF6D6"/>
-      <rect x="2" y="0" width="4" height="0.5" fill="#FFF6D6"/>
-      <rect x="6" y="0" width="2" height="1" fill="#FFF6D6"/>
+      <rect x="0" y="0" width="2" height="1" fill="#FCFCF8"/>
+      <rect x="2" y="0" width="4" height="1" fill="#E8BAA8"/>
+      <rect x="2" y="0" width="4" height="0.5" fill="#FCFCF8"/>
+      <rect x="6" y="0" width="2" height="1" fill="#FCFCF8"/>
 
-      <!-- █▄▀  ▀▄█ ; the two empty cells are pink cheeks. -->
-      <rect x="0" y="1" width="1" height="1" fill="#FFF6D6"/>
-      <rect x="1" y="1.5" width="1" height="0.5" fill="#FFF6D6"/>
+      <!-- █▄▀  ▀▄█ -->
+      <rect x="0" y="1" width="1" height="1" fill="#FCFCF8"/>
+      <rect x="1" y="1" width="6" height="1" fill="#E8BAA8"/>
+      <rect x="1" y="1.5" width="1" height="0.5" fill="#FCFCF8"/>
       <rect x="2" y="1" width="0.5" height="0.5" fill="#5B4536"/>
-      <rect x="3" y="1" width="2" height="1" fill="#F297A6"/>
       <rect x="5" y="1" width="0.5" height="0.5" fill="#5B4536"/>
-      <rect x="6" y="1.5" width="1" height="0.5" fill="#FFF6D6"/>
-      <rect x="7" y="1" width="1" height="1" fill="#FFF6D6"/>
+      <rect x="6" y="1.5" width="1" height="0.5" fill="#FCFCF8"/>
+      <rect x="7" y="1" width="1" height="1" fill="#FCFCF8"/>
 
-      <!-- ▀██▄▄██▀ ; mouth stays the same cream as the wool. -->
-      <rect x="0" y="2" width="0.5" height="0.5" fill="#7A7058"/>
-      <rect x="0.5" y="2" width="2" height="1" fill="#FFF6D6"/>
-      <rect x="2.5" y="2.5" width="2" height="0.5" fill="#FFF6D6"/>
-      <rect x="4.5" y="2" width="2" height="1" fill="#FFF6D6"/>
-      <rect x="6.5" y="2" width="0.5" height="0.5" fill="#7A7058"/>
+      <!-- ▀██▄▄██▀ ; mouth stays the same white as the wool. -->
+      <rect x="0" y="2" width="0.5" height="0.5" fill="#A5A8A4"/>
+      <rect x="0.5" y="2" width="2" height="1" fill="#FCFCF8"/>
+      <rect x="2.5" y="2" width="2" height="1" fill="#E8BAA8"/>
+      <rect x="2.5" y="2.5" width="2" height="0.5" fill="#FCFCF8"/>
+      <rect x="4.5" y="2" width="2" height="1" fill="#FCFCF8"/>
+      <rect x="6.5" y="2" width="0.5" height="0.5" fill="#A5A8A4"/>
     </g>
 
     <!--  ▄▀█▀▄ -->
@@ -72,28 +74,28 @@
     <text x="56" y="154" fill="#FFF6D6" font-size="76" font-weight="700" letter-spacing="-3">sheeps</text>
     <text x="60" y="196" fill="#EBEFE0" font-size="21">terminal control plane</text>
     <text x="60" y="226" fill="#92A491" font-size="21">for autonomous agent flocks</text>
-    <text x="60" y="278" fill="#7A7058" font-size="15">herdr executa · sheeps decide</text>
+    <text x="60" y="278" fill="#A5A8A4" font-size="15">herdr executa · sheeps decide</text>
   </g>
 
-  <!-- Pixel-art flock -->
-  <g transform="translate(704 108) scale(12)">
+  <!-- Pixel-art flock: terminal cells are rectangular, not square pixels. -->
+  <g transform="translate(704 92) scale(12 18)">
     <ellipse cx="4" cy="3.65" rx="5.2" ry="0.28" fill="#000000" opacity="0.22"/>
     <use href="#pixel-bow"/>
     <use href="#pixel-face"/>
   </g>
-  <text x="724" y="170" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">bow</text>
+  <text x="724" y="176" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">bow</text>
 
-  <g transform="translate(864 108) scale(12)">
+  <g transform="translate(864 92) scale(12 18)">
     <ellipse cx="4" cy="3.65" rx="5.2" ry="0.28" fill="#000000" opacity="0.22"/>
     <use href="#pixel-crown"/>
     <use href="#pixel-face"/>
   </g>
-  <text x="874" y="170" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">crown</text>
+  <text x="874" y="176" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">crown</text>
 
-  <g transform="translate(1024 108) scale(12)">
+  <g transform="translate(1024 92) scale(12 18)">
     <ellipse cx="4" cy="3.65" rx="5.2" ry="0.28" fill="#000000" opacity="0.22"/>
     <use href="#pixel-headphones"/>
     <use href="#pixel-face"/>
   </g>
-  <text x="1014" y="170" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">headphones</text>
+  <text x="1014" y="176" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">headphones</text>
 </svg>

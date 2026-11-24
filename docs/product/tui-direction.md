@@ -126,6 +126,7 @@ O usuario forneceu esta face compacta como direcao visual:
 Ela deve ser a base da identidade das ovelhinhas:
 
 - geometria fixa de **8 colunas por 3 linhas**;
+- celulas de terminal nao sao pixels quadrados: usar proporcao proxima de **1:1,6 a 1:2** ao traduzir para SVG ou canvas;
 - contorno claro representa a la;
 - espacos negativos formam os olhos;
 - area central sugere o focinho;
@@ -228,7 +229,7 @@ A animacao nunca deve ser a unica indicacao de estado. O texto do badge e obriga
 
 - fundo verde-escuro ou carvao, nao preto puro;
 - la creme para as ovelhas;
-- rosto marrom suave e bochechas rosadas;
+- rosto com pele clara e olhos escuros;
 - accent mint para foco e trabalho;
 - amarelo para aprovacoes;
 - coral para falhas;
@@ -254,9 +255,11 @@ Sim, e viavel colorir cada celula dos blocos que formam a ovelha. A TUI pode apl
 
 | Token | Hex | Uso |
 |---|---|---|
-| Wool | `#FFF6D6` | contorno e corpo da ovelha |
-| Face | `#5B4536` | olhos, focinho e detalhes escuros |
-| Blush | `#F297A6` | duas celulas entre os olhos, bochechas e lacos |
+| Wool | `#FCFCF8` | contorno e corpo da ovelha |
+| Face | `#5B4536` | olhos e detalhes escuros |
+| Skin | `#E8BAA8` | area central do rosto e focinho |
+| Blush | `#F297A6` | lacos e acessorios rosados |
+| Shadow | `#A5A8A4` | sombra suave dos blocos externos |
 | Mint | `#8BDDB5` | trabalho, foco e sucesso |
 | Honey | `#F6CD74` | aprovacao e atencao |
 | Coral | `#F08080` | falha e ajuda |
@@ -269,12 +272,12 @@ Sim, e viavel colorir cada celula dos blocos que formam a ovelha. A TUI pode apl
 ### Como colorir sem alterar a silhueta
 
 - `█` do contorno externo: **Wool**;
+- area central do rosto: fundo **Skin**;
 - os dois `▀` da segunda linha: **Face**, mantendo os olhos escuros;
-- as duas celulas vazias entre os olhos: fundo **Blush**, formando as bochechas;
 - o `▄▄` central da terceira linha: **Wool**, mesma cor do pelo;
-- focinho e detalhes escuros remanescentes: **Face**;
-- espacos vazios fora das bochechas: transparentes, deixando aparecer o fundo do painel;
-- bochechas e Bow: **Blush**;
+- blocos `▀` das extremidades: **Shadow**;
+- espacos vazios fora da area de pele: transparentes, deixando aparecer o fundo do painel;
+- Bow: **Blush**;
 - Flower: petalas rosadas e centro **Honey**;
 - Crown: **Honey** com detalhes claros;
 - Headphones: **Lavender** ou **Mint**;
@@ -344,11 +347,11 @@ O usuario forneceu um exemplo Python de rebanho animado. Ele serve como referenc
 
 ### Correcao de cor
 
-No exemplo, as bochechas ainda usam `blush` como foreground em dois espacos. Para aparecerem como pixels:
+Na nova versao, a area central do rosto usa **Skin** como cor de fundo. Nao e mais necessario pintar bochechas com `blush`:
 
 ```python
-bg_blush = '\x1b[48;2;242;151;166m'
-f"{wool}█▄{face}▀{bg_blush}  {bg}{face}▀{wool}▄█"
+bg_skin = '\x1b[48;2;232;186;168m'
+f"{wool}█▄{face}▀{bg_skin}  {face}▀{wool}▄█"
 ```
 
 ### Boas praticas para uma futura TUI
