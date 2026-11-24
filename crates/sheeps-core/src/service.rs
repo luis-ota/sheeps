@@ -12,7 +12,6 @@ use crate::ports::{Clock, IdGenerator, RuntimeObservation, StorePort, TerminalRe
 use crate::time::Timestamp;
 
 /// Composição de relógio e gerador de IDs injetados pelo binário.
-#[derive(Debug)]
 pub struct DomainService<'a> {
     /// Relógio lógico/real.
     clock: &'a dyn Clock,
@@ -140,7 +139,6 @@ impl<'a> DomainService<'a> {
         run_id: RunId,
     ) -> DomainResult<Attempt> {
         let now = self.clock.now();
-        let correlation_id = self.ids.correlation_id()?;
         let mut tx = store.transaction()?;
         let run = tx
             .load_run(run_id)?
@@ -412,7 +410,7 @@ pub enum RunCreation {
 
 impl RunCreation {
     /// Retorna o run, criado ou existente.
-    pub const fn into_run(self) -> Run {
+    pub fn into_run(self) -> Run {
         match self {
             Self::Created(run) | Self::Existing(run) => run,
         }
@@ -445,7 +443,7 @@ mod tests {
         MemoryStore::new()
     }
 
-    fn service(clock: &FixedClock, ids: &SequentialIdGenerator) -> DomainService<'_> {
+    fn service<'a>(clock: &'a FixedClock, ids: &'a mut SequentialIdGenerator) -> DomainService<'a> {
         DomainService::new(clock, ids)
     }
 
@@ -534,15 +532,14 @@ mod tests {
 
     #[test]
     fn transacao_abortada_nao_persiste_nada() {
-        let clock = FixedClock::new(Timestamp::from_millis(10));
-        let mut ids = SequentialIdGenerator::new();
         let mut store = store();
         insert_bot(&store);
+        let bot = store.load_bot(bot_id()).unwrap().unwrap();
         {
             let mut tx = store.transaction().unwrap();
             let run = Run::create(
                 crate::ids::RunId::from(ulid::Ulid::from_parts(1, 2)),
-                &store.load_bot(bot_id()).unwrap().unwrap(),
+                &bot,
                 new_run("key-abort"),
                 Timestamp::from_millis(1),
             )
@@ -560,7 +557,7 @@ mod tests {
         let mut ids = SequentialIdGenerator::new();
         let mut store = store();
         insert_bot(&store);
-        let mut runtime = ScriptedRuntime::new();
+        let runtime = ScriptedRuntime::new();
         let run = service(&clock, &mut ids)
             .create_run(&mut store, bot_id(), new_run("key-1"))
             .unwrap()
@@ -672,10 +669,10 @@ mod tests {
 
     #[test]
     fn runtime_scriptado_registra_chamadas() {
-        let mut runtime = ScriptedRuntime::new();
+        let runtime = ScriptedRuntime::new();
         runtime.push_observation(RuntimeObservation::new(RuntimeStatus::Lost));
         let terminal = TerminalRef::new("term-1", None).unwrap();
-        let observed = runtime.observe(&terminal).unwrap();
+        let observed = crate::ports::RuntimePort::observe(&runtime, &terminal).unwrap();
         assert_eq!(observed.status, RuntimeStatus::Lost);
         assert_eq!(runtime.calls.lock().unwrap().len(), 1);
     }

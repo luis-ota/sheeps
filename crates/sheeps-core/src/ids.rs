@@ -12,7 +12,9 @@ use ulid::Ulid;
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
         #[serde(transparent)]
         pub struct $name(Ulid);
 
@@ -47,24 +49,42 @@ macro_rules! id_type {
     };
 }
 
-id_type!(/// Identidade persistente de um bot.
-    BotId);
-id_type!(/// Identidade de uma execução de uma tarefa.
-    RunId);
-id_type!(/// Identidade de uma tentativa de execução.
-    AttemptId);
-id_type!(/// Identidade de um pedido de aprovação.
-    ApprovalId);
-id_type!(/// Identidade de um artefato produzido por um run.
-    ArtifactId);
-id_type!(/// Identidade de uma memória persistente.
-    MemoryId);
-id_type!(/// Identidade de um gatilho recorrente ou manual.
-    ScheduleId);
-id_type!(/// Identidade de um fato append-only.
-    EventId);
-id_type!(/// Correlaciona operações e eventos sem carregar conteúdo sensível.
-    CorrelationId);
+id_type!(
+    /// Identidade persistente de um bot.
+    BotId
+);
+id_type!(
+    /// Identidade de uma execução de uma tarefa.
+    RunId
+);
+id_type!(
+    /// Identidade de uma tentativa de execução.
+    AttemptId
+);
+id_type!(
+    /// Identidade de um pedido de aprovação.
+    ApprovalId
+);
+id_type!(
+    /// Identidade de um artefato produzido por um run.
+    ArtifactId
+);
+id_type!(
+    /// Identidade de uma memória persistente.
+    MemoryId
+);
+id_type!(
+    /// Identidade de um gatilho recorrente ou manual.
+    ScheduleId
+);
+id_type!(
+    /// Identidade de um fato append-only.
+    EventId
+);
+id_type!(
+    /// Correlaciona operações e eventos sem carregar conteúdo sensível.
+    CorrelationId
+);
 
 #[cfg(test)]
 mod tests {

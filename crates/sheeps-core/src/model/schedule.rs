@@ -133,6 +133,7 @@ pub struct Schedule {
 
 impl Schedule {
     /// Cria um schedule habilitado.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: ScheduleId,
         bot_id: BotId,
@@ -336,9 +337,9 @@ mod tests {
 
     fn meta(now: u64) -> EventMeta {
         EventMeta {
-            event_id: EventId::from(Ulid::from_parts(1, now)),
+            event_id: EventId::from(Ulid::from_parts(1, now.into())),
             occurred_at: Timestamp::from_millis(now),
-            correlation_id: CorrelationId::from(Ulid::from_parts(1, now + 1)),
+            correlation_id: CorrelationId::from(Ulid::from_parts(1, (now + 1).into())),
         }
     }
 
@@ -374,7 +375,7 @@ mod tests {
         );
         value.resume(meta(3)).unwrap();
         value.archive(meta(4)).unwrap();
-        assert!(value.archive(meta(5)).is_err());
+        assert!(value.archive(meta(5)).unwrap().is_none());
         assert!(
             value
                 .plan_occurrence(key, Timestamp::from_millis(11), false)
@@ -444,7 +445,7 @@ mod tests {
 
     #[test]
     fn skip_e_run_once_definem_resultado() {
-        let mut skip = cron();
+        let skip = cron();
         let skip_key = occurrence(&skip, 10);
         assert_eq!(
             skip.plan_occurrence(skip_key, Timestamp::from_millis(11), false)

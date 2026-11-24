@@ -53,6 +53,7 @@ pub struct Artifact {
 
 impl Artifact {
     /// Cria um artefato garantindo que o attempt pertence ao run.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: ArtifactId,
         run: &Run,

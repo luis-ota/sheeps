@@ -13,7 +13,7 @@ use crate::policy::PolicySnapshot;
 use crate::time::Timestamp;
 
 /// Limites opcionais de execução; quando presentes são positivos.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunLimits {
     /// Timeout total em milissegundos.
@@ -22,16 +22,6 @@ pub struct RunLimits {
     pub max_cost_micros: Option<u64>,
     /// Máximo de tokens.
     pub max_tokens: Option<u64>,
-}
-
-impl Default for RunLimits {
-    fn default() -> Self {
-        Self {
-            timeout_ms: None,
-            max_cost_micros: None,
-            max_tokens: None,
-        }
-    }
 }
 
 impl RunLimits {
@@ -175,6 +165,7 @@ pub struct Bot {
 
 impl Bot {
     /// Cria um bot validado.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: BotId,
         name: String,
@@ -237,6 +228,7 @@ impl Bot {
     }
 
     /// Atualiza a configuração sem alterar runs históricos.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         name: String,

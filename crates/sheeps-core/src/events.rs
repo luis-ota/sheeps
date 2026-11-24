@@ -9,8 +9,8 @@ use crate::model::approval::ApprovalScope;
 use crate::model::artifact::ArtifactKind;
 use crate::model::attempt::FinishReason;
 use crate::model::memory::{MemoryKind, MemoryOrigin, MemoryScope, Verification};
-use crate::model::run::{RunState, RunTrigger};
-use crate::model::schedule::{ScheduleState, ScheduleTrigger};
+use crate::model::run::RunState;
+use crate::model::schedule::{RunTrigger, ScheduleState};
 use crate::model::{HumanId, ReasonCode};
 use crate::policy::{Action, PolicyVersion};
 use crate::time::Timestamp;
@@ -374,7 +374,7 @@ mod tests {
     use ulid::Ulid;
 
     fn id<T: From<Ulid>>(value: u64) -> T {
-        T::from(Ulid::from_parts(1, value))
+        T::from(Ulid::from_parts(1, value.into()))
     }
 
     #[test]

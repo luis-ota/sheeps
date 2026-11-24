@@ -33,7 +33,7 @@ pub enum MemoryKind {
 }
 
 /// Origem sem conteúdo sensível.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum MemoryOrigin {
     /// Humano.
@@ -104,6 +104,7 @@ impl std::fmt::Debug for Memory {
 
 impl Memory {
     /// Cria uma memória. Origem externa nasce não verificada.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: MemoryId,
         scope: MemoryScope,
@@ -134,15 +135,13 @@ impl Memory {
             updated_at: now,
             archived_at: None,
         };
-        let bot_id = match scope {
-            MemoryScope::Bot(bot_id) => bot_id,
-        };
+        let MemoryScope::Bot(bot_id) = scope;
         let event = DomainEvent::new(
             EventPayload::MemoryRecorded {
                 memory_id: memory.id,
                 scope: memory.scope,
                 kind: memory.kind,
-                origin: memory.origin,
+                origin: memory.origin.clone(),
                 confidence: memory.confidence.as_u8(),
                 verification: memory.verification,
             },
@@ -200,9 +199,7 @@ impl Memory {
         }
         self.verification = verification;
         self.updated_at = now;
-        let bot_id = match self.scope {
-            MemoryScope::Bot(bot_id) => bot_id,
-        };
+        let MemoryScope::Bot(bot_id) = self.scope;
         Ok(Some(DomainEvent::new(
             EventPayload::MemoryVerified {
                 memory_id: self.id,
@@ -229,9 +226,7 @@ impl Memory {
         }
         self.archived_at = Some(now);
         self.updated_at = now;
-        let bot_id = match self.scope {
-            MemoryScope::Bot(bot_id) => bot_id,
-        };
+        let MemoryScope::Bot(bot_id) = self.scope;
         Ok(Some(DomainEvent::new(
             EventPayload::MemoryArchived { memory_id: self.id },
             bot_id,
@@ -262,9 +257,9 @@ mod tests {
 
     fn meta(now: u64) -> EventMeta {
         EventMeta {
-            event_id: EventId::from(Ulid::from_parts(1, now)),
+            event_id: EventId::from(Ulid::from_parts(1, now.into())),
             occurred_at: Timestamp::from_millis(now),
-            correlation_id: CorrelationId::from(Ulid::from_parts(1, now + 1)),
+            correlation_id: CorrelationId::from(Ulid::from_parts(1, (now + 1).into())),
         }
     }
 
@@ -347,6 +342,5 @@ mod tests {
                 .unwrap()
                 .contains("conteúdo privado")
         );
-        assert!(MAX_REASON_CODE_LEN > 0);
     }
 }

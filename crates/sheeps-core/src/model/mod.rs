@@ -149,7 +149,7 @@ impl Confidence {
 }
 
 /// Chave única de uma ocorrência de schedule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OccurrenceKey {
     /// Schedule dono da ocorrência.
     pub schedule_id: crate::ids::ScheduleId,

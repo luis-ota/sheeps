@@ -257,9 +257,9 @@ mod tests {
 
     fn meta(now: u64) -> EventMeta {
         EventMeta {
-            event_id: EventId::from(Ulid::from_parts(1, now)),
+            event_id: EventId::from(Ulid::from_parts(1, now.into())),
             occurred_at: Timestamp::from_millis(now),
-            correlation_id: CorrelationId::from(Ulid::from_parts(1, now + 1)),
+            correlation_id: CorrelationId::from(Ulid::from_parts(1, (now + 1).into())),
         }
     }
 
@@ -276,7 +276,11 @@ mod tests {
             Timestamp::from_millis(1),
         );
         let bot = BotId::from(Ulid::from_parts(1, 3));
-        assert!(attempt.start(Timestamp::from_millis(2), meta(2)).is_err());
+        assert!(
+            attempt
+                .start(bot, Timestamp::from_millis(2), meta(2))
+                .is_err()
+        );
         assert!(attempt.bind_terminal(terminal()).unwrap());
         let event = attempt
             .start(bot, Timestamp::from_millis(2), meta(2))
@@ -350,7 +354,12 @@ mod tests {
         assert!(attempt.state.is_terminal());
         assert!(
             attempt
-                .finish(FinishReason::Stopped, Timestamp::from_millis(4), meta(4))
+                .finish(
+                    BotId::from(Ulid::from_parts(1, 3)),
+                    FinishReason::Stopped,
+                    Timestamp::from_millis(4),
+                    meta(4),
+                )
                 .is_err()
         );
     }

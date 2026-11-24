@@ -106,13 +106,13 @@ impl DomainError {
     /// Cria um erro de transição inválida.
     pub fn invalid_transition(
         entity: &'static str,
-        from: impl fmt::Display,
-        to: impl fmt::Display,
+        from: impl fmt::Debug,
+        to: impl fmt::Debug,
     ) -> Self {
         Self::InvalidTransition {
             entity,
-            from: from.to_string(),
-            to: to.to_string(),
+            from: format!("{from:?}"),
+            to: format!("{to:?}"),
         }
     }
 

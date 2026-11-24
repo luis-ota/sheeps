@@ -335,6 +335,15 @@ impl Run {
         meta: EventMeta,
     ) -> DomainResult<DomainEvent> {
         self.validate()?;
+        self.transition_validated(to, reason, meta)
+    }
+
+    fn transition_validated(
+        &mut self,
+        to: RunState,
+        reason: ReasonCode,
+        meta: EventMeta,
+    ) -> DomainResult<DomainEvent> {
         if !Self::can_transition(self.state, to) {
             return Err(DomainError::invalid_transition("run", self.state, to));
         }
@@ -470,8 +479,9 @@ impl Run {
                 RunState::WaitingApproval,
             ));
         }
+        self.validate()?;
         self.pending_approval_id = Some(approval_id);
-        match self.transition(
+        match self.transition_validated(
             RunState::WaitingApproval,
             ReasonCode::new("approval_requested")?,
             meta,
@@ -752,9 +762,9 @@ mod tests {
 
     fn meta(now: u64) -> EventMeta {
         EventMeta {
-            event_id: EventId::from(Ulid::from_parts(1, now)),
+            event_id: EventId::from(Ulid::from_parts(1, now.into())),
             occurred_at: Timestamp::from_millis(now),
-            correlation_id: CorrelationId::from(Ulid::from_parts(1, now + 1)),
+            correlation_id: CorrelationId::from(Ulid::from_parts(1, (now + 1).into())),
         }
     }
 

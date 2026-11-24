@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -20,14 +20,12 @@ use crate::model::artifact::Artifact;
 use crate::model::attempt::{Attempt, AttemptState};
 use crate::model::bot::Bot;
 use crate::model::memory::Memory;
-use crate::model::run::{Run, RunState};
+use crate::model::run::Run;
 use crate::model::schedule::Schedule;
 use crate::model::{IdempotencyKey, OccurrenceKey};
 use crate::ports::clock::Clock;
 use crate::ports::ids::IdGenerator;
-use crate::ports::runtime::{
-    RuntimeObservation, RuntimePort, RuntimeStatus, SpawnRequest, TerminalRef,
-};
+use crate::ports::runtime::{RuntimeObservation, RuntimePort, SpawnRequest, TerminalRef};
 use crate::ports::store::{StorePort, StoreTx};
 use crate::time::Timestamp;
 
@@ -158,17 +156,14 @@ impl ScriptedRuntime {
 impl RuntimePort for ScriptedRuntime {
     fn spawn(&self, request: SpawnRequest) -> DomainResult<TerminalRef> {
         self.calls.lock().unwrap().push("spawn");
+        let _ = request;
         self.terminals
             .lock()
             .unwrap()
             .pop_front()
-            .ok_or_else(|| DomainError::RuntimeFailure {
+            .ok_or(DomainError::RuntimeFailure {
                 operation: "spawn",
                 retryable: false,
-            })
-            .map(|terminal| {
-                let _ = request;
-                terminal
             })
     }
 
@@ -183,7 +178,7 @@ impl RuntimePort for ScriptedRuntime {
             .lock()
             .unwrap()
             .pop_front()
-            .ok_or_else(|| DomainError::RuntimeFailure {
+            .ok_or(DomainError::RuntimeFailure {
                 operation: "observe",
                 retryable: false,
             })
@@ -324,7 +319,7 @@ impl StoreTx for MemoryTx {
 
     fn save_run(&mut self, run: &Run) -> DomainResult<()> {
         run.validate()?;
-        let state = self.state();
+        let mut state = self.state();
         if let Some(existing_id) = state
             .idempotency
             .get(&(run.bot_id, run.idempotency_key.clone()))
@@ -353,8 +348,8 @@ impl StoreTx for MemoryTx {
 
     fn save_attempt(&mut self, attempt: &Attempt) -> DomainResult<()> {
         attempt.validate()?;
-        let state = self.state();
-        if state.runs.get(&attempt.run_id).is_none() {
+        let mut state = self.state();
+        if !state.runs.contains_key(&attempt.run_id) {
             return Err(DomainError::not_found("run", attempt.run_id));
         }
         if attempt.state != AttemptState::Starting {
@@ -376,7 +371,7 @@ impl StoreTx for MemoryTx {
 
     fn save_approval(&mut self, approval: &Approval) -> DomainResult<()> {
         approval.validate()?;
-        let state = self.state();
+        let mut state = self.state();
         if approval.status == crate::model::approval::ApprovalStatus::Pending
             && state.approvals.values().any(|existing| {
                 existing.run_id == approval.run_id
@@ -392,7 +387,7 @@ impl StoreTx for MemoryTx {
 
     fn save_artifact(&mut self, artifact: &Artifact) -> DomainResult<()> {
         artifact.validate()?;
-        let state = self.state();
+        let mut state = self.state();
         let run = state
             .runs
             .get(&artifact.run_id)
@@ -425,7 +420,7 @@ impl StoreTx for MemoryTx {
     }
 
     fn append_events(&mut self, events: &[DomainEvent]) -> DomainResult<()> {
-        let state = self.state();
+        let mut state = self.state();
         for event in events {
             if state
                 .events
@@ -439,7 +434,7 @@ impl StoreTx for MemoryTx {
         Ok(())
     }
 
-    fn commit(mut self: Box<Self>) -> DomainResult<()> {
+    fn commit(self: Box<Self>) -> DomainResult<()> {
         let state = self
             .state
             .take()
@@ -480,7 +475,7 @@ mod tests {
 
     fn run(bot: &Bot, id: u64) -> Run {
         Run::create(
-            RunId::from(Ulid::from_parts(1, id)),
+            RunId::from(Ulid::from_parts(1, id.into())),
             bot,
             crate::model::NewRun {
                 idempotency_key: IdempotencyKey::new(format!("key-{id}")).unwrap(),
@@ -530,7 +525,7 @@ mod tests {
         {
             let mut tx = store.transaction().unwrap();
             tx.save_run(&first).unwrap();
-            drop(tx);
+            tx.commit().unwrap();
         }
         {
             let mut tx = store.transaction().unwrap();

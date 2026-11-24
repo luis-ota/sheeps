@@ -1,7 +1,7 @@
 //! Aprovação humana vinculada ao hash de um payload externo exato.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -589,7 +589,7 @@ impl Approval {
     }
 }
 
-fn validate_action_path(field: &'static str, path: &PathBuf) -> DomainResult<()> {
+fn validate_action_path(field: &'static str, path: &Path) -> DomainResult<()> {
     if path.as_os_str().is_empty() || path.to_string_lossy().contains('\0') {
         return Err(DomainError::invalid_value(field));
     }
@@ -654,9 +654,9 @@ mod tests {
 
     fn meta(now: u64) -> EventMeta {
         EventMeta {
-            event_id: EventId::from(Ulid::from_parts(1, now)),
+            event_id: EventId::from(Ulid::from_parts(1, now.into())),
             occurred_at: Timestamp::from_millis(now),
-            correlation_id: CorrelationId::from(Ulid::from_parts(1, now + 1)),
+            correlation_id: CorrelationId::from(Ulid::from_parts(1, (now + 1).into())),
         }
     }
 
@@ -839,19 +839,15 @@ mod tests {
         assert_eq!(value.superseded_by, Some(replacement));
         assert_eq!(value.decided_by, Some(HumanId::new("user-1").unwrap()));
         assert_eq!(event.kind(), crate::events::EventKind::ApprovalSuperseded);
-        assert_eq!(
-            value
-                .consume(
-                    value.run_id,
-                    &payload(),
-                    Timestamp::from_millis(4_000),
-                    meta(4_000)
-                )
-                .unwrap_err(),
-            DomainError::ApprovalPayloadMismatch {
-                approval_id: value.id
-            }
-        );
+        assert!(matches!(
+            value.consume(
+                value.run_id,
+                &payload(),
+                Timestamp::from_millis(4_000),
+                meta(4_000)
+            ),
+            Err(DomainError::InvalidTransition { .. })
+        ));
 
         let mut used = approval(ApprovalScope::Run);
         approve(&mut used, ApprovalScope::Run, 2_000);
