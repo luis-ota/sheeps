@@ -6,6 +6,7 @@ use common::*;
 use sheeps_core::ids::RunId;
 use sheeps_store::model::ClaimOutbox;
 use sheeps_store::{ReaderStore, Store};
+use ulid::Ulid;
 
 const CHILD_ENV: &str = "SHEEPS_STORE_CRASH_CHILD";
 const READY_ENV: &str = "SHEEPS_STORE_CRASH_READY";
@@ -19,7 +20,7 @@ fn crash_child_holds_lock_and_commits() {
     let path = std::path::PathBuf::from(path);
     let mut store = Store::open(&path).unwrap();
     let bot_id = create_bot(&mut store, 0);
-    let draft = outbox(RunId::generate(), "crash-effect", 0);
+    let draft = outbox(RunId::from_ulid(Ulid::new()), "crash-effect", 0);
     let outbox_id = draft.outbox_id;
     let mut command = run_command(bot_id, 0, None, Some(draft));
     let run_id = command.run.run_id;

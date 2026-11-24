@@ -2,12 +2,12 @@
 
 use std::path::PathBuf;
 
-use sheeps_store::model::{EventKind, StoredDomainEvent};
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::model::RunState;
 use sheeps_store::model::{
     CreateRunCommand, EventInput, NewBot, NewBotVersion, NewRun, OutboxDraft,
 };
+use sheeps_store::model::{EventKind, StoredDomainEvent};
 use sheeps_store::{Sha256Hash, Store};
 use ulid::Ulid;
 
@@ -52,7 +52,7 @@ pub fn outbox(run_id: RunId, key: &str, now: i64) -> OutboxDraft {
 }
 
 pub fn create_bot(store: &mut Store, now: i64) -> BotId {
-    let bot_id = BotId::generate();
+    let bot_id = BotId::from_ulid(Ulid::new());
     store
         .create_bot(NewBot {
             bot_id,
@@ -84,7 +84,7 @@ pub fn run_command(
     idempotency: Option<sheeps_store::model::IdempotencyKey>,
     outbox: Option<OutboxDraft>,
 ) -> CreateRunCommand {
-    let run_id = RunId::generate();
+    let run_id = RunId::from_ulid(Ulid::new());
     CreateRunCommand {
         run: NewRun {
             run_id,

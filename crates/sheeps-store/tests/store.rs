@@ -2,10 +2,10 @@ mod common;
 
 use common::*;
 use rusqlite::Connection;
-use sheeps_store::model::EventKind;
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::model::RunState;
 use sheeps_store::backup::{BackupOptions, backup_database, restore_database};
+use sheeps_store::model::EventKind;
 use sheeps_store::model::*;
 use sheeps_store::{ReaderStore, Store, StoreError};
 use ulid::Ulid;
@@ -204,7 +204,7 @@ fn reader_e_read_only_mesmo_com_pragma_defensivo() {
     let error = connection
         .execute(
             "INSERT INTO bots(bot_id, name, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?3)",
-            rusqlite::params![BotId::generate().to_string(), "proibido", 1],
+            rusqlite::params![BotId::from_ulid(Ulid::new()).to_string(), "proibido", 1],
         )
         .unwrap_err();
     assert!(matches!(error, rusqlite::Error::SqliteFailure(_, _)));
@@ -263,7 +263,7 @@ fn idempotencia_repoe_resultado_e_conflita_com_hash_diferente() {
         key: "create-1".to_owned(),
         request_hash: hash("command"),
     };
-    let draft = outbox(RunId::generate(), "effect-1", 100);
+    let draft = outbox(RunId::from_ulid(Ulid::new()), "effect-1", 100);
     let mut command = run_command(bot_id, 100, Some(key.clone()), Some(draft));
     let run_id = command.run.run_id;
     command.run.request_hash = key.request_hash.clone();
@@ -553,10 +553,10 @@ fn outbox_claim_complete_retry_dead_e_unknown() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
-    let draft = outbox(RunId::generate(), "effect-1", 100);
+    let draft = outbox(RunId::from_ulid(Ulid::new()), "effect-1", 100);
     let outbox_id = draft.outbox_id;
     let mut command = run_command(bot_id, 100, None, Some(draft));
-    command.run.run_id = RunId::generate();
+    command.run.run_id = RunId::from_ulid(Ulid::new());
     let run_id = command.run.run_id;
     command.outbox.as_mut().unwrap().aggregate_id = run_id.to_string();
     command.event.run_id = Some(run_id);
@@ -913,7 +913,7 @@ fn backup_online_e_restore_validado_com_rollback() {
     let backups = directory.path().join("backups");
     let mut store = Store::open(&path).unwrap();
     let bot_id = create_bot(&mut store, 100);
-    let run_id = RunId::generate();
+    let run_id = RunId::from_ulid(Ulid::new());
     let draft = outbox(run_id, "backup-effect", 100);
     let mut command = run_command(bot_id, 101, None, Some(draft));
     let run_id = command.run.run_id;
