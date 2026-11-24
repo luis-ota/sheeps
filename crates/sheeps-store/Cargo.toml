@@ -1,0 +1,16 @@
+[package]
+name = "sheeps-store"
+description = "Persistência local (SQLite WAL) do Sheeps — fonte de verdade de desejos, histórico e auditoria"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rusqlite = { workspace = true }
+rusqlite_migration = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

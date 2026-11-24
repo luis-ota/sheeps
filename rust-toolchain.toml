@@ -1,0 +1,3 @@
+# Toolchain estável do workspace (docs/engineering/foundation.md §13).
+[toolchain]
+channel = "stable"

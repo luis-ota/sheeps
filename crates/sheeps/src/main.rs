@@ -1,0 +1,92 @@
+//! Binário `sheeps`: composition root do control plane.
+//!
+//! Fase SCAFFOLD: liga os crates internos com tipos mínimos. Não há
+//! runtime, banco nem TUI de verdade ainda — ver
+//! docs/engineering/foundation.md e docs/architecture/target.md.
+
+mod cli;
+mod paths;
+mod service;
+mod tui;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use sheeps_herdr::HerdrPort;
+
+use crate::cli::{Cli, Command};
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    match cli.command {
+        None => {
+            greeting();
+            ExitCode::SUCCESS
+        }
+        Some(Command::Doctor) => {
+            doctor();
+            ExitCode::SUCCESS
+        }
+        Some(Command::Tui) => match tui::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(msg) => {
+                eprintln!("🐑 {msg}");
+                ExitCode::from(2)
+            }
+        },
+    }
+}
+
+/// Mensagem inicial: o que existe e o que ainda não existe.
+fn greeting() {
+    println!(
+        "🐑 sheeps v{} — scaffold inicial",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!();
+    println!("Esta fase cria apenas a fundação do workspace; não há runtime,");
+    println!("banco nem TUI ainda. Crates:");
+    println!("  - sheeps-core    domínio independente");
+    println!("  - sheeps-herdr   adaptador do herdr-core (stub)");
+    println!("  - sheeps-store   persistência SQLite (placeholder)");
+    println!();
+    println!("Experimente:");
+    println!("  sheeps --help");
+    println!("  sheeps doctor");
+}
+
+/// Diagnóstico placeholder — nada toca no `hc` nem no disco.
+fn doctor() {
+    let ctx = service::AppContext::default();
+
+    println!("🐑 sheeps doctor (scaffold)");
+    println!("  binário:      sheeps v{}", env!("CARGO_PKG_VERSION"));
+    println!(
+        "  sqlite:       {} (bundled, placeholder)",
+        sheeps_store::sqlite_bundled_version()
+    );
+    println!("  schema:       v{}", ctx.config.schema_version);
+
+    match ctx.open_store() {
+        Ok(store) => println!(
+            "  store:        placeholder ok em {}",
+            store.path().display()
+        ),
+        Err(err) => println!("  store:        erro inesperado: {err}"),
+    }
+
+    match ctx.herdr.spawn(&[]) {
+        Err(err) => println!("  herdr-core:   não conectado — {err}"),
+        Ok(_) => println!("  herdr-core:   conectado (inesperado no scaffold)"),
+    }
+
+    match paths::config_dir() {
+        Some(dir) => println!("  config dir:   {} (não criado nesta fase)", dir.display()),
+        None => println!("  config dir:   indeterminado nesta plataforma"),
+    }
+
+    println!();
+    println!("  Nada acima executa o herdr-core nem abre o banco ainda — fase SCAFFOLD.");
+}

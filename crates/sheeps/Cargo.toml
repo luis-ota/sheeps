@@ -1,0 +1,25 @@
+[package]
+name = "sheeps"
+description = "Plano de controle, no terminal, para times de agentes autônomos (CLI/TUI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "sheeps"
+path = "src/main.rs"
+
+[dependencies]
+sheeps-core = { workspace = true }
+sheeps-herdr = { workspace = true }
+sheeps-store = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+directories = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
