@@ -1,8 +1,8 @@
 //! Binário `sheeps`: composition root do control plane.
 //!
-//! Fase SCAFFOLD: liga os crates internos com tipos mínimos. Não há
-//! runtime, banco nem TUI de verdade ainda — ver
-//! docs/engineering/foundation.md e docs/architecture/target.md.
+//! Fase de integração: o store SQLite é real, mas ainda não há runtime de
+//! terminal nem TUI — ver docs/engineering/foundation.md e
+//! docs/architecture/target.md.
 
 mod cli;
 mod paths;
@@ -45,35 +45,32 @@ fn greeting() {
         env!("CARGO_PKG_VERSION")
     );
     println!();
-    println!("Esta fase cria apenas a fundação do workspace; não há runtime,");
-    println!("banco nem TUI ainda. Crates:");
+    println!("Esta fase ainda não tem runtime nem TUI; o store SQLite já é real.");
+    println!("Crates:");
     println!("  - sheeps-core    domínio independente");
     println!("  - sheeps-herdr   porta do herdr-core (adaptador real pendente)");
-    println!("  - sheeps-store   persistência SQLite (placeholder)");
+    println!("  - sheeps-store   persistência SQLite (WAL, migrations, lock)");
     println!();
     println!("Experimente:");
     println!("  sheeps --help");
     println!("  sheeps doctor");
 }
 
-/// Diagnóstico placeholder — nada toca no `hc` nem no disco.
+/// Diagnóstico do ambiente — não executa o `hc`; abre o store durável.
 fn doctor() {
     let ctx = service::AppContext::default();
 
-    println!("🐑 sheeps doctor (scaffold)");
+    println!("🐑 sheeps doctor");
     println!("  binário:      sheeps v{}", env!("CARGO_PKG_VERSION"));
     println!(
-        "  sqlite:       {} (bundled, placeholder)",
+        "  sqlite:       {} (bundled)",
         sheeps_store::sqlite_bundled_version()
     );
     println!("  schema:       v{}", ctx.config.schema_version);
 
     match ctx.open_store() {
-        Ok(store) => println!(
-            "  store:        placeholder ok em {}",
-            store.path().display()
-        ),
-        Err(err) => println!("  store:        erro inesperado: {err}"),
+        Ok(store) => println!("  store:        ok em {}", store.path().display()),
+        Err(err) => println!("  store:        falhou: {err}"),
     }
 
     println!("  herdr-core:   sem adaptador real nesta fase (nenhuma conexão tentada)");
@@ -84,5 +81,5 @@ fn doctor() {
     }
 
     println!();
-    println!("  Nada acima executa o herdr-core nem abre o banco ainda — fase SCAFFOLD.");
+    println!("  O herdr-core ainda não é executado; o store acima é real — fase de integração.");
 }

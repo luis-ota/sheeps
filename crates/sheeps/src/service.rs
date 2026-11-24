@@ -18,7 +18,7 @@ impl Default for AppContext {
         let state_path = crate::paths::state_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("state.sqlite3");
-        tracing::debug!(?state_path, "caminho de estado (placeholder)");
+        tracing::debug!(?state_path, "caminho de estado");
         Self {
             config: SheepsConfig::default(),
             state_path,
@@ -27,7 +27,7 @@ impl Default for AppContext {
 }
 
 impl AppContext {
-    /// Abre o store placeholder (não toca no disco nesta fase).
+    /// Abre o store durável do rebanho (WAL, migrations e lock do writer).
     pub fn open_store(&self) -> Result<sheeps_store::Store, sheeps_store::StoreError> {
         sheeps_store::Store::open(&self.state_path)
     }
