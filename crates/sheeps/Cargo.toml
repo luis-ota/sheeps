@@ -17,7 +17,8 @@ sheeps-store = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
 ratatui = { workspace = true }
-crossterm = { workspace = true }
+crossterm = { workspace = true, features = ["bracketed-paste"] }
+vt100 = { workspace = true }
 directories = { workspace = true }
 tracing = { workspace = true }
 

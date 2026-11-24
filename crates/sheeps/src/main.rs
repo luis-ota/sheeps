@@ -29,13 +29,16 @@ async fn main() -> ExitCode {
             doctor();
             ExitCode::SUCCESS
         }
-        Some(Command::Tui) => match tui::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("🐑 {msg}");
-                ExitCode::from(2)
+        Some(Command::Tui { plain }) => {
+            let options = tui::TuiOptions::from_plain(plain);
+            match tui::run_with_runtime(Box::new(tui::MockRuntime::new()), options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("🐑 {msg}");
+                    ExitCode::from(2)
+                }
             }
-        },
+        }
     }
 }
 
@@ -46,8 +49,8 @@ fn greeting() {
         env!("CARGO_PKG_VERSION")
     );
     println!();
-    println!("Esta fase cria apenas a fundação do workspace; não há runtime,");
-    println!("banco nem TUI ainda. Crates:");
+    println!("Esta fase cria a fundação do workspace e uma TUI mock interativa.");
+    println!("O runtime e o banco ainda são placeholders. Crates:");
     println!("  - sheeps-core    domínio independente");
     println!("  - sheeps-herdr   adaptador do herdr-core (stub)");
     println!("  - sheeps-store   persistência SQLite (placeholder)");
@@ -55,6 +58,7 @@ fn greeting() {
     println!("Experimente:");
     println!("  sheeps --help");
     println!("  sheeps doctor");
+    println!("  sheeps tui");
 }
 
 /// Diagnóstico placeholder — nada toca no `hc` nem no disco.

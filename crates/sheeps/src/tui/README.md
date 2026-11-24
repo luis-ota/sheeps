@@ -1,0 +1,33 @@
+# TUI Sheeps
+
+A TUI principal do Sheeps usa Ratatui/Crossterm e mantém o CLI de cada ovelha
+em um parser VT real (`vt100`), não em um transcript linha a linha.
+
+```sh
+cargo run -p sheeps -- tui
+cargo run -p sheeps -- tui --plain
+NO_COLOR=1 cargo run -p sheeps -- tui
+```
+
+Nesta fase, workspaces, channels, chats privados, bots e o terminal são mock.
+`RuntimePort` é a porta para plugar o adaptador do `herdr-core`: snapshot,
+binding canônico do terminal, eventos de bytes/status, input, resize e decisões
+de aprovação. A UI não conhece JSON-RPC nem SQLite.
+
+## Navegação
+
+- `↑/↓` ou `j/k`: selecionar na sidebar.
+- `Enter` ou duplo clique: abrir e anexar ao CLI.
+- `a`: anexar; `Ctrl+B t`: observar; `Ctrl+B Esc`: desanexar.
+- `/`: buscar; `Ctrl+K`: paleta; `Ctrl+B g`: ir para; `?`: ajuda.
+- Em modo anexado, `Esc`, `q` e as demais teclas vão ao CLI. Use o prefixo
+  `Ctrl+B` para comandos da TUI.
+- A roda do mouse rola apenas o painel sob o cursor. Clique, duplo clique e
+  drag são normalizados antes de chegar ao reducer.
+
+## Cores e acessibilidade
+
+A paleta segue `docs/product/tui-direction.md`. O nível de cor é explícito:
+truecolor, 256, 16 ou nenhuma. `NO_COLOR` e `--plain` desligam RGB, animação e
+ornamentos Unicode; badges textuais, contornos e o sprite ASCII continuam
+presentes. `SHEEPS_COLOR=truecolor|256|16|none` força um nível.
