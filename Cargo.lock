@@ -1673,7 +1673,6 @@ dependencies = [
  "directories",
  "ratatui",
  "sheeps-core",
- "sheeps-herdr",
  "sheeps-store",
  "tokio",
  "tracing",
