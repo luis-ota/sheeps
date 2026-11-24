@@ -16,3 +16,15 @@ test:
 # Roda o binário: `just run doctor` ou `just run --help`.
 run *args:
     cargo run -p sheeps -- {{args}}
+
+# Build otimizado. O perfil debug custa ~10x por frame na TUI e trava com
+# movimento de mouse; use este binário para medir/usar a interface.
+build-release:
+    cargo build --release -p sheeps
+    mkdir -p dist
+    cp target/release/sheeps dist/sheeps-release
+
+# Roda a TUI com o binário otimizado: `just run-release tui`.
+run-release *args:
+    cargo run --release -p sheeps -- {{args}}
+

@@ -28,13 +28,19 @@ async fn main() -> ExitCode {
             doctor();
             ExitCode::SUCCESS
         }
-        Some(Command::Tui) => match tui::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("🐑 {msg}");
-                ExitCode::from(2)
+        Some(Command::Tui { plain }) => {
+            let options = tui::TuiOptions::from_plain(plain);
+            let runtime = tui::UnavailableRuntime::new(
+                "adapter sheeps-herdr ainda não conectado neste build",
+            );
+            match tui::run_with_runtime(Box::new(runtime), options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("🐑 {msg}");
+                    ExitCode::from(2)
+                }
             }
-        },
+        }
     }
 }
 
@@ -45,7 +51,8 @@ fn greeting() {
         env!("CARGO_PKG_VERSION")
     );
     println!();
-    println!("Esta fase ainda não tem runtime nem TUI; o store SQLite já é real.");
+    println!("O store SQLite é real; a TUI abre em estado vazio honesto até o");
+    println!("adaptador real do herdr-core ser conectado.");
     println!("Crates:");
     println!("  - sheeps-core    domínio independente");
     println!("  - sheeps-herdr   porta do herdr-core (adaptador real pendente)");
@@ -54,6 +61,7 @@ fn greeting() {
     println!("Experimente:");
     println!("  sheeps --help");
     println!("  sheeps doctor");
+    println!("  sheeps tui");
 }
 
 /// Diagnóstico do ambiente — não executa o `hc`; abre o store durável.

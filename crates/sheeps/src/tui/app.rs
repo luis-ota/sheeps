@@ -1,0 +1,1205 @@
+//! Aplicação da TUI: estado efêmero, reducer de comandos e integração com a porta.
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Position, Rect};
+
+use super::commands::{self, CommandContext, CommandId};
+use super::input::{self, Gesture, GestureNormalizer, HitMap, HitTarget, InputEvent};
+use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
+use super::state::{self, BotId, BotStatus, Mode, Overlay, Snapshot};
+use super::theme::{ColorLevel, Palette};
+use super::ui;
+
+#[derive(Debug, Clone)]
+pub struct TuiOptions {
+    pub plain: bool,
+    pub unicode: bool,
+    pub animation: bool,
+    pub hour: Option<u32>,
+    pub color_level: ColorLevel,
+}
+
+impl Default for TuiOptions {
+    fn default() -> Self {
+        Self {
+            plain: false,
+            unicode: std::env::var_os("TERM").as_deref() != Some("dumb".as_ref()),
+            animation: std::env::var_os("SHEEPS_NO_ANIMATION").is_none(),
+            hour: None,
+            color_level: ColorLevel::detect(),
+        }
+    }
+}
+
+impl TuiOptions {
+    pub fn from_plain(plain: bool) -> Self {
+        Self {
+            plain,
+            unicode: !plain && Self::default().unicode,
+            color_level: if plain {
+                ColorLevel::NoColor
+            } else {
+                ColorLevel::detect()
+            },
+            ..Self::default()
+        }
+    }
+}
+
+pub struct App {
+    pub runtime: Box<dyn RuntimePort>,
+    pub events: Option<std::sync::mpsc::Receiver<RuntimeEvent>>,
+    pub snapshot: Snapshot,
+    pub palette: Palette,
+    pub options: TuiOptions,
+    pub mode: Mode,
+    pub overlay: Overlay,
+    pub overlay_before_attach: Option<Overlay>,
+    pub selected_bot_id: Option<BotId>,
+    pub selected_row_id: Option<String>,
+    pub sidebar_visible: bool,
+    pub sidebar_width: u16,
+    pub sidebar_resizing: bool,
+    pub last_body_width: u16,
+    pub sidebar_scroll: usize,
+    pub last_sidebar_width: u16,
+    pub terminal_scroll: usize,
+    pub terminal_follow: bool,
+    pub terminal_size: (u16, u16),
+    pub terminal_content_rows: u16,
+    pub last_resize_sent: (u16, u16),
+    pub terminal_inner: Rect,
+    pub terminal_origin: Rect,
+    pub cursor: Option<Position>,
+    pub hits: HitMap,
+    pub hover: Option<HitTarget>,
+    pub search_query: String,
+    pub palette_query: String,
+    pub goto_query: String,
+    pub overlay_selected: usize,
+    pub overlay_scroll: usize,
+    pub overlay_entries: usize,
+    pub overlay_hit_targets: Vec<HitTarget>,
+    pub prefix: bool,
+    pub toast: Option<String>,
+    pub quit: bool,
+    pub connection_banner: bool,
+    /// Motivo explícito quando o adapter real não está disponível. A UI nunca
+    /// substitui esse erro por dados inventados.
+    pub runtime_error: Option<String>,
+    /// Marca que o próximo frame precisa redesenhar. O laço da TUI só chama
+    /// `draw` quando isto está ligado; movimento de mouse sem mudança de alvo
+    /// não custa um frame inteiro.
+    pub needs_redraw: bool,
+    pub resize_pending: Option<(BotId, Instant)>,
+    normalizer: GestureNormalizer,
+    last_tick: Instant,
+    last_snapshot_tick: Instant,
+    pub bindings: std::collections::HashMap<BotId, TerminalBinding>,
+    pub terminals: std::collections::HashMap<BotId, TerminalSession>,
+}
+
+impl App {
+    pub fn new(mut runtime: Box<dyn RuntimePort>, options: TuiOptions) -> Self {
+        let options = TuiOptions {
+            hour: options.hour.or_else(|| Some(state::local_hour())),
+            ..options
+        };
+        let (snapshot, runtime_error) = match runtime.snapshot() {
+            Ok(snapshot) => (snapshot, None),
+            Err(error) => (Snapshot::empty(), Some(error)),
+        };
+        let connection_banner = runtime_error.is_some();
+        let events = runtime.subscribe().ok();
+        let selected_bot_id = snapshot.bots.first().map(|bot| bot.id);
+        let palette = Palette::new(options.color_level);
+        Self {
+            runtime,
+            events,
+            snapshot,
+            palette,
+            options,
+            mode: Mode::Navigate,
+            overlay: Overlay::None,
+            overlay_before_attach: None,
+            selected_bot_id,
+            selected_row_id: None,
+            sidebar_visible: true,
+            sidebar_width: super::ui::SIDEBAR_DEFAULT_WIDTH,
+            sidebar_resizing: false,
+            last_body_width: 0,
+            sidebar_scroll: 0,
+            last_sidebar_width: super::ui::SIDEBAR_DEFAULT_WIDTH,
+            terminal_scroll: 0,
+            terminal_follow: true,
+            terminal_size: (16, 72),
+            terminal_content_rows: 16,
+            last_resize_sent: (0, 0),
+            terminal_inner: Rect::default(),
+            terminal_origin: Rect::default(),
+            cursor: None,
+            hits: HitMap::default(),
+            hover: None,
+            search_query: String::new(),
+            palette_query: String::new(),
+            goto_query: String::new(),
+            overlay_selected: 0,
+            overlay_scroll: 0,
+            overlay_entries: 0,
+            overlay_hit_targets: Vec::new(),
+            prefix: false,
+            toast: None,
+            quit: false,
+            connection_banner,
+            runtime_error,
+            needs_redraw: true,
+            resize_pending: None,
+            normalizer: GestureNormalizer::default(),
+            last_tick: Instant::now(),
+            last_snapshot_tick: Instant::now(),
+            bindings: std::collections::HashMap::new(),
+            terminals: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn selected_bot(&self) -> Option<&state::BotView> {
+        self.selected_bot_id
+            .and_then(|id| self.snapshot.bots.iter().find(|bot| bot.id == id))
+    }
+
+    pub fn matches(&self, bot: &state::BotView) -> bool {
+        let query = self.search_query.to_lowercase();
+        query.is_empty()
+            || bot.name.to_lowercase().contains(&query)
+            || bot.task.to_lowercase().contains(&query)
+            || bot.provider.to_lowercase().contains(&query)
+    }
+
+    pub fn select_first(&mut self) {
+        if let Some(row) = ui::sidebar_rows(self)
+            .into_iter()
+            .find(|row| matches!(row, ui::SidebarRow::Bot { .. }))
+        {
+            self.activate_row(&row, false);
+        }
+    }
+
+    pub fn set_sidebar_width(&mut self, width: u16) {
+        if !self.sidebar_visible {
+            return;
+        }
+        // Antes do primeiro draw, usa o mínimo visível como referência.
+        let area_width = self.last_body_width.max(ui::SIDEBAR_VISIBLE_MIN);
+        let resolved = ui::sidebar_width_for(area_width, width, true);
+        if resolved > 0 {
+            self.sidebar_width = resolved;
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn resize_sidebar_by(&mut self, delta: i16) {
+        let effective = ui::sidebar_width_for(
+            self.last_body_width.max(ui::SIDEBAR_VISIBLE_MIN),
+            self.sidebar_width,
+            true,
+        );
+        let base = if effective > 0 {
+            effective
+        } else {
+            self.sidebar_width
+        };
+        self.set_sidebar_width(base.saturating_add_signed(delta));
+    }
+
+    pub fn reset_sidebar_width(&mut self) {
+        self.sidebar_width = ui::SIDEBAR_DEFAULT_WIDTH;
+        self.needs_redraw = true;
+    }
+
+    pub fn select_bot(&mut self, id: BotId, attach: bool) {
+        match self.runtime.bind_terminal(id) {
+            Ok(Some(binding)) => {
+                if !self.terminals.contains_key(&id) {
+                    let mut session = TerminalSession::new(
+                        binding.clone(),
+                        self.terminal_size.0,
+                        self.terminal_size.1,
+                    );
+                    if let Ok(bytes) = self.runtime.terminal_snapshot(id) {
+                        session.feed(&bytes);
+                    }
+                    self.terminals.insert(id, session);
+                }
+                self.bindings.insert(id, binding);
+            }
+            Ok(None) => self.toast = Some("Nenhum terminal ativo para este bot".into()),
+            Err(error) => self.toast = Some(format!("Terminal indisponível: {error}")),
+        }
+        self.selected_bot_id = Some(id);
+        self.terminal_scroll = 0;
+        self.terminal_follow = true;
+        self.last_resize_sent = (0, 0);
+        self.resize_pending = None;
+        let row_id = ui::sidebar_rows(self)
+            .into_iter()
+            .find(|row| match row {
+                ui::SidebarRow::Bot { id: row_id } => {
+                    row_id.strip_prefix("dm:").unwrap_or(row_id) == id.to_string()
+                }
+                _ => false,
+            })
+            .map(|row| row.stable_id());
+        self.selected_row_id = row_id;
+        if attach {
+            self.mode = Mode::Attach;
+            self.overlay = Overlay::None;
+        }
+    }
+
+    pub fn activate_row(&mut self, row: &ui::SidebarRow, open: bool) {
+        match row {
+            ui::SidebarRow::Section { .. } => {}
+            ui::SidebarRow::Bot { id } => {
+                let raw_id = id.strip_prefix("dm:").unwrap_or(id);
+                if let Ok(id) = BotId::parse(raw_id) {
+                    self.select_bot(id, open);
+                    self.selected_row_id = Some(row.stable_id());
+                }
+            }
+            ui::SidebarRow::Workspace { index } => {
+                if let Some(workspace) = self.snapshot.workspaces.get_mut(*index) {
+                    workspace.expanded = !workspace.expanded;
+                }
+                self.selected_row_id = Some(row.stable_id());
+            }
+            ui::SidebarRow::Thread { workspace, thread } => {
+                if let Some(thread) = self
+                    .snapshot
+                    .workspaces
+                    .get_mut(*workspace)
+                    .and_then(|workspace| workspace.threads.get_mut(*thread))
+                {
+                    thread.expanded = !thread.expanded;
+                }
+                self.selected_row_id = Some(row.stable_id());
+            }
+            ui::SidebarRow::PrivateChat { id } => {
+                if let Ok(id) = BotId::parse(id) {
+                    self.select_bot(id, open);
+                }
+                self.selected_row_id = Some(row.stable_id());
+            }
+        }
+    }
+
+    pub fn open_overlay(&mut self, overlay: Overlay) {
+        if self.mode == Mode::Attach {
+            self.overlay_before_attach = Some(overlay);
+            self.mode = Mode::Observe;
+        }
+        self.overlay = overlay;
+        self.overlay_selected = 0;
+        self.overlay_scroll = 0;
+        self.overlay_hit_targets.clear();
+        self.palette_query.clear();
+        self.goto_query.clear();
+        self.prefix = false;
+    }
+
+    pub fn close_overlay(&mut self) {
+        let restore_attach = self.overlay_before_attach.take();
+        self.overlay = Overlay::None;
+        self.overlay_hit_targets.clear();
+        if restore_attach.is_some() {
+            self.mode = Mode::Attach;
+        }
+    }
+
+    pub fn handle_event(&mut self, event: InputEvent, now: Instant) {
+        if let InputEvent::Mouse(mouse) = &event {
+            let position = ratatui::layout::Position::new(mouse.column, mouse.row);
+            if self.mode == Mode::Attach
+                && self.overlay == Overlay::None
+                && !mouse.modifiers.contains(KeyModifiers::CONTROL)
+                && self.hits.target_at(position) == Some(&HitTarget::Terminal)
+            {
+                if let Some(bot_id) = self.selected_bot_id {
+                    let allowed = self.terminals.get(&bot_id).is_some_and(|session| {
+                        input::mouse_mode_allows(session.screen().mouse_protocol_mode(), mouse.kind)
+                    });
+                    if allowed {
+                        let bytes =
+                            input::mouse_to_bytes(*mouse, self.terminal_inner.as_position());
+                        let _ = self.runtime.send_mouse(bot_id, bytes);
+                        if mouse.kind != crossterm::event::MouseEventKind::Moved {
+                            self.needs_redraw = true;
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        if let Some(gesture) = self.normalizer.normalize(event, &self.hits, now) {
+            if self.handle_gesture(gesture) {
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        self.handle_event(InputEvent::Tick, now);
+        if now.duration_since(self.last_tick) >= Duration::from_millis(250) {
+            self.last_tick = now;
+            self.poll_runtime();
+            if now.duration_since(self.last_snapshot_tick) >= Duration::from_secs(1) {
+                self.last_snapshot_tick = now;
+                match self.runtime.snapshot() {
+                    Ok(fresh) => {
+                        self.runtime_error = None;
+                        for fresh_bot in fresh.bots {
+                            if let Some(bot) = self
+                                .snapshot
+                                .bots
+                                .iter_mut()
+                                .find(|bot| bot.id == fresh_bot.id)
+                            {
+                                bot.status = fresh_bot.status;
+                                bot.elapsed = fresh_bot.elapsed;
+                                bot.approval = fresh_bot.approval;
+                            }
+                        }
+                        self.snapshot.connection = fresh.connection;
+                        self.needs_redraw = true;
+                    }
+                    Err(error) => {
+                        self.runtime_error = Some(error);
+                        self.snapshot.connection = if self.snapshot.bots.is_empty() {
+                            state::ConnectionState::Unavailable
+                        } else {
+                            state::ConnectionState::Reconnecting
+                        };
+                        self.needs_redraw = true;
+                    }
+                }
+            }
+            if let Some((bot_id, since)) = self.resize_pending {
+                if since.elapsed() >= Duration::from_millis(120) {
+                    let _ = self
+                        .runtime
+                        .resize(bot_id, self.terminal_size.0, self.terminal_size.1);
+                    if let Some(session) = self.terminals.get_mut(&bot_id) {
+                        session.resize(self.terminal_size.0, self.terminal_size.1);
+                    }
+                    self.last_resize_sent = self.terminal_size;
+                    self.resize_pending = None;
+                    self.needs_redraw = true;
+                }
+            }
+        }
+    }
+
+    pub fn normalizer_deadline(&self) -> Option<Instant> {
+        self.normalizer.deadline()
+    }
+
+    pub fn poll_runtime(&mut self) {
+        let Some(receiver) = self.events.as_ref() else {
+            return;
+        };
+        let mut reconnect = false;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                RuntimeEvent::EventsLost => {
+                    self.snapshot.connection = state::ConnectionState::LostEvents;
+                    for bot in &mut self.snapshot.bots {
+                        bot.status = BotStatus::Unknown;
+                    }
+                    self.connection_banner = true;
+                    self.needs_redraw = true;
+                }
+                RuntimeEvent::Connected => {
+                    self.snapshot.connection = state::ConnectionState::Connected;
+                    self.connection_banner = true;
+                    reconnect = true;
+                    self.needs_redraw = true;
+                }
+                RuntimeEvent::Disconnected { bot_id, .. } => {
+                    self.snapshot.connection = state::ConnectionState::Reconnecting;
+                    if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == bot_id) {
+                        bot.status = BotStatus::Unknown;
+                    }
+                    self.connection_banner = true;
+                    self.needs_redraw = true;
+                }
+                RuntimeEvent::Status {
+                    bot_id,
+                    run_id,
+                    status,
+                } => {
+                    if self
+                        .bindings
+                        .get(&bot_id)
+                        .is_some_and(|binding| binding.run_id != run_id)
+                    {
+                        continue;
+                    }
+                    if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == bot_id) {
+                        bot.status =
+                            BotStatus::from_terminal(status, bot.status == BotStatus::Done, false);
+                        self.needs_redraw = true;
+                    }
+                }
+                RuntimeEvent::Output {
+                    bot_id,
+                    run_id,
+                    bytes,
+                } => {
+                    if let Some(session) = self.terminals.get_mut(&bot_id) {
+                        if session.binding.run_id == run_id {
+                            session.feed(&bytes);
+                            if self.terminal_follow {
+                                self.terminal_scroll = 0;
+                            }
+                            self.needs_redraw = true;
+                        }
+                    }
+                }
+                RuntimeEvent::Resized { .. } => {}
+            }
+        }
+        if reconnect {
+            if let Some(bot_id) = self.selected_bot_id {
+                if let (Ok(Some(binding)), Ok(bytes)) = (
+                    self.runtime.bind_terminal(bot_id),
+                    self.runtime.terminal_snapshot(bot_id),
+                ) {
+                    let mut session = TerminalSession::new(
+                        binding.clone(),
+                        self.terminal_size.0,
+                        self.terminal_size.1,
+                    );
+                    session.feed(&bytes);
+                    self.terminals.insert(bot_id, session);
+                    self.bindings.insert(bot_id, binding);
+                    self.terminal_follow = true;
+                    self.terminal_scroll = 0;
+                    self.last_resize_sent = (0, 0);
+                    self.resize_pending = Some((bot_id, Instant::now()));
+                    self.needs_redraw = true;
+                }
+            }
+        }
+    }
+
+    fn handle_gesture(&mut self, gesture: Gesture) -> bool {
+        match gesture {
+            Gesture::Key(key) => {
+                self.handle_key(key);
+                true
+            }
+            Gesture::Paste(text) => {
+                if self.mode == Mode::Attach && self.overlay == Overlay::None {
+                    let bracketed = self
+                        .selected_bot_id
+                        .and_then(|id| self.terminals.get(&id))
+                        .is_some_and(|session| session.screen().bracketed_paste());
+                    let bytes = if bracketed {
+                        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+                    } else {
+                        text.into_bytes()
+                    };
+                    let _ = self.send_input(bytes);
+                } else if self.overlay != Overlay::None {
+                    self.insert_overlay_text(&text);
+                }
+                true
+            }
+            Gesture::Hover(target) => {
+                self.hover = target;
+                self.sidebar_resizing = false;
+                true
+            }
+            Gesture::Click(target) => {
+                self.sidebar_resizing = false;
+                self.handle_click(target, false);
+                true
+            }
+            Gesture::DoubleClick(target) => {
+                self.sidebar_resizing = false;
+                self.handle_click(target, true);
+                true
+            }
+            Gesture::Drag { target, position } => {
+                self.handle_drag(target, position);
+                true
+            }
+            Gesture::Scroll { target, delta } => {
+                self.handle_scroll(target, delta);
+                true
+            }
+            Gesture::Resize => {
+                self.hits.clear();
+                self.normalizer.invalidate();
+                self.last_resize_sent = (0, 0);
+                self.resize_pending = self.selected_bot_id.map(|id| (id, Instant::now()));
+                true
+            }
+            Gesture::FocusLost => {
+                self.normalizer.invalidate();
+                self.prefix = false;
+                false
+            }
+            Gesture::Tick => false,
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) {
+        if !key.is_press() {
+            return;
+        }
+        if self.prefix {
+            self.prefix = false;
+            if let Some(Some(id)) = commands::resolve_prefixed(key) {
+                self.execute(id);
+            }
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
+            self.prefix = true;
+            self.toast = Some("Ctrl+B · aguardando comando".into());
+            return;
+        }
+        if self.mode == Mode::Attach && self.overlay == Overlay::None {
+            if let Some(bytes) = input::key_to_bytes(key) {
+                let _ = self.send_input(bytes);
+            }
+            return;
+        }
+        if self.overlay != Overlay::None {
+            self.handle_overlay_key(key);
+            return;
+        }
+        let context = match self.mode {
+            Mode::Navigate => CommandContext::Navigate,
+            Mode::Observe => CommandContext::Observe,
+            Mode::Attach => CommandContext::Attach,
+        };
+        if key.code == KeyCode::Char('k') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_overlay(Overlay::Palette);
+            return;
+        }
+        if let Some(id) = commands::resolve(key, context) {
+            if self
+                .selected_bot()
+                .is_some_and(|bot| bot.approval.is_some())
+                && matches!(id, CommandId::Approve | CommandId::Reject)
+            {
+                self.open_overlay(Overlay::Approval);
+            } else {
+                self.execute(id);
+            }
+        }
+    }
+
+    fn handle_overlay_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            self.close_overlay();
+            return;
+        }
+        match self.overlay {
+            Overlay::Approval => match key.code {
+                KeyCode::Char('a') => self.execute(CommandId::Approve),
+                KeyCode::Char('d') => self.execute(CommandId::Reject),
+                _ => {}
+            },
+            Overlay::Quit => {
+                if key.code == KeyCode::Char('q') || key.code == KeyCode::Enter {
+                    self.quit = true;
+                }
+            }
+            Overlay::Palette | Overlay::Search | Overlay::Goto => match key.code {
+                KeyCode::Down => self.move_overlay(1),
+                KeyCode::Up => self.move_overlay(-1),
+                KeyCode::Enter => self.activate_overlay(),
+                KeyCode::Backspace => self.pop_overlay_char(),
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.insert_overlay_text(&ch.to_string())
+                }
+                _ => {}
+            },
+            Overlay::Menu => match key.code {
+                KeyCode::Down => self.move_overlay(1),
+                KeyCode::Up => self.move_overlay(-1),
+                KeyCode::Enter => {
+                    if let Some(id) = commands::MENU_COMMANDS.get(self.overlay_selected) {
+                        let id = *id;
+                        self.close_overlay();
+                        self.execute(id);
+                    }
+                }
+                _ => {}
+            },
+            Overlay::Help | Overlay::None => {}
+        }
+    }
+
+    fn insert_overlay_text(&mut self, text: &str) {
+        match self.overlay {
+            Overlay::Palette => self.palette_query.push_str(text),
+            Overlay::Search => self.search_query.push_str(text),
+            Overlay::Goto => self.goto_query.push_str(text),
+            _ => return,
+        }
+        self.overlay_selected = 0;
+        self.overlay_scroll = 0;
+    }
+
+    fn pop_overlay_char(&mut self) {
+        match self.overlay {
+            Overlay::Palette => {
+                self.palette_query.pop();
+            }
+            Overlay::Search => {
+                self.search_query.pop();
+            }
+            Overlay::Goto => {
+                self.goto_query.pop();
+            }
+            _ => return,
+        }
+        self.overlay_selected = 0;
+        self.overlay_scroll = 0;
+    }
+
+    fn move_overlay(&mut self, delta: i32) {
+        if self.overlay_entries == 0 {
+            return;
+        }
+        let current = self.overlay_selected as i32;
+        let next = (current + delta).clamp(0, self.overlay_entries as i32 - 1) as usize;
+        self.overlay_selected = next;
+    }
+
+    fn activate_overlay(&mut self) {
+        match self.overlay {
+            Overlay::Palette => {
+                let query = self.palette_query.to_lowercase();
+                let entries: Vec<_> = commands::available(self.overlay_context())
+                    .into_iter()
+                    .filter(|entry| entry.label.to_lowercase().contains(&query))
+                    .collect();
+                if let Some(entry) = entries.get(self.overlay_selected) {
+                    let id = entry.id;
+                    self.close_overlay();
+                    self.execute(id);
+                }
+            }
+            Overlay::Search | Overlay::Goto => {
+                let query = if self.overlay == Overlay::Search {
+                    self.search_query.to_lowercase()
+                } else {
+                    self.goto_query.to_lowercase()
+                };
+                let entries: Vec<_> = self
+                    .snapshot
+                    .bots
+                    .iter()
+                    .filter(|bot| {
+                        if self.overlay == Overlay::Search {
+                            self.matches(bot)
+                        } else {
+                            bot.name.to_lowercase().contains(&query)
+                        }
+                    })
+                    .collect();
+                if let Some(bot) = entries.get(self.overlay_selected) {
+                    let id = bot.id;
+                    self.close_overlay();
+                    self.select_bot(id, false);
+                    self.mode = Mode::Navigate;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn overlay_context(&self) -> CommandContext {
+        match self.mode {
+            Mode::Navigate => CommandContext::Navigate,
+            Mode::Observe => CommandContext::Observe,
+            Mode::Attach => CommandContext::Attach,
+        }
+    }
+
+    fn handle_click(&mut self, target: HitTarget, double: bool) {
+        if self.overlay != Overlay::None {
+            let index = self
+                .overlay_hit_targets
+                .iter()
+                .position(|candidate| candidate == &target);
+            if let Some(index) = index {
+                self.overlay_selected = index;
+                if self.overlay == Overlay::Menu {
+                    if let Some(id) = commands::MENU_COMMANDS.get(index) {
+                        let id = *id;
+                        self.close_overlay();
+                        self.execute(id);
+                    }
+                } else {
+                    self.activate_overlay();
+                }
+                return;
+            }
+        }
+        match target {
+            HitTarget::Bot { id } => {
+                let raw_id = id.strip_prefix("dm:").unwrap_or(&id);
+                if let Ok(id) = BotId::parse(raw_id) {
+                    self.select_bot(id, double);
+                    self.mode = if double { Mode::Attach } else { Mode::Navigate };
+                }
+            }
+            HitTarget::Workspace { id } => {
+                if let Ok(index) = id.parse::<usize>() {
+                    if let Some(workspace) = self.snapshot.workspaces.get_mut(index) {
+                        workspace.expanded = !workspace.expanded;
+                    }
+                }
+            }
+            HitTarget::Thread { id } => {
+                if let Some((workspace, thread)) = id
+                    .split_once(':')
+                    .and_then(|(w, t)| w.parse::<usize>().ok().zip(t.parse::<usize>().ok()))
+                {
+                    if let Some(value) = self
+                        .snapshot
+                        .workspaces
+                        .get_mut(workspace)
+                        .and_then(|w| w.threads.get_mut(thread))
+                    {
+                        value.expanded = !value.expanded;
+                    }
+                }
+            }
+            HitTarget::Search => self.open_overlay(Overlay::Search),
+            HitTarget::AttachButton => self.execute(CommandId::Attach),
+            HitTarget::ObserveButton => self.execute(CommandId::Observe),
+            HitTarget::Terminal => {
+                if double {
+                    self.execute(CommandId::Attach);
+                } else {
+                    self.execute(CommandId::Observe);
+                }
+            }
+            HitTarget::ApproveButton => self.open_overlay(Overlay::Approval),
+            HitTarget::RejectButton => {
+                if self
+                    .selected_bot()
+                    .is_some_and(|bot| bot.approval.is_some())
+                {
+                    self.open_overlay(Overlay::Approval);
+                }
+            }
+            HitTarget::Palette => self.open_overlay(Overlay::Palette),
+            HitTarget::Goto => self.open_overlay(Overlay::Goto),
+            HitTarget::Help => self.open_overlay(Overlay::Help),
+            HitTarget::Menu => self.open_overlay(Overlay::Menu),
+            HitTarget::Quit => self.execute(CommandId::Quit),
+            HitTarget::SidebarDivider => {}
+            HitTarget::OverlayEntry { .. } => {}
+            HitTarget::OverlayBackdrop => self.close_overlay(),
+            HitTarget::Background | HitTarget::Section { .. } => self.mode = Mode::Navigate,
+        }
+    }
+
+    fn handle_drag(&mut self, target: HitTarget, position: Position) {
+        match target {
+            HitTarget::Terminal => {
+                let line = position.y.saturating_sub(self.terminal_origin.y) as usize;
+                let total = self.terminal_content_rows as usize;
+                self.terminal_follow = false;
+                self.terminal_scroll = total.saturating_sub(line).min(total);
+            }
+            HitTarget::SidebarDivider => {
+                self.sidebar_resizing = true;
+                self.set_sidebar_width(position.x.saturating_add(1));
+            }
+            _ => self.mode = Mode::Navigate,
+        }
+    }
+
+    fn handle_scroll(&mut self, target: Option<HitTarget>, delta: i16) {
+        if self.overlay != Overlay::None {
+            if delta < 0 {
+                self.move_overlay(-1);
+            } else {
+                self.move_overlay(1);
+            }
+            return;
+        }
+        match target {
+            Some(HitTarget::Terminal) => {
+                // `terminal_scroll` é o offset de scrollback: 0 = fim (live).
+                // Roda/tecla para cima aumenta o offset, para baixo diminui.
+                self.terminal_follow = false;
+                self.terminal_scroll = self
+                    .terminal_scroll
+                    .saturating_add_signed(-(delta as isize));
+            }
+            Some(
+                HitTarget::Bot { .. }
+                | HitTarget::Workspace { .. }
+                | HitTarget::Thread { .. }
+                | HitTarget::Section { .. },
+            ) => {
+                let current = self.selected_row_id.as_ref().and_then(|id| {
+                    ui::sidebar_rows(self)
+                        .iter()
+                        .position(|row| &row.stable_id() == id)
+                });
+                if let Some(current) = current {
+                    let rows = ui::sidebar_rows(self);
+                    let next = (current as i16 + delta)
+                        .clamp(0, rows.len().saturating_sub(1) as i16)
+                        as usize;
+                    if let Some(row) = rows.get(next) {
+                        self.activate_row(row, false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn execute(&mut self, id: CommandId) {
+        self.toast = None;
+        match id {
+            CommandId::NavigateDown => self.move_sidebar(1),
+            CommandId::NavigateUp => self.move_sidebar(-1),
+            CommandId::Open => {
+                if let Some(row) = self.current_row() {
+                    let open = matches!(row, ui::SidebarRow::Bot { .. });
+                    self.activate_row(&row, open);
+                }
+            }
+            CommandId::Attach => {
+                if self.selected_bot().is_some() {
+                    self.mode = Mode::Attach;
+                    self.overlay = Overlay::None;
+                }
+            }
+            CommandId::Observe => {
+                self.mode = Mode::Observe;
+                self.terminal_follow = true;
+                self.terminal_scroll = 0;
+            }
+            CommandId::Detach => self.mode = Mode::Navigate,
+            CommandId::Search => self.open_overlay(Overlay::Search),
+            CommandId::Palette => self.open_overlay(Overlay::Palette),
+            CommandId::Goto => self.open_overlay(Overlay::Goto),
+            CommandId::Help => self.open_overlay(Overlay::Help),
+            CommandId::Menu => self.open_overlay(Overlay::Menu),
+            CommandId::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
+            CommandId::SidebarWider => self.resize_sidebar_by(2),
+            CommandId::SidebarNarrower => self.resize_sidebar_by(-2),
+            CommandId::SidebarReset => self.reset_sidebar_width(),
+            CommandId::ToggleWorkspace | CommandId::ToggleThread => {
+                if let Some(row) = self.current_row() {
+                    self.activate_row(&row, false);
+                }
+            }
+            CommandId::ScrollUp => self.scroll_terminal(1),
+            CommandId::ScrollDown => self.scroll_terminal(-1),
+            CommandId::PageUp => self.scroll_terminal(10),
+            CommandId::PageDown => self.scroll_terminal(-10),
+            CommandId::Top => {
+                self.terminal_follow = false;
+                self.terminal_scroll = self.terminal_content_rows as usize;
+            }
+            CommandId::Bottom => {
+                self.terminal_follow = true;
+                self.terminal_scroll = 0;
+            }
+            CommandId::CopySelection => {
+                self.toast = Some("Cópia de seleção ainda não implementada".into())
+            }
+            CommandId::Approve => self.decide_approval(true),
+            CommandId::Reject => self.decide_approval(false),
+            CommandId::CloseOverlay => self.close_overlay(),
+            CommandId::Quit => {
+                let active = self.snapshot.bots.iter().any(|bot| {
+                    matches!(
+                        bot.status,
+                        BotStatus::Working | BotStatus::Blocked | BotStatus::Preparing
+                    )
+                });
+                if active {
+                    self.open_overlay(Overlay::Quit);
+                } else {
+                    self.quit = true;
+                }
+            }
+            CommandId::RetryConnection => {
+                if self.events.is_none() {
+                    self.events = self.runtime.subscribe().ok();
+                }
+                match self.runtime.snapshot() {
+                    Ok(fresh) => {
+                        let previous = self.selected_bot_id;
+                        self.snapshot = fresh;
+                        self.runtime_error = None;
+                        self.connection_banner = false;
+                        self.selected_bot_id = previous
+                            .filter(|id| self.snapshot.bots.iter().any(|bot| bot.id == *id))
+                            .or_else(|| self.snapshot.bots.first().map(|bot| bot.id));
+                        self.toast = Some("Runtime conectado".into());
+                    }
+                    Err(error) => {
+                        self.runtime_error = Some(error.clone());
+                        self.snapshot.connection = state::ConnectionState::Unavailable;
+                        self.connection_banner = true;
+                        self.toast = Some(format!("Runtime indisponível: {error}"));
+                    }
+                }
+            }
+            CommandId::MarkSeen => {
+                if let Some(bot) = self
+                    .snapshot
+                    .bots
+                    .iter_mut()
+                    .find(|bot| Some(bot.id) == self.selected_bot_id)
+                {
+                    bot.seen = true;
+                    bot.unread = false;
+                }
+            }
+        }
+    }
+
+    fn current_row(&self) -> Option<ui::SidebarRow> {
+        let rows = ui::sidebar_rows(self);
+        self.selected_row_id
+            .as_ref()
+            .and_then(|id| rows.iter().find(|row| &row.stable_id() == id).cloned())
+    }
+
+    fn move_sidebar(&mut self, delta: i32) {
+        let rows = ui::sidebar_rows(self);
+        if rows.is_empty() {
+            return;
+        }
+        let current = self
+            .selected_row_id
+            .as_ref()
+            .and_then(|id| rows.iter().position(|row| &row.stable_id() == id))
+            .unwrap_or(0) as i32;
+        let next = (current + delta).clamp(0, rows.len() as i32 - 1) as usize;
+        self.selected_row_id = Some(rows[next].stable_id());
+        if let ui::SidebarRow::Bot { id } = &rows[next] {
+            let raw_id = id.strip_prefix("dm:").unwrap_or(id);
+            if let Ok(id) = BotId::parse(raw_id) {
+                self.select_bot(id, false);
+            }
+        }
+    }
+
+    fn scroll_terminal(&mut self, delta: i16) {
+        self.terminal_follow = false;
+        self.terminal_scroll = self.terminal_scroll.saturating_add_signed(delta as isize);
+    }
+
+    fn decide_approval(&mut self, approve: bool) {
+        let Some(bot) = self.selected_bot().cloned() else {
+            return;
+        };
+        let Some(approval) = bot.approval.clone() else {
+            self.close_overlay();
+            self.toast = Some("Nenhuma aprovação pendente para este bot".into());
+            return;
+        };
+        let result = if approve {
+            self.runtime.approve(bot.id, &approval.id)
+        } else {
+            self.runtime.reject(bot.id, &approval.id)
+        };
+        self.close_overlay();
+        match result {
+            Ok(()) => {
+                self.toast = Some(if approve {
+                    "Aprovação enviada ao runtime".into()
+                } else {
+                    "Recusa enviada ao runtime".into()
+                });
+                self.needs_redraw = true;
+            }
+            Err(error) => self.toast = Some(format!("Falha ao registrar decisão: {error}")),
+        }
+    }
+
+    fn send_input(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        let id = self.selected_bot_id.ok_or("nenhum bot selecionado")?;
+        self.runtime.send_input(id, bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::input::HitLayer;
+    use super::*;
+    use crate::tui::runtime::MockRuntime;
+
+    fn app() -> App {
+        App::new(
+            Box::new(MockRuntime::new()),
+            TuiOptions {
+                plain: true,
+                unicode: false,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            },
+        )
+    }
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn teclado_seleciona_e_anexa() {
+        let mut app = app();
+        app.select_first();
+        app.execute(CommandId::NavigateDown);
+        assert!(app.selected_bot().is_some());
+        app.execute(CommandId::Attach);
+        assert_eq!(app.mode, Mode::Attach);
+    }
+
+    #[test]
+    fn prefixo_ctrl_b_desanexa_sem_roubar_esc() {
+        let mut app = app();
+        app.select_first();
+        app.execute(CommandId::Attach);
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Attach);
+        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::CONTROL));
+        assert_eq!(app.mode, Mode::Navigate);
+    }
+
+    #[test]
+    fn busca_filtra_sidebar() {
+        let mut app = app();
+        app.open_overlay(Overlay::Search);
+        app.insert_overlay_text("pudim");
+        let bots = ui::sidebar_rows(&app)
+            .iter()
+            .filter(|row| matches!(row, ui::SidebarRow::Bot { .. }))
+            .count();
+        assert_eq!(bots, 1);
+    }
+
+    #[test]
+    fn atalhos_ajustam_largura_da_sidebar_com_limites() {
+        let mut app = app();
+        app.last_body_width = 120;
+        app.sidebar_width = super::super::ui::SIDEBAR_DEFAULT_WIDTH;
+        app.execute(CommandId::SidebarWider);
+        assert_eq!(
+            app.sidebar_width,
+            super::super::ui::SIDEBAR_DEFAULT_WIDTH + 2
+        );
+        for _ in 0..40 {
+            app.execute(CommandId::SidebarWider);
+        }
+        assert_eq!(app.sidebar_width, super::super::ui::SIDEBAR_MAX_WIDTH);
+        for _ in 0..40 {
+            app.execute(CommandId::SidebarNarrower);
+        }
+        assert_eq!(app.sidebar_width, super::super::ui::SIDEBAR_MIN_WIDTH);
+        app.execute(CommandId::SidebarReset);
+        assert_eq!(app.sidebar_width, super::super::ui::SIDEBAR_DEFAULT_WIDTH);
+    }
+
+    #[test]
+    fn resize_preserva_selecao_e_foco() {
+        let mut app = app();
+        app.select_first();
+        let selected = app.selected_bot_id;
+        app.execute(CommandId::Observe);
+        app.handle_gesture(Gesture::Resize);
+        assert_eq!(app.selected_bot_id, selected);
+        assert_eq!(app.mode, Mode::Observe);
+    }
+
+    #[test]
+    fn clique_no_overlay_usa_indice_estavel() {
+        let mut app = app();
+        app.select_first();
+        app.open_overlay(Overlay::Goto);
+        app.goto_query = "pud".into();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                ui::draw(&mut app, frame);
+            })
+            .unwrap();
+        app.handle_gesture(Gesture::Click(HitTarget::OverlayEntry { index: 0 }));
+        assert_eq!(app.selected_bot().unwrap().name, "Pudim");
+        assert_eq!(app.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn mouse_e_teclado_chegam_ao_mesmo_reducer() {
+        let mut app = app();
+        app.select_first();
+        let mut hits = HitMap::default();
+        hits.publish(vec![super::super::input::HitArea {
+            rect: Rect::new(0, 0, 8, 1),
+            target: HitTarget::AttachButton,
+            layer: HitLayer::Main,
+        }]);
+        app.hits = hits;
+        app.handle_gesture(Gesture::Click(HitTarget::AttachButton));
+        assert_eq!(app.mode, Mode::Attach);
+    }
+
+    #[test]
+    fn movimento_de_mouse_sem_mudanca_de_alvo_nao_redesenha() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        let mut app = app();
+        app.select_first();
+        let mut hits = HitMap::default();
+        hits.publish(vec![super::super::input::HitArea {
+            rect: Rect::new(0, 0, 40, 20),
+            target: HitTarget::Terminal,
+            layer: HitLayer::Main,
+        }]);
+        app.hits = hits;
+        app.needs_redraw = false;
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 4,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        };
+        // Primeiro movimento muda o hover (alvo sai de None): um frame.
+        app.handle_event(InputEvent::Mouse(moved), Instant::now());
+        assert!(app.needs_redraw);
+        app.needs_redraw = false;
+        // Movimentos seguintes no mesmo alvo não podem custar um frame.
+        for _ in 0..100 {
+            app.handle_event(InputEvent::Mouse(moved), Instant::now());
+        }
+        assert!(!app.needs_redraw);
+        app.handle_event(
+            InputEvent::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
+            Instant::now(),
+        );
+        assert!(app.needs_redraw);
+    }
+}

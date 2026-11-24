@@ -17,6 +17,10 @@ pub struct Cli {
 pub enum Command {
     /// Mostra um diagnóstico básico do ambiente (placeholder).
     Doctor,
-    /// Abre a TUI interativa (ainda não implementada).
-    Tui,
+    /// Abre a TUI interativa (estado vazio até o runtime real conectar).
+    Tui {
+        /// Modo textual: desliga cor, animação e ornamentos Unicode.
+        #[arg(long)]
+        plain: bool,
+    },
 }

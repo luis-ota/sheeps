@@ -1,0 +1,417 @@
+//! Porta do terminal real, isolada da TUI e de `sheeps-herdr`.
+//!
+//! O runtime entrega bytes/deltas, status e binding canônico. A TUI mantém um
+//! parser VT por run; nenhuma camada transforma a saída em transcript.
+
+use std::num::NonZeroU16;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use sheeps_core::model::{BotId, RunId};
+use sheeps_herdr::TerminalStatus;
+
+#[cfg(test)]
+use super::state::BotStatus;
+#[cfg(test)]
+use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::mpsc::{self, Sender};
+
+#[derive(Debug, Clone)]
+pub struct TerminalBinding {
+    pub terminal_id: String,
+    pub run_id: RunId,
+    pub attempt: u32,
+    pub provider: String,
+    pub workspace: String,
+}
+
+/// Parser VT por run. A TUI é dona desta grade; o runtime entrega apenas bytes.
+pub struct TerminalSession {
+    pub binding: TerminalBinding,
+    parser: vt100::Parser,
+}
+
+impl TerminalSession {
+    pub fn new(binding: TerminalBinding, rows: u16, cols: u16) -> Self {
+        Self {
+            binding,
+            parser: vt100::Parser::new(
+                NonZeroU16::new(rows.max(1)).unwrap(),
+                NonZeroU16::new(cols.max(1)).unwrap(),
+                2_000,
+            ),
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.parser.process(bytes);
+    }
+
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        self.parser.set_size(
+            NonZeroU16::new(rows.max(1)).unwrap(),
+            NonZeroU16::new(cols.max(1)).unwrap(),
+        );
+    }
+
+    pub fn set_scrollback(&mut self, offset: usize) {
+        self.parser.screen_mut().set_scrollback(offset);
+    }
+
+    pub fn screen(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum RuntimeEvent {
+    Output {
+        bot_id: BotId,
+        run_id: RunId,
+        bytes: Vec<u8>,
+    },
+    Status {
+        bot_id: BotId,
+        run_id: RunId,
+        status: TerminalStatus,
+    },
+    Resized {
+        bot_id: BotId,
+        run_id: RunId,
+        rows: u16,
+        cols: u16,
+    },
+    Disconnected {
+        bot_id: BotId,
+        run_id: RunId,
+    },
+    EventsLost,
+    Connected,
+}
+
+pub trait RuntimePort: Send {
+    fn snapshot(&mut self) -> Result<super::state::Snapshot, String>;
+    fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String>;
+    /// Snapshot autoritativo da grade no momento do bind/reconexão.
+    fn terminal_snapshot(&mut self, bot_id: BotId) -> Result<Vec<u8>, String>;
+    fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String>;
+    fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String>;
+    fn send_mouse(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String>;
+    fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String>;
+    fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
+    fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
+}
+
+/// Runtime usado enquanto o adapter real (`sheeps-herdr`) não está ligado.
+///
+/// Não inventa bots, terminais nem aprovações: toda operação devolve um erro
+/// explícito e a TUI abre em estado vazio com esse motivo visível.
+pub struct UnavailableRuntime {
+    reason: String,
+}
+
+impl UnavailableRuntime {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+
+    fn unavailable<T>(&self) -> Result<T, String> {
+        Err(self.reason.clone())
+    }
+}
+
+impl RuntimePort for UnavailableRuntime {
+    fn snapshot(&mut self) -> Result<super::state::Snapshot, String> {
+        self.unavailable()
+    }
+
+    fn bind_terminal(&mut self, _bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
+        self.unavailable()
+    }
+
+    fn terminal_snapshot(&mut self, _bot_id: BotId) -> Result<Vec<u8>, String> {
+        self.unavailable()
+    }
+
+    fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
+        self.unavailable()
+    }
+
+    fn send_input(&mut self, _bot_id: BotId, _bytes: Vec<u8>) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn send_mouse(&mut self, _bot_id: BotId, _bytes: Vec<u8>) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn resize(&mut self, _bot_id: BotId, _rows: u16, _cols: u16) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn approve(&mut self, _bot_id: BotId, _approval_id: &str) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn reject(&mut self, _bot_id: BotId, _approval_id: &str) -> Result<(), String> {
+        self.unavailable()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Approval {
+    pub id: String,
+    pub action: String,
+    pub destination: String,
+    pub payload: String,
+    pub expires_in: Duration,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+struct MockState {
+    binding: TerminalBinding,
+    status: TerminalStatus,
+    elapsed: Duration,
+    frame: u64,
+}
+
+#[cfg(test)]
+pub struct MockRuntime {
+    selected: Option<BotId>,
+    sessions: HashMap<BotId, MockState>,
+    sender: Sender<RuntimeEvent>,
+    receiver: Option<Receiver<RuntimeEvent>>,
+    last_snapshot: super::state::Snapshot,
+}
+
+#[cfg(test)]
+impl MockRuntime {
+    pub fn new() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let snapshot = super::state::mock_snapshot(None);
+        Self {
+            selected: None,
+            sessions: HashMap::new(),
+            sender,
+            receiver: Some(receiver),
+            last_snapshot: snapshot,
+        }
+    }
+
+    fn ensure_session(&mut self, bot_id: BotId) -> Result<(), String> {
+        if self.sessions.contains_key(&bot_id) {
+            return Ok(());
+        }
+        let snapshot = super::state::mock_snapshot(Some(bot_id));
+        let bot = snapshot
+            .bots
+            .iter()
+            .find(|bot| bot.id == bot_id)
+            .ok_or("bot desconhecido")?;
+        let run_id = bot.run_id.unwrap_or_else(RunId::generate);
+        self.sessions.insert(
+            bot_id,
+            MockState {
+                binding: TerminalBinding {
+                    terminal_id: format!("mock-{bot_id}-{run_id}"),
+                    run_id,
+                    attempt: 1,
+                    provider: bot.provider.clone(),
+                    workspace: bot.workspace.clone(),
+                },
+                status: match bot.status {
+                    BotStatus::Working | BotStatus::Preparing => TerminalStatus::Working,
+                    BotStatus::Blocked => TerminalStatus::Blocked,
+                    BotStatus::Failed => TerminalStatus::Error,
+                    BotStatus::Done => TerminalStatus::Done,
+                    BotStatus::Idle => TerminalStatus::Idle,
+                    BotStatus::Unknown => TerminalStatus::Unknown,
+                },
+                elapsed: Duration::ZERO,
+                frame: 0,
+            },
+        );
+        Ok(())
+    }
+
+    fn intro(&self, bot_id: BotId) -> Result<Vec<u8>, String> {
+        let session = self.sessions.get(&bot_id).ok_or("terminal não vinculado")?;
+        let snapshot = super::state::mock_snapshot(Some(bot_id));
+        let bot = snapshot
+            .bots
+            .iter()
+            .find(|bot| bot.id == bot_id)
+            .ok_or("bot desconhecido")?;
+        let name = bot.name.replace('&', "&&");
+        let provider = bot.provider.replace('&', "&&");
+        Ok(format!(
+            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - terminal de teste\x1b[0m\r\n\
+             provider: {provider}  -  run: {}\r\n\
+             \x1b[2mFixture de teste; nenhum dado sai daqui para produção.\x1b[0m\r\n\r\n\
+             \x1b[36m>\x1b[0m ",
+            session.binding.run_id
+        )
+        .into_bytes())
+    }
+
+    fn push_output(&self, bot_id: BotId, bytes: Vec<u8>) {
+        let Some(session) = self.sessions.get(&bot_id) else {
+            return;
+        };
+        let _ = self.sender.send(RuntimeEvent::Output {
+            bot_id,
+            run_id: session.binding.run_id,
+            bytes,
+        });
+    }
+}
+
+#[cfg(test)]
+impl Default for MockRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+impl RuntimePort for MockRuntime {
+    fn snapshot(&mut self) -> Result<super::state::Snapshot, String> {
+        let mut snapshot = super::state::mock_snapshot(self.selected);
+        for bot in &mut snapshot.bots {
+            if let Some(session) = self.sessions.get(&bot.id) {
+                bot.elapsed = session.elapsed;
+                bot.status = match session.status {
+                    TerminalStatus::Working => BotStatus::Working,
+                    TerminalStatus::Blocked => BotStatus::Blocked,
+                    TerminalStatus::Error => BotStatus::Failed,
+                    TerminalStatus::Done => BotStatus::Done,
+                    TerminalStatus::Idle => BotStatus::Idle,
+                    TerminalStatus::Unknown => BotStatus::Unknown,
+                };
+            }
+        }
+        self.last_snapshot = snapshot;
+        Ok(self.last_snapshot.clone())
+    }
+
+    fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
+        self.selected = Some(bot_id);
+        self.ensure_session(bot_id)?;
+        Ok(self
+            .sessions
+            .get(&bot_id)
+            .map(|session| session.binding.clone()))
+    }
+
+    fn terminal_snapshot(&mut self, bot_id: BotId) -> Result<Vec<u8>, String> {
+        self.ensure_session(bot_id)?;
+        self.intro(bot_id)
+    }
+
+    fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
+        self.receiver
+            .take()
+            .ok_or_else(|| "canal de eventos já possui um consumidor".to_owned())
+    }
+
+    fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
+        self.ensure_session(bot_id)?;
+        if !bytes.is_empty() {
+            // O adaptador mock ecoa o input como saída; o parser é da TUI.
+            self.push_output(bot_id, bytes);
+        }
+        Ok(())
+    }
+
+    fn send_mouse(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
+        self.send_input(bot_id, bytes)
+    }
+
+    fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String> {
+        self.ensure_session(bot_id)?;
+        let session = self.sessions.get(&bot_id).ok_or("terminal não vinculado")?;
+        let _ = self.sender.send(RuntimeEvent::Resized {
+            bot_id,
+            run_id: session.binding.run_id,
+            rows,
+            cols,
+        });
+        Ok(())
+    }
+
+    fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
+        let message = format!("\r\n\x1b[33m+ aprovado (mock): {approval_id}\x1b[0m\r\n> ");
+        self.ensure_session(bot_id)?;
+        if let Some(session) = self.sessions.get_mut(&bot_id) {
+            session.status = TerminalStatus::Working;
+        }
+        self.push_output(bot_id, message.into_bytes());
+        Ok(())
+    }
+
+    fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
+        let message = format!("\r\n\x1b[31mx recusado (mock): {approval_id}\x1b[0m\r\n> ");
+        self.ensure_session(bot_id)?;
+        if let Some(session) = self.sessions.get_mut(&bot_id) {
+            session.status = TerminalStatus::Blocked;
+        }
+        self.push_output(bot_id, message.into_bytes());
+        Ok(())
+    }
+}
+
+/// Tick curto para o mock: imita um agente trabalhando sem depender de timers.
+/// O runtime real enviará eventos por um canal bounded.
+#[cfg(test)]
+pub fn mock_tick(runtime: &mut MockRuntime) {
+    for session in runtime.sessions.values_mut() {
+        if session.status == TerminalStatus::Working {
+            session.elapsed = session.elapsed.saturating_add(Duration::from_millis(250));
+        }
+    }
+    let active: Vec<_> = runtime
+        .sessions
+        .iter()
+        .filter_map(|(id, session)| {
+            (session.status == TerminalStatus::Working
+                && session.elapsed >= Duration::from_millis(1_800))
+            .then_some(*id)
+        })
+        .collect();
+    for bot_id in active {
+        let Some(session) = runtime.sessions.get_mut(&bot_id) else {
+            continue;
+        };
+        session.frame = session.frame.wrapping_add(1);
+        let line = match session.frame % 4 {
+            0 => "\r\n\x1b[32m+ arquivo src/auth.rs revisado",
+            1 => "\r\n\x1b[36m-> executando cargo test -p sheeps",
+            2 => "\r\n\x1b[2m... aguardando resultado dos testes",
+            _ => "\r\n\x1b[38;5;215m!\x1b[0m 2 avisos; nenhuma falha",
+        };
+        session.elapsed = Duration::ZERO;
+        runtime.push_output(bot_id, line.as_bytes().to_vec());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_mantem_binding_por_bot() {
+        let mut runtime = MockRuntime::new();
+        let snapshot = runtime.snapshot().unwrap();
+        let first = snapshot.bots[0].id;
+        let second = snapshot.bots[1].id;
+        let first_binding = runtime.bind_terminal(first).unwrap().unwrap();
+        let second_binding = runtime.bind_terminal(second).unwrap().unwrap();
+        assert_ne!(first_binding.terminal_id, second_binding.terminal_id);
+        let bytes = runtime.terminal_snapshot(first).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("\x1b[?1049h"));
+    }
+}
