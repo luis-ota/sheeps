@@ -582,11 +582,7 @@ fn draw_bot_header(
     } else {
         format!(" {} - {} ", bot.name, bot.provider)
     };
-    let border_type = if app.options.unicode {
-        BorderType::Rounded
-    } else {
-        BorderType::Plain
-    };
+    let border_type = BorderType::Plain;
     Block::default()
         .borders(Borders::ALL)
         .border_type(border_type)
@@ -724,11 +720,7 @@ fn draw_terminal(
     } else {
         Style::new().fg(p.border)
     };
-    let border_type = if app.options.unicode {
-        BorderType::Rounded
-    } else {
-        BorderType::Plain
-    };
+    let border_type = BorderType::Plain;
     Block::default()
         .borders(Borders::ALL)
         .border_type(border_type)
@@ -954,7 +946,6 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         width,
         height,
     );
-    let plain = app.options.plain;
     let (title, accent) = match overlay {
         Overlay::Palette => ("Paleta de comandos", p.mint),
         Overlay::Search => ("Buscar ovelhas", p.mint),
@@ -979,14 +970,9 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::Quit => ("Sair do Sheeps?", p.honey),
         Overlay::None => ("", p.mint),
     };
-    let border_type = if plain {
-        BorderType::Plain
-    } else {
-        BorderType::Rounded
-    };
     Block::default()
         .borders(Borders::ALL)
-        .border_type(border_type)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(accent))
         .title(Span::styled(
             format!(" {title} "),
@@ -1543,8 +1529,54 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer());
         assert!(!text.chars().any(|ch| matches!(
             ch,
-            '●' | '✓' | '×' | '◌' | '▾' | '▸' | '◈' | '▣' | '·' | '…' | '↵' | '↑' | '↓'
+            '●' | '✓'
+                | '×'
+                | '◌'
+                | '▾'
+                | '▸'
+                | '◈'
+                | '▣'
+                | '·'
+                | '…'
+                | '↵'
+                | '↑'
+                | '↓'
+                | '╭'
+                | '╮'
+                | '╰'
+                | '╯'
         )));
+    }
+
+    #[test]
+    fn paineis_e_overlays_usam_bordas_retas() {
+        for unicode in [false, true] {
+            let options = TuiOptions {
+                plain: !unicode,
+                unicode,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            };
+            let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options);
+            app.open_overlay(Overlay::Help);
+            terminal
+                .draw(|frame| {
+                    draw(&mut app, frame);
+                })
+                .unwrap();
+            let text = buffer_text(terminal.backend().buffer());
+            for corner in ['╭', '╮', '╰', '╯'] {
+                assert!(
+                    !text.contains(corner),
+                    "borda redonda não pode aparecer (unicode={unicode})"
+                );
+            }
+            assert!(
+                text.contains('┌'),
+                "painéis devem usar cantos retos (unicode={unicode})"
+            );
+        }
     }
 
     #[test]
