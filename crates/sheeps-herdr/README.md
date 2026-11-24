@@ -22,7 +22,13 @@ fila nem política: `idle`, `done` e exit code `0` não são sucesso.
 
 `HerdrPort` cobre `connect`, `spawn`, `get`, `list`, `send`, `read`, `wait`,
 `set_labels`, `set_keep`, `interrupt`, `kill`, `cancel_tree`, `subscribe` e
-`attach_plan`. `StubHerdr` falha explicitamente em todas as operações.
+`attach_plan`. O único adapter público é `HerdrClient`, que fala com o
+`herdr-core` real via `hc connect`.
+
+Doubles de teste não fazem parte da API: `FakeTransport` só existe em
+`#[cfg(test)]` e o transporte roteirizado do teste de contrato vive em
+`tests/contract.rs`. Fixtures ficam em `tests/fixtures/herdr/<versão>/`, fora
+do build da biblioteca.
 
 Labels canônicas: `sheeps=true`, `sheeps.herd`, `sheeps.bot_id`,
 `sheeps.run_id`, `sheeps.attempt`, `sheeps.spawn_id`. Elas são validadas
@@ -78,8 +84,9 @@ alias da máquina é volátil e sempre resolvido por `machine.list`.
 9. **Identidade do Core é permanente.** Se `core.id` mudar (estado apagado),
    `TerminalRef` antigos são recusados com `Conflict` em vez de migrados.
 10. **Composition root pendente.** `crates/sheeps` ainda usa a interface
-    síncrona antiga de `StubHerdr` e não foi alterado por este trabalho; a
-    validação deste crate é `cargo test -p sheeps-herdr`.
+    síncrona antiga (incluindo `use sheeps_herdr::StubHerdr;`) e não foi
+    alterado por este trabalho; ele não compila e a validação deste crate é
+    `cargo test -p sheeps-herdr`.
 
 ## Testes
 

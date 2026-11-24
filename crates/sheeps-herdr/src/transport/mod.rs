@@ -1,6 +1,7 @@
 //! Transporte de mensagens JSON-RPC.
 
-pub mod fake;
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod stdio;
 use async_trait::async_trait;
 use serde_json::Value;

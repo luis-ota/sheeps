@@ -49,11 +49,6 @@ impl FakeTransport {
             .expect("fila inbound do FakeTransport cheia");
     }
 
-    /// Simula EOF/falha de transporte.
-    pub fn fail(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-    }
-
     /// Requests enviados, na ordem.
     pub async fn sent(&self) -> Vec<Value> {
         self.sent.lock().await.clone()
