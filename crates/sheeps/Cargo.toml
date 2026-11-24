@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 sheeps-core = { workspace = true }
-sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
