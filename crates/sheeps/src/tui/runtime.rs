@@ -3,9 +3,9 @@
 //! O runtime entrega bytes/deltas, status e binding canônico. A TUI mantém um
 //! parser VT por run; nenhuma camada transforma a saída em transcript.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::num::NonZeroU16;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use sheeps_core::model::{BotId, RunId};
@@ -62,15 +62,34 @@ impl TerminalSession {
 
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
-    Output { bot_id: BotId, run_id: RunId, bytes: Vec<u8> },
-    Status { bot_id: BotId, run_id: RunId, status: TerminalStatus },
-    Resized { bot_id: BotId, run_id: RunId, rows: u16, cols: u16 },
-    Disconnected { bot_id: BotId, run_id: RunId },
+    Output {
+        bot_id: BotId,
+        run_id: RunId,
+        bytes: Vec<u8>,
+    },
+    Status {
+        bot_id: BotId,
+        run_id: RunId,
+        status: TerminalStatus,
+    },
+    Resized {
+        bot_id: BotId,
+        run_id: RunId,
+        rows: u16,
+        cols: u16,
+    },
+    Disconnected {
+        bot_id: BotId,
+        run_id: RunId,
+    },
     EventsLost,
     Connected,
 }
 
 pub trait RuntimePort: Send {
+    fn as_any_mock(&mut self) -> Option<&mut MockRuntime> {
+        None
+    }
     fn snapshot(&mut self) -> Result<super::state::Snapshot, String>;
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String>;
     /// Snapshot autoritativo da grade no momento do bind/reconexão.
@@ -114,9 +133,9 @@ struct MockState {
 
 pub struct MockRuntime {
     selected: Option<BotId>,
-    sessions: BTreeMap<BotId, MockState>,
+    sessions: HashMap<BotId, MockState>,
     sender: Sender<RuntimeEvent>,
-    receiver: Receiver<RuntimeEvent>,
+    receiver: Option<Receiver<RuntimeEvent>>,
     last_snapshot: super::state::Snapshot,
 }
 
@@ -126,9 +145,9 @@ impl MockRuntime {
         let snapshot = super::state::mock_snapshot(None);
         Self {
             selected: None,
-            sessions: BTreeMap::new(),
+            sessions: HashMap::new(),
             sender,
-            receiver,
+            receiver: Some(receiver),
             last_snapshot: snapshot,
         }
     }
@@ -208,6 +227,10 @@ impl Default for MockRuntime {
 }
 
 impl RuntimePort for MockRuntime {
+    fn as_any_mock(&mut self) -> Option<&mut MockRuntime> {
+        Some(self)
+    }
+
     fn snapshot(&mut self) -> Result<super::state::Snapshot, String> {
         let mut snapshot = super::state::mock_snapshot(self.selected);
         for bot in &mut snapshot.bots {
@@ -230,7 +253,10 @@ impl RuntimePort for MockRuntime {
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
         self.selected = Some(bot_id);
         self.ensure_session(bot_id)?;
-        Ok(self.sessions.get(&bot_id).map(|session| session.binding.clone()))
+        Ok(self
+            .sessions
+            .get(&bot_id)
+            .map(|session| session.binding.clone()))
     }
 
     fn terminal_snapshot(&mut self, bot_id: BotId) -> Result<Vec<u8>, String> {
@@ -239,11 +265,9 @@ impl RuntimePort for MockRuntime {
     }
 
     fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
-        match self.receiver.try_recv() {
-            Err(TryRecvError::Empty) => Ok(self.receiver),
-            Err(TryRecvError::Disconnected) => Err("canal de eventos desconectado".into()),
-            Ok(_) => Err("canal de eventos já possui um consumidor".into()),
-        }
+        self.receiver
+            .take()
+            .ok_or_else(|| "canal de eventos já possui um consumidor".to_owned())
     }
 
     fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {

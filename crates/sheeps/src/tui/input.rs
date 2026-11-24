@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use super::commands::Command;
+use super::commands::CommandId;
 
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -34,7 +34,7 @@ pub enum HitTarget {
     Background,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitLayer {
     Background = 0,
     Main = 1,
@@ -48,7 +48,7 @@ pub struct HitArea {
     pub layer: HitLayer,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct HitMap {
     areas: Vec<HitArea>,
     generation: u64,
@@ -71,12 +71,19 @@ impl HitMap {
     }
 
     pub fn hit(&self, position: Position) -> Option<&HitArea> {
+        // Overlays ficam acima de tudo; entre iguais vale o último publicado
+        // (o desenho publica do fundo para a frente).
         self.areas
             .iter()
-            .filter(|area| area.layer != HitLayer::Overlay)
-            .filter(|area| area.rect.contains(position))
-            .max_by_key(|area| area.layer as u8)
-            .or_else(|| self.areas.iter().rev().find(|area| area.layer == HitLayer::Overlay && area.rect.contains(position)))
+            .rev()
+            .find(|area| area.layer == HitLayer::Overlay && area.rect.contains(position))
+            .or_else(|| {
+                self.areas
+                    .iter()
+                    .filter(|area| area.layer != HitLayer::Overlay)
+                    .filter(|area| area.rect.contains(position))
+                    .max_by_key(|area| area.layer as u8)
+            })
     }
 
     pub fn target_at(&self, position: Position) -> Option<&HitTarget> {
@@ -84,7 +91,7 @@ impl HitMap {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputEvent {
     Key(KeyEvent),
     Mouse(MouseEvent),
@@ -101,8 +108,14 @@ pub enum Gesture {
     Hover(Option<HitTarget>),
     Click(HitTarget),
     DoubleClick(HitTarget),
-    Drag { target: HitTarget, position: Position },
-    Scroll { target: Option<HitTarget>, delta: i16 },
+    Drag {
+        target: HitTarget,
+        position: Position,
+    },
+    Scroll {
+        target: Option<HitTarget>,
+        delta: i16,
+    },
     Resize,
     FocusLost,
     Tick,
@@ -136,8 +149,15 @@ impl GestureNormalizer {
     }
 
     pub fn flush_expired(&mut self, now: Instant) -> Option<Gesture> {
-        if self.pending.as_ref().is_some_and(|click| now >= click.deadline) {
-            return self.pending.take().map(|click| Gesture::Click(click.target));
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|click| now >= click.deadline)
+        {
+            return self
+                .pending
+                .take()
+                .map(|click| Gesture::Click(click.target));
         }
         None
     }
@@ -163,7 +183,10 @@ impl GestureNormalizer {
     }
 
     fn mouse(&mut self, mouse: MouseEvent, hits: &HitMap, now: Instant) -> Option<Gesture> {
-        if mouse.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
+        if mouse
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+        {
             self.pending = None;
             self.pressed = None;
             self.last_click = None;
@@ -192,7 +215,7 @@ impl GestureNormalizer {
                 None
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let Some((pressed_target, pressed_position)) = self.pressed.take() else { return None };
+                let (pressed_target, pressed_position) = self.pressed.take()?;
                 self.pressed = None;
                 if pressed_position != position || target.as_ref() != Some(&pressed_target) {
                     self.pending = None;
@@ -200,23 +223,34 @@ impl GestureNormalizer {
                     return None;
                 }
                 self.last_click = Some((pressed_target.clone(), now));
-                self.pending = Some(PendingClick { target: pressed_target.clone(), position, deadline: now + DOUBLE_CLICK });
+                self.pending = Some(PendingClick {
+                    target: pressed_target.clone(),
+                    position,
+                    deadline: now + DOUBLE_CLICK,
+                });
                 Some(Gesture::Hover(target))
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let Some((pressed_target, pressed_position)) = self.pressed.take() else { return None };
+                let (pressed_target, pressed_position) = self.pressed.take()?;
                 self.pending = None;
                 self.last_click = None;
-                (pressed_position != position).then_some(Gesture::Drag { target: pressed_target, position })
+                (pressed_position != position).then_some(Gesture::Drag {
+                    target: pressed_target,
+                    position,
+                })
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 self.pending = None;
-                let delta = if mouse.kind == MouseEventKind::ScrollUp { -1 } else { 1 };
+                let delta = if mouse.kind == MouseEventKind::ScrollUp {
+                    -1
+                } else {
+                    1
+                };
                 Some(Gesture::Scroll { target, delta })
             }
             MouseEventKind::ScrollLeft => Some(Gesture::Scroll { target, delta: -1 }),
             MouseEventKind::ScrollRight => Some(Gesture::Scroll { target, delta: 1 }),
-            MouseEventKind::Down(_) | MouseEventKind::Up(_) => None,
+            MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => None,
         }
     }
 }
@@ -235,7 +269,9 @@ pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
         KeyCode::Char(ch) if ctrl && ch.eq_ignore_ascii_case(&'c') => out.push(3),
         KeyCode::Char(ch) if ctrl && ch.eq_ignore_ascii_case(&'d') => out.push(4),
         KeyCode::Char(ch) if ctrl && ch.eq_ignore_ascii_case(&'z') => out.push(26),
-        KeyCode::Char(ch) if ctrl && ('a'..='z').contains(&ch.to_ascii_lowercase()) => out.push((ch.to_ascii_lowercase() - b'a' + 1) as u8),
+        KeyCode::Char(ch) if ctrl && ch.is_ascii_alphabetic() => {
+            out.push(ch.to_ascii_lowercase() as u8 - b'a' + 1)
+        }
         KeyCode::Char(ch) => {
             let mut buffer = [0; 4];
             out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
@@ -245,10 +281,26 @@ pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
         KeyCode::Tab => out.push(b'\t'),
         KeyCode::BackTab => out.extend_from_slice(b"\x1b[Z"),
         KeyCode::Esc => out.push(0x1b),
-        KeyCode::Up => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) { b"\x1b[1;3A" } else { b"\x1b[A" }),
-        KeyCode::Down => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) { b"\x1b[1;3B" } else { b"\x1b[B" }),
-        KeyCode::Right => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) { b"\x1b[1;3C" } else { b"\x1b[C" }),
-        KeyCode::Left => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) { b"\x1b[1;3D" } else { b"\x1b[D" }),
+        KeyCode::Up => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) {
+            b"\x1b[1;3A"
+        } else {
+            b"\x1b[A"
+        }),
+        KeyCode::Down => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) {
+            b"\x1b[1;3B"
+        } else {
+            b"\x1b[B"
+        }),
+        KeyCode::Right => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) {
+            b"\x1b[1;3C"
+        } else {
+            b"\x1b[C"
+        }),
+        KeyCode::Left => out.extend_from_slice(if event.modifiers.contains(KeyModifiers::ALT) {
+            b"\x1b[1;3D"
+        } else {
+            b"\x1b[D"
+        }),
         KeyCode::Home => out.extend_from_slice(b"\x1b[H"),
         KeyCode::End => out.extend_from_slice(b"\x1b[F"),
         KeyCode::PageUp => out.extend_from_slice(b"\x1b[5~"),
@@ -257,8 +309,18 @@ pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
         KeyCode::Insert => out.extend_from_slice(b"\x1b[2~"),
         KeyCode::F(number) => {
             let code = match number {
-                1 => "P", 2 => "Q", 3 => "R", 4 => "S",
-                5 => "15~", 6 => "17~", 7 => "18~", 8 => "19~", 9 => "20~", 10 => "21~", 11 => "23~", 12 => "24~",
+                1 => "P",
+                2 => "Q",
+                3 => "R",
+                4 => "S",
+                5 => "15~",
+                6 => "17~",
+                7 => "18~",
+                8 => "19~",
+                9 => "20~",
+                10 => "21~",
+                11 => "23~",
+                12 => "24~",
                 _ => return None,
             };
             if code.ends_with('~') {
@@ -267,8 +329,15 @@ pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
                 out.extend_from_slice(format!("\x1bO{code}").as_bytes());
             }
         }
-        KeyCode::CapsLock | KeyCode::ScrollLock | KeyCode::NumLock | KeyCode::PrintScreen
-        | KeyCode::Pause | KeyCode::Menu | KeyCode::KeypadBegin | KeyCode::Media(_) | KeyCode::Modifier(_) => return None,
+        KeyCode::CapsLock
+        | KeyCode::ScrollLock
+        | KeyCode::NumLock
+        | KeyCode::PrintScreen
+        | KeyCode::Pause
+        | KeyCode::Menu
+        | KeyCode::KeypadBegin
+        | KeyCode::Media(_)
+        | KeyCode::Modifier(_) => return None,
         KeyCode::Null => out.push(0),
     }
     Some(out)
@@ -295,38 +364,60 @@ pub fn mouse_to_bytes(event: MouseEvent, origin: Position) -> Vec<u8> {
         MouseEventKind::ScrollLeft => (66, false),
         MouseEventKind::ScrollRight => (67, false),
     };
-    let modifier = u8::from(event.modifiers.contains(crossterm::event::KeyModifiers::SHIFT)) * 4
-        + u8::from(event.modifiers.contains(crossterm::event::KeyModifiers::ALT)) * 8
-        + u8::from(event.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)) * 16;
+    let modifier = u8::from(
+        event
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::SHIFT),
+    ) * 4
+        + u8::from(
+            event
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::ALT),
+        ) * 8
+        + u8::from(
+            event
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL),
+        ) * 16;
     let button = if release { 'm' } else { 'M' };
-    format!("\x1b[<{}{};{};{}", code + modifier, button, x, y).into_bytes()
+    format!("\x1b[<{};{};{}{}", code + modifier, x, y, button).into_bytes()
 }
 
-pub fn execute_hit(target: &HitTarget, hits: &HitMap) -> Option<Command> {
+pub fn execute_hit(target: &HitTarget, hits: &HitMap) -> Option<CommandId> {
+    let _ = hits;
     match target {
-        HitTarget::Bot { .. } | HitTarget::Thread { .. } | HitTarget::Workspace { .. } | HitTarget::Section { .. } => None,
-        HitTarget::Terminal => Some(Command::Observe),
-        HitTarget::AttachButton => Some(Command::Attach),
-        HitTarget::ObserveButton => Some(Command::Observe),
-        HitTarget::ApproveButton => Some(Command::Approve),
-        HitTarget::RejectButton => Some(Command::Reject),
-        HitTarget::Search => Some(Command::Search),
-        HitTarget::Palette => Some(Command::Palette),
-        HitTarget::Goto => Some(Command::Goto),
-        HitTarget::Help => Some(Command::Help),
-        HitTarget::Menu => Some(Command::Menu),
-        HitTarget::Quit => Some(Command::Quit),
-        HitTarget::OverlayEntry { .. } => None,
-        HitTarget::OverlayBackdrop => Some(Command::CloseOverlay),
-        HitTarget::Background => {
-            let _ = hits;
-            Some(Command::Navigate)
-        }
+        HitTarget::Bot { .. }
+        | HitTarget::Thread { .. }
+        | HitTarget::Workspace { .. }
+        | HitTarget::Section { .. }
+        | HitTarget::OverlayEntry { .. }
+        | HitTarget::Background => None,
+        HitTarget::Terminal | HitTarget::ObserveButton => Some(CommandId::Observe),
+        HitTarget::AttachButton => Some(CommandId::Attach),
+        HitTarget::ApproveButton => Some(CommandId::Approve),
+        HitTarget::RejectButton => Some(CommandId::Reject),
+        HitTarget::Search => Some(CommandId::Search),
+        HitTarget::Palette => Some(CommandId::Palette),
+        HitTarget::Goto => Some(CommandId::Goto),
+        HitTarget::Help => Some(CommandId::Help),
+        HitTarget::Menu => Some(CommandId::Menu),
+        HitTarget::Quit => Some(CommandId::Quit),
+        HitTarget::OverlayBackdrop => Some(CommandId::CloseOverlay),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
     use super::*;
 
     fn key(code: crossterm::event::KeyCode) -> KeyEvent {
@@ -345,75 +436,159 @@ mod tests {
     fn overlay_tem_prioridade() {
         let mut hits = HitMap::default();
         hits.publish(vec![
-            HitArea { rect: Rect::new(0, 0, 20, 10), target: HitTarget::Terminal, layer: HitLayer::Main },
-            HitArea { rect: Rect::new(0, 0, 20, 10), target: HitTarget::OverlayBackdrop, layer: HitLayer::Overlay },
+            HitArea {
+                rect: Rect::new(0, 0, 20, 10),
+                target: HitTarget::Terminal,
+                layer: HitLayer::Main,
+            },
+            HitArea {
+                rect: Rect::new(0, 0, 20, 10),
+                target: HitTarget::OverlayBackdrop,
+                layer: HitLayer::Overlay,
+            },
         ]);
-        assert_eq!(hits.target_at(Position::new(1, 1)), Some(&HitTarget::OverlayBackdrop));
+        assert_eq!(
+            hits.target_at(Position::new(1, 1)),
+            Some(&HitTarget::OverlayBackdrop)
+        );
     }
 
     #[test]
     fn clique_simples_so_e_liberado_no_deadline() {
         let mut hits = HitMap::default();
-        hits.publish(vec![HitArea { rect: Rect::new(0, 0, 8, 2), target: HitTarget::Bot { id: "a".into() }, layer: HitLayer::Main }]);
+        hits.publish(vec![HitArea {
+            rect: Rect::new(0, 0, 8, 2),
+            target: HitTarget::Bot { id: "a".into() },
+            layer: HitLayer::Main,
+        }]);
         let mut normalizer = GestureNormalizer::default();
         let start = Instant::now();
-        let down = MouseEvent::new(MouseEventKind::Down(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 1, 0);
-        assert_eq!(normalizer.normalize(InputEvent::Mouse(down), &hits, start), None);
-        let up = MouseEvent::new(MouseEventKind::Up(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 1, 0);
-        assert_eq!(normalizer.normalize(InputEvent::Mouse(up), &hits, start + Duration::from_millis(10)), Some(Gesture::Hover(Some(HitTarget::Bot { id: "a".into() }))));
-        assert_eq!(normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(100)), Some(Gesture::Tick));
-        assert_eq!(normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(500)), Some(Gesture::Click(HitTarget::Bot { id: "a".into() })));
+        let down = mouse(MouseEventKind::Down(MouseButton::Left), 1, 0);
+        assert_eq!(
+            normalizer.normalize(InputEvent::Mouse(down), &hits, start),
+            None
+        );
+        let up = mouse(MouseEventKind::Up(MouseButton::Left), 1, 0);
+        assert_eq!(
+            normalizer.normalize(
+                InputEvent::Mouse(up),
+                &hits,
+                start + Duration::from_millis(10)
+            ),
+            Some(Gesture::Hover(Some(HitTarget::Bot { id: "a".into() })))
+        );
+        assert_eq!(
+            normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(100)),
+            Some(Gesture::Tick)
+        );
+        assert_eq!(
+            normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(500)),
+            Some(Gesture::Click(HitTarget::Bot { id: "a".into() }))
+        );
     }
 
     #[test]
     fn segundo_clique_mesmo_alvo_vira_duplo_sem_simples() {
         let mut hits = HitMap::default();
-        hits.publish(vec![HitArea { rect: Rect::new(0, 0, 8, 2), target: HitTarget::Bot { id: "a".into() }, layer: HitLayer::Main }]);
+        hits.publish(vec![HitArea {
+            rect: Rect::new(0, 0, 8, 2),
+            target: HitTarget::Bot { id: "a".into() },
+            layer: HitLayer::Main,
+        }]);
         let mut normalizer = GestureNormalizer::default();
         let start = Instant::now();
         for offset in [0, 20, 100, 120] {
             let time = start + Duration::from_millis(offset);
-            normalizer.normalize(InputEvent::Mouse(MouseEvent::new(MouseEventKind::Down(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 1, 0)), &hits, time);
-            normalizer.normalize(InputEvent::Mouse(MouseEvent::new(MouseEventKind::Up(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 1, 0)), &hits, time);
+            normalizer.normalize(
+                InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1, 0)),
+                &hits,
+                time,
+            );
+            normalizer.normalize(
+                InputEvent::Mouse(mouse(MouseEventKind::Up(MouseButton::Left), 1, 0)),
+                &hits,
+                time,
+            );
         }
-        assert_eq!(normalizer.normalize(InputEvent::Mouse(MouseEvent::new(MouseEventKind::Down(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 1, 0)), &hits, start + Duration::from_millis(200)), Some(Gesture::DoubleClick(HitTarget::Bot { id: "a".into() })));
-        assert_eq!(normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(900)), Some(Gesture::Tick));
+        assert_eq!(
+            normalizer.normalize(
+                InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1, 0)),
+                &hits,
+                start + Duration::from_millis(200)
+            ),
+            Some(Gesture::DoubleClick(HitTarget::Bot { id: "a".into() }))
+        );
+        assert_eq!(
+            normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(900)),
+            Some(Gesture::Tick)
+        );
     }
 
     #[test]
     fn drag_cancela_clique() {
         let mut hits = HitMap::default();
-        hits.publish(vec![HitArea { rect: Rect::new(0, 0, 20, 5), target: HitTarget::Terminal, layer: HitLayer::Main }]);
+        hits.publish(vec![HitArea {
+            rect: Rect::new(0, 0, 20, 5),
+            target: HitTarget::Terminal,
+            layer: HitLayer::Main,
+        }]);
         let mut normalizer = GestureNormalizer::default();
         let start = Instant::now();
-        normalizer.normalize(InputEvent::Mouse(MouseEvent::new(MouseEventKind::Down(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 2, 2)), &hits, start);
-        assert!(matches!(normalizer.normalize(InputEvent::Mouse(MouseEvent::new(MouseEventKind::Drag(MouseButton::Left), crossterm::event::KeyModifiers::NONE, 3, 2)), &hits, start), Some(Gesture::Drag { .. })));
-        assert_eq!(normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_secs(1)), Some(Gesture::Tick));
+        normalizer.normalize(
+            InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 2, 2)),
+            &hits,
+            start,
+        );
+        assert!(matches!(
+            normalizer.normalize(
+                InputEvent::Mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 3, 2)),
+                &hits,
+                start
+            ),
+            Some(Gesture::Drag { .. })
+        ));
+        assert_eq!(
+            normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_secs(1)),
+            Some(Gesture::Tick)
+        );
     }
 
     #[test]
     fn resize_invalida_gestos() {
-        let mut normalizer = GestureNormalizer::default();
-        normalizer.pending = Some(PendingClick { target: HitTarget::Terminal, position: Position::ORIGIN, deadline: Instant::now() });
+        let mut normalizer = GestureNormalizer {
+            pending: Some(PendingClick {
+                target: HitTarget::Terminal,
+                position: Position::ORIGIN,
+                deadline: Instant::now(),
+            }),
+            ..GestureNormalizer::default()
+        };
         normalizer.normalize(InputEvent::Resize, &HitMap::default(), Instant::now());
         assert!(normalizer.pending.is_none());
     }
 
     #[test]
     fn mouse_sgr_usa_coordenadas_relativas() {
-        let event = MouseEvent::new(
-            MouseEventKind::Down(MouseButton::Left),
-            crossterm::event::KeyModifiers::NONE,
-            12,
-            8,
-        );
+        let event = mouse(MouseEventKind::Down(MouseButton::Left), 12, 8);
         assert_eq!(mouse_to_bytes(event, Position::new(10, 5)), b"\x1b[<0;3;4M");
     }
 
     #[test]
     fn attach_encaminha_esc_e_q() {
-        assert_eq!(key_to_bytes(key(crossterm::event::KeyCode::Esc)), Some(vec![0x1b]));
-        assert_eq!(key_to_bytes(key(crossterm::event::KeyCode::Char('q'))), Some(b"q".to_vec()));
-        assert_eq!(key_to_bytes(KeyEvent::new(crossterm::event::KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL)), Some(vec![3]));
+        assert_eq!(
+            key_to_bytes(key(crossterm::event::KeyCode::Esc)),
+            Some(vec![0x1b])
+        );
+        assert_eq!(
+            key_to_bytes(key(crossterm::event::KeyCode::Char('q'))),
+            Some(b"q".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(KeyEvent::new(
+                crossterm::event::KeyCode::Char('c'),
+                crossterm::event::KeyModifiers::CONTROL
+            )),
+            Some(vec![3])
+        );
     }
 }

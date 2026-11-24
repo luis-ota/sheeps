@@ -52,33 +52,195 @@ pub struct Command {
 }
 
 pub const COMMANDS: [Command; 27] = [
-    Command { id: CommandId::NavigateDown, category: "Navegação", label: "Próxima ovelha", shortcut: "↓ / j", context: CommandContext::Navigate },
-    Command { id: CommandId::NavigateUp, category: "Navegação", label: "Ovelha anterior", shortcut: "↑ / k", context: CommandContext::Navigate },
-    Command { id: CommandId::Open, category: "Navegação", label: "Abrir e anexar", shortcut: "Enter / duplo clique", context: CommandContext::Navigate },
-    Command { id: CommandId::Attach, category: "Terminal", label: "Anexar input", shortcut: "a", context: CommandContext::Navigate },
-    Command { id: CommandId::Observe, category: "Terminal", label: "Observar terminal", shortcut: "Ctrl+B t", context: CommandContext::Navigate },
-    Command { id: CommandId::Detach, category: "Terminal", label: "Voltar à navegação", shortcut: "Ctrl+B Esc", context: CommandContext::Attach },
-    Command { id: CommandId::Search, category: "Navegação", label: "Buscar ovelhas", shortcut: "/", context: CommandContext::Navigate },
-    Command { id: CommandId::Palette, category: "Navegação", label: "Paleta de comandos", shortcut: "Ctrl+K / Ctrl+B k", context: CommandContext::Global },
-    Command { id: CommandId::Goto, category: "Navegação", label: "Ir para ovelha", shortcut: "Ctrl+B g", context: CommandContext::Global },
-    Command { id: CommandId::Help, category: "Interface", label: "Ajuda e atalhos", shortcut: "?", context: CommandContext::Global },
-    Command { id: CommandId::Menu, category: "Interface", label: "Menu de contexto", shortcut: "Ctrl+B m", context: CommandContext::Global },
-    Command { id: CommandId::ToggleSidebar, category: "Interface", label: "Mostrar/ocultar pastos", shortcut: "Ctrl+B b", context: CommandContext::Global },
-    Command { id: CommandId::ToggleWorkspace, category: "Navegação", label: "Expandir pasto", shortcut: "Enter", context: CommandContext::Navigate },
-    Command { id: CommandId::ToggleThread, category: "Navegação", label: "Expandir conversa", shortcut: "Enter", context: CommandContext::Navigate },
-    Command { id: CommandId::ScrollUp, category: "Terminal", label: "Rolar uma linha acima", shortcut: "↑ / roda", context: CommandContext::Observe },
-    Command { id: CommandId::ScrollDown, category: "Terminal", label: "Rolar uma linha abaixo", shortcut: "↓ / roda", context: CommandContext::Observe },
-    Command { id: CommandId::PageUp, category: "Terminal", label: "Rolar uma página acima", shortcut: "PgUp", context: CommandContext::Observe },
-    Command { id: CommandId::PageDown, category: "Terminal", label: "Rolar uma página abaixo", shortcut: "PgDn", context: CommandContext::Observe },
-    Command { id: CommandId::Top, category: "Terminal", label: "Ir ao início", shortcut: "Home", context: CommandContext::Observe },
-    Command { id: CommandId::Bottom, category: "Terminal", label: "Voltar ao fim", shortcut: "End", context: CommandContext::Observe },
-    Command { id: CommandId::CopySelection, category: "Terminal", label: "Copiar seleção", shortcut: "y", context: CommandContext::Observe },
-    Command { id: CommandId::Approve, category: "Aprovação", label: "Aprovar ação", shortcut: "a", context: CommandContext::Approval },
-    Command { id: CommandId::Reject, category: "Aprovação", label: "Recusar ação", shortcut: "d", context: CommandContext::Approval },
-    Command { id: CommandId::CloseOverlay, category: "Interface", label: "Fechar sobreposição", shortcut: "Esc", context: CommandContext::Global },
-    Command { id: CommandId::Quit, category: "Interface", label: "Sair do Sheeps", shortcut: "Ctrl+B q", context: CommandContext::Global },
-    Command { id: CommandId::RetryConnection, category: "Interface", label: "Tentar reconectar", shortcut: "r", context: CommandContext::Global },
-    Command { id: CommandId::MarkSeen, category: "Navegação", label: "Marcar como visto", shortcut: "m", context: CommandContext::Navigate },
+    Command {
+        id: CommandId::NavigateDown,
+        category: "Navegação",
+        label: "Próxima ovelha",
+        shortcut: "↓ / j",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::NavigateUp,
+        category: "Navegação",
+        label: "Ovelha anterior",
+        shortcut: "↑ / k",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::Open,
+        category: "Navegação",
+        label: "Abrir e anexar",
+        shortcut: "Enter / duplo clique",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::Attach,
+        category: "Terminal",
+        label: "Anexar input",
+        shortcut: "a",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::Observe,
+        category: "Terminal",
+        label: "Observar terminal",
+        shortcut: "Ctrl+B t",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::Detach,
+        category: "Terminal",
+        label: "Voltar à navegação",
+        shortcut: "Ctrl+B Esc",
+        context: CommandContext::Attach,
+    },
+    Command {
+        id: CommandId::Search,
+        category: "Navegação",
+        label: "Buscar ovelhas",
+        shortcut: "/",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::Palette,
+        category: "Navegação",
+        label: "Paleta de comandos",
+        shortcut: "Ctrl+K / Ctrl+B k",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Goto,
+        category: "Navegação",
+        label: "Ir para ovelha",
+        shortcut: "Ctrl+B g",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Help,
+        category: "Interface",
+        label: "Ajuda e atalhos",
+        shortcut: "?",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Menu,
+        category: "Interface",
+        label: "Menu de contexto",
+        shortcut: "Ctrl+B m",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::ToggleSidebar,
+        category: "Interface",
+        label: "Mostrar/ocultar pastos",
+        shortcut: "Ctrl+B b",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::ToggleWorkspace,
+        category: "Navegação",
+        label: "Expandir pasto",
+        shortcut: "Enter",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::ToggleThread,
+        category: "Navegação",
+        label: "Expandir conversa",
+        shortcut: "Enter",
+        context: CommandContext::Navigate,
+    },
+    Command {
+        id: CommandId::ScrollUp,
+        category: "Terminal",
+        label: "Rolar uma linha acima",
+        shortcut: "↑ / roda",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::ScrollDown,
+        category: "Terminal",
+        label: "Rolar uma linha abaixo",
+        shortcut: "↓ / roda",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::PageUp,
+        category: "Terminal",
+        label: "Rolar uma página acima",
+        shortcut: "PgUp",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::PageDown,
+        category: "Terminal",
+        label: "Rolar uma página abaixo",
+        shortcut: "PgDn",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::Top,
+        category: "Terminal",
+        label: "Ir ao início",
+        shortcut: "Home",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::Bottom,
+        category: "Terminal",
+        label: "Voltar ao fim",
+        shortcut: "End",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::CopySelection,
+        category: "Terminal",
+        label: "Copiar seleção",
+        shortcut: "y",
+        context: CommandContext::Observe,
+    },
+    Command {
+        id: CommandId::Approve,
+        category: "Aprovação",
+        label: "Aprovar ação",
+        shortcut: "a",
+        context: CommandContext::Approval,
+    },
+    Command {
+        id: CommandId::Reject,
+        category: "Aprovação",
+        label: "Recusar ação",
+        shortcut: "d",
+        context: CommandContext::Approval,
+    },
+    Command {
+        id: CommandId::CloseOverlay,
+        category: "Interface",
+        label: "Fechar sobreposição",
+        shortcut: "Esc",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Quit,
+        category: "Interface",
+        label: "Sair do Sheeps",
+        shortcut: "Ctrl+B q",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::RetryConnection,
+        category: "Interface",
+        label: "Tentar reconectar",
+        shortcut: "r",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::MarkSeen,
+        category: "Navegação",
+        label: "Marcar como visto",
+        shortcut: "m",
+        context: CommandContext::Navigate,
+    },
 ];
 
 pub const MENU_COMMANDS: [CommandId; 6] = [
@@ -91,7 +253,10 @@ pub const MENU_COMMANDS: [CommandId; 6] = [
 ];
 
 pub fn command(id: CommandId) -> &'static Command {
-    COMMANDS.iter().find(|command| command.id == id).expect("command existe no registry")
+    COMMANDS
+        .iter()
+        .find(|command| command.id == id)
+        .expect("command existe no registry")
 }
 
 pub fn available(context: CommandContext) -> Vec<&'static Command> {
@@ -110,14 +275,24 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
     match (event.code, context, ctrl, plain) {
         (KeyCode::Down, CommandContext::Navigate, _, _) => Some(CommandId::NavigateDown),
         (KeyCode::Up, CommandContext::Navigate, _, _) => Some(CommandId::NavigateUp),
-        (KeyCode::Char('j'), CommandContext::Navigate, false, true) => Some(CommandId::NavigateDown),
+        (KeyCode::Char('j'), CommandContext::Navigate, false, true) => {
+            Some(CommandId::NavigateDown)
+        }
         (KeyCode::Char('k'), CommandContext::Navigate, false, true) => Some(CommandId::NavigateUp),
         (KeyCode::Enter, CommandContext::Navigate, false, true) => Some(CommandId::Open),
-        (KeyCode::Char('a'), CommandContext::Navigate | CommandContext::Observe, false, true) => Some(CommandId::Attach),
-        (KeyCode::Char('/'), CommandContext::Navigate | CommandContext::Observe, false, _) => Some(CommandId::Search),
-        (KeyCode::Char('?'), CommandContext::Navigate | CommandContext::Observe, false, _) => Some(CommandId::Help),
+        (KeyCode::Char('a'), CommandContext::Navigate | CommandContext::Observe, false, true) => {
+            Some(CommandId::Attach)
+        }
+        (KeyCode::Char('/'), CommandContext::Navigate | CommandContext::Observe, false, _) => {
+            Some(CommandId::Search)
+        }
+        (KeyCode::Char('?'), CommandContext::Navigate | CommandContext::Observe, false, _) => {
+            Some(CommandId::Help)
+        }
         (KeyCode::Char('m'), CommandContext::Navigate, false, true) => Some(CommandId::MarkSeen),
-        (KeyCode::Char('r'), CommandContext::Navigate | CommandContext::Observe, false, true) => Some(CommandId::RetryConnection),
+        (KeyCode::Char('r'), CommandContext::Navigate | CommandContext::Observe, false, true) => {
+            Some(CommandId::RetryConnection)
+        }
         (KeyCode::Up, CommandContext::Observe, _, _) => Some(CommandId::ScrollUp),
         (KeyCode::Down, CommandContext::Observe, _, _) => Some(CommandId::ScrollDown),
         (KeyCode::PageUp, CommandContext::Observe, _, _) => Some(CommandId::PageUp),
@@ -128,6 +303,8 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
         (KeyCode::Char('?'), CommandContext::Attach, _, _) => Some(CommandId::Help),
         (KeyCode::Char('a'), CommandContext::Approval, false, true) => Some(CommandId::Approve),
         (KeyCode::Char('d'), CommandContext::Approval, false, true) => Some(CommandId::Reject),
+        // Em attach, `Esc` pertence ao CLI; overlays tratam o próprio `Esc`.
+        (KeyCode::Esc, CommandContext::Attach, _, _) => None,
         (KeyCode::Esc, _, false, _) => Some(CommandId::CloseOverlay),
         _ => None,
     }
@@ -171,14 +348,33 @@ mod tests {
 
     #[test]
     fn attach_nao_rouba_esc_q() {
-        assert_eq!(resolve(key(KeyCode::Esc, KeyModifiers::NONE), CommandContext::Attach), None);
-        assert_eq!(resolve(key(KeyCode::Char('q'), KeyModifiers::NONE), CommandContext::Attach), None);
-        assert_eq!(resolve_prefixed(key(KeyCode::Esc, KeyModifiers::CONTROL)), Some(Some(CommandId::Detach)));
+        assert_eq!(
+            resolve(
+                key(KeyCode::Esc, KeyModifiers::NONE),
+                CommandContext::Attach
+            ),
+            None
+        );
+        assert_eq!(
+            resolve(
+                key(KeyCode::Char('q'), KeyModifiers::NONE),
+                CommandContext::Attach
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_prefixed(key(KeyCode::Esc, KeyModifiers::CONTROL)),
+            Some(Some(CommandId::Detach))
+        );
     }
 
     #[test]
     fn teclas_de_release_sao_ignoradas() {
-        let event = KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, crossterm::event::KeyEventKind::Release);
+        let event = KeyEvent::new_with_kind(
+            KeyCode::Char('a'),
+            KeyModifiers::NONE,
+            crossterm::event::KeyEventKind::Release,
+        );
         assert_eq!(resolve(event, CommandContext::Navigate), None);
     }
 }

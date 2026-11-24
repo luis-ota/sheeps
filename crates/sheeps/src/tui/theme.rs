@@ -85,11 +85,17 @@ fn rgb_to_indexed(rgb: Rgb) -> u8 {
     let average = (u16::from(rgb.0) + u16::from(rgb.1) + u16::from(rgb.2)) / 3;
     let gray_index = average.saturating_sub(8).min(23) as u8;
     let gray = 8 + 10 * gray_index;
-    let gray_distance = rgb.0.abs_diff(gray) + rgb.1.abs_diff(gray) + rgb.2.abs_diff(gray);
-    let cube_distance = rgb.0.abs_diff(levels[usize::from(r)])
-        + rgb.1.abs_diff(levels[usize::from(g)])
-        + rgb.2.abs_diff(levels[usize::from(b)]);
-    if gray_distance + 3 < cube_distance { 232 + gray_index } else { cube }
+    let gray_distance = u16::from(rgb.0.abs_diff(gray))
+        + u16::from(rgb.1.abs_diff(gray))
+        + u16::from(rgb.2.abs_diff(gray));
+    let cube_distance = u16::from(rgb.0.abs_diff(levels[usize::from(r)]))
+        + u16::from(rgb.1.abs_diff(levels[usize::from(g)]))
+        + u16::from(rgb.2.abs_diff(levels[usize::from(b)]));
+    if gray_distance + 3 < cube_distance {
+        232 + gray_index
+    } else {
+        cube
+    }
 }
 
 fn rgb_to_ansi(rgb: Rgb) -> Color {
@@ -114,9 +120,7 @@ fn rgb_to_ansi(rgb: Rgb) -> Color {
         (255, 255, 255, Color::White),
     ];
     ANSI.iter()
-        .min_by_key(|(r, g, b, _)| {
-            rgb.0.abs_diff(*r) + rgb.1.abs_diff(*g) + rgb.2.abs_diff(*b)
-        })
+        .min_by_key(|(r, g, b, _)| rgb.0.abs_diff(*r) + rgb.1.abs_diff(*g) + rgb.2.abs_diff(*b))
         .map_or(Color::Reset, |(_, _, _, color)| *color)
 }
 
@@ -211,7 +215,7 @@ impl Palette {
             (ColorLevel::Ansi16, vt100::Color::Idx(index)) => indexed_to_ansi(index),
             (_, vt100::Color::Idx(index)) => Color::Indexed(index),
             (ColorLevel::TrueColor, vt100::Color::Rgb(r, g, b)) => Color::Rgb(r, g, b),
-            (_, vt100::Color::Rgb(r, g, b)) => self.resolve(Rgb(r, g, b)),
+            (_, vt100::Color::Rgb(r, g, b)) => self.level.resolve(Rgb(r, g, b)),
         }
     }
 }
@@ -234,7 +238,7 @@ fn indexed_to_ansi(index: u8) -> Color {
         13 => Color::LightMagenta,
         14 => Color::LightCyan,
         15 => Color::White,
-        value => indexed_rgb(value).map_or(Color::Reset, |rgb| rgb_to_ansi(rgb)),
+        value => indexed_rgb(value).map_or(Color::Reset, rgb_to_ansi),
     }
 }
 
@@ -270,7 +274,10 @@ mod tests {
     fn none_color_nao_emite_rgb_nem_indexed() {
         let palette = Palette::new(ColorLevel::NoColor);
         assert_eq!(palette.mint, Color::Reset);
-        assert_eq!(palette.vt_color(vt100::Color::Rgb(1, 2, 3), Color::Reset), Color::Reset);
+        assert_eq!(
+            palette.vt_color(vt100::Color::Rgb(1, 2, 3), Color::Reset),
+            Color::Reset
+        );
     }
 
     #[test]

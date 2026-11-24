@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
 use super::commands::{self, CommandContext, CommandId};
-use super::input::{self, Gesture, GestureNormalizer, HitLayer, HitMap, HitTarget, InputEvent};
+use super::input::{self, Gesture, GestureNormalizer, HitMap, HitTarget, InputEvent};
 use super::runtime::{MockRuntime, RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
 use super::state::{self, BotId, BotStatus, Mode, Overlay, Snapshot};
 use super::theme::{ColorLevel, Palette};
@@ -35,7 +35,16 @@ impl Default for TuiOptions {
 
 impl TuiOptions {
     pub fn from_plain(plain: bool) -> Self {
-        Self { plain, unicode: !plain && Self::default().unicode, color_level: if plain { ColorLevel::NoColor } else { ColorLevel::detect() }, ..Self::default() }
+        Self {
+            plain,
+            unicode: !plain && Self::default().unicode,
+            color_level: if plain {
+                ColorLevel::NoColor
+            } else {
+                ColorLevel::detect()
+            },
+            ..Self::default()
+        }
     }
 }
 
@@ -74,12 +83,12 @@ pub struct App {
     pub toast: Option<String>,
     pub quit: bool,
     pub connection_banner: bool,
-    resize_pending: Option<(BotId, Instant)>,
+    pub resize_pending: Option<(BotId, Instant)>,
     normalizer: GestureNormalizer,
     last_tick: Instant,
     last_snapshot_tick: Instant,
-    bindings: std::collections::BTreeMap<BotId, TerminalBinding>,
-    terminals: std::collections::BTreeMap<BotId, TerminalSession>,
+    pub bindings: std::collections::HashMap<BotId, TerminalBinding>,
+    pub terminals: std::collections::HashMap<BotId, TerminalSession>,
 }
 
 impl App {
@@ -88,7 +97,9 @@ impl App {
             hour: options.hour.or_else(|| Some(state::local_hour())),
             ..options
         };
-        let snapshot = runtime.snapshot().unwrap_or_else(|_| state::mock_snapshot(None));
+        let snapshot = runtime
+            .snapshot()
+            .unwrap_or_else(|_| state::mock_snapshot(None));
         let events = runtime.subscribe().ok();
         let selected_bot_id = snapshot.bots.first().map(|bot| bot.id);
         let palette = Palette::new(options.color_level);
@@ -131,8 +142,8 @@ impl App {
             normalizer: GestureNormalizer::default(),
             last_tick: Instant::now(),
             last_snapshot_tick: Instant::now(),
-            bindings: std::collections::BTreeMap::new(),
-            terminals: std::collections::BTreeMap::new(),
+            bindings: std::collections::HashMap::new(),
+            terminals: std::collections::HashMap::new(),
         }
     }
 
@@ -141,16 +152,23 @@ impl App {
     }
 
     pub fn selected_bot(&self) -> Option<&state::BotView> {
-        self.selected_bot_id.and_then(|id| self.snapshot.bots.iter().find(|bot| bot.id == id))
+        self.selected_bot_id
+            .and_then(|id| self.snapshot.bots.iter().find(|bot| bot.id == id))
     }
 
     pub fn matches(&self, bot: &state::BotView) -> bool {
         let query = self.search_query.to_lowercase();
-        query.is_empty() || bot.name.to_lowercase().contains(&query) || bot.task.to_lowercase().contains(&query) || bot.provider.to_lowercase().contains(&query)
+        query.is_empty()
+            || bot.name.to_lowercase().contains(&query)
+            || bot.task.to_lowercase().contains(&query)
+            || bot.provider.to_lowercase().contains(&query)
     }
 
     pub fn select_first(&mut self) {
-        if let Some(row) = ui::sidebar_rows(self).into_iter().find(|row| matches!(row, ui::SidebarRow::Bot { .. })) {
+        if let Some(row) = ui::sidebar_rows(self)
+            .into_iter()
+            .find(|row| matches!(row, ui::SidebarRow::Bot { .. }))
+        {
             self.activate_row(&row, false);
         }
     }
@@ -159,7 +177,11 @@ impl App {
         match self.runtime.bind_terminal(id) {
             Ok(Some(binding)) => {
                 if !self.terminals.contains_key(&id) {
-                    let mut session = TerminalSession::new(binding.clone(), self.terminal_size.0, self.terminal_size.1);
+                    let mut session = TerminalSession::new(
+                        binding.clone(),
+                        self.terminal_size.0,
+                        self.terminal_size.1,
+                    );
                     if let Ok(bytes) = self.runtime.terminal_snapshot(id) {
                         session.feed(&bytes);
                     }
@@ -175,10 +197,15 @@ impl App {
         self.terminal_follow = true;
         self.last_resize_sent = (0, 0);
         self.resize_pending = None;
-        let row_id = ui::sidebar_rows(self).into_iter().find(|row| match row {
-            ui::SidebarRow::Bot { id: row_id } => row_id.strip_prefix("dm:").unwrap_or(row_id) == id.to_string(),
-            _ => false,
-        }).map(|row| row.stable_id());
+        let row_id = ui::sidebar_rows(self)
+            .into_iter()
+            .find(|row| match row {
+                ui::SidebarRow::Bot { id: row_id } => {
+                    row_id.strip_prefix("dm:").unwrap_or(row_id) == id.to_string()
+                }
+                _ => false,
+            })
+            .map(|row| row.stable_id());
         self.selected_row_id = row_id;
         if attach {
             self.mode = Mode::Attach;
@@ -188,6 +215,7 @@ impl App {
 
     pub fn activate_row(&mut self, row: &ui::SidebarRow, open: bool) {
         match row {
+            ui::SidebarRow::Section { .. } => {}
             ui::SidebarRow::Bot { id } => {
                 let raw_id = id.strip_prefix("dm:").unwrap_or(id);
                 if let Ok(id) = BotId::parse(raw_id) {
@@ -202,7 +230,12 @@ impl App {
                 self.selected_row_id = Some(row.stable_id());
             }
             ui::SidebarRow::Thread { workspace, thread } => {
-                if let Some(thread) = self.snapshot.workspaces.get_mut(*workspace).and_then(|workspace| workspace.threads.get_mut(*thread)) {
+                if let Some(thread) = self
+                    .snapshot
+                    .workspaces
+                    .get_mut(*workspace)
+                    .and_then(|workspace| workspace.threads.get_mut(*thread))
+                {
                     thread.expanded = !thread.expanded;
                 }
                 self.selected_row_id = Some(row.stable_id());
@@ -245,7 +278,8 @@ impl App {
             if self.mode == Mode::Attach
                 && self.overlay == Overlay::None
                 && !mouse.modifiers.contains(KeyModifiers::CONTROL)
-                && hits.target_at(ratatui::layout::Position::new(mouse.column, mouse.row)) == Some(&HitTarget::Terminal)
+                && hits.target_at(ratatui::layout::Position::new(mouse.column, mouse.row))
+                    == Some(&HitTarget::Terminal)
             {
                 if let Some(bot_id) = self.selected_bot_id {
                     let bytes = input::mouse_to_bytes(*mouse, self.terminal_inner.as_position());
@@ -268,7 +302,12 @@ impl App {
                 self.last_snapshot_tick = now;
                 if let Ok(fresh) = self.runtime.snapshot() {
                     for fresh_bot in fresh.bots {
-                        if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == fresh_bot.id) {
+                        if let Some(bot) = self
+                            .snapshot
+                            .bots
+                            .iter_mut()
+                            .find(|bot| bot.id == fresh_bot.id)
+                        {
                             bot.status = fresh_bot.status;
                             bot.elapsed = fresh_bot.elapsed;
                         }
@@ -278,7 +317,9 @@ impl App {
             }
             if let Some((bot_id, since)) = self.resize_pending {
                 if since.elapsed() >= Duration::from_millis(120) {
-                    let _ = self.runtime.resize(bot_id, self.terminal_size.0, self.terminal_size.1);
+                    let _ = self
+                        .runtime
+                        .resize(bot_id, self.terminal_size.0, self.terminal_size.1);
                     if let Some(session) = self.terminals.get_mut(&bot_id) {
                         session.resize(self.terminal_size.0, self.terminal_size.1);
                     }
@@ -297,7 +338,9 @@ impl App {
     }
 
     pub fn poll_runtime(&mut self) {
-        let Some(receiver) = self.events.as_ref() else { return };
+        let Some(receiver) = self.events.as_ref() else {
+            return;
+        };
         let mut reconnect = false;
         while let Ok(event) = receiver.try_recv() {
             match event {
@@ -320,15 +363,28 @@ impl App {
                     }
                     self.connection_banner = true;
                 }
-                RuntimeEvent::Status { bot_id, run_id, status } => {
-                    if self.bindings.get(&bot_id).is_some_and(|binding| binding.run_id != run_id) {
+                RuntimeEvent::Status {
+                    bot_id,
+                    run_id,
+                    status,
+                } => {
+                    if self
+                        .bindings
+                        .get(&bot_id)
+                        .is_some_and(|binding| binding.run_id != run_id)
+                    {
                         continue;
                     }
                     if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == bot_id) {
-                        bot.status = BotStatus::from_terminal(status, bot.status == BotStatus::Done, false);
+                        bot.status =
+                            BotStatus::from_terminal(status, bot.status == BotStatus::Done, false);
                     }
                 }
-                RuntimeEvent::Output { bot_id, run_id, bytes } => {
+                RuntimeEvent::Output {
+                    bot_id,
+                    run_id,
+                    bytes,
+                } => {
                     if let Some(session) = self.terminals.get_mut(&bot_id) {
                         if session.binding.run_id == run_id {
                             session.feed(&bytes);
@@ -347,7 +403,11 @@ impl App {
                     self.runtime.bind_terminal(bot_id),
                     self.runtime.terminal_snapshot(bot_id),
                 ) {
-                    let mut session = TerminalSession::new(binding.clone(), self.terminal_size.0, self.terminal_size.1);
+                    let mut session = TerminalSession::new(
+                        binding.clone(),
+                        self.terminal_size.0,
+                        self.terminal_size.1,
+                    );
                     session.feed(&bytes);
                     self.terminals.insert(bot_id, session);
                     self.bindings.insert(bot_id, binding);
@@ -434,7 +494,11 @@ impl App {
             return;
         }
         if let Some(id) = commands::resolve(key, context) {
-            if self.selected_bot().is_some_and(|bot| bot.status == BotStatus::Blocked) && matches!(id, CommandId::Approve | CommandId::Reject) {
+            if self
+                .selected_bot()
+                .is_some_and(|bot| bot.status == BotStatus::Blocked)
+                && matches!(id, CommandId::Approve | CommandId::Reject)
+            {
                 self.open_overlay(Overlay::Approval);
             } else {
                 self.execute(id);
@@ -448,28 +512,26 @@ impl App {
             return;
         }
         match self.overlay {
-            Overlay::Approval => {
-                match key.code {
-                    KeyCode::Char('a') => self.execute(CommandId::Approve),
-                    KeyCode::Char('d') => self.execute(CommandId::Reject),
-                    _ => {}
-                }
-            }
+            Overlay::Approval => match key.code {
+                KeyCode::Char('a') => self.execute(CommandId::Approve),
+                KeyCode::Char('d') => self.execute(CommandId::Reject),
+                _ => {}
+            },
             Overlay::Quit => {
                 if key.code == KeyCode::Char('q') || key.code == KeyCode::Enter {
                     self.quit = true;
                 }
             }
-            Overlay::Palette | Overlay::Search | Overlay::Goto => {
-                match key.code {
-                    KeyCode::Down => self.move_overlay(1),
-                    KeyCode::Up => self.move_overlay(-1),
-                    KeyCode::Enter => self.activate_overlay(),
-                    KeyCode::Backspace => self.pop_overlay_char(),
-                    KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => self.insert_overlay_text(&ch.to_string()),
-                    _ => {}
+            Overlay::Palette | Overlay::Search | Overlay::Goto => match key.code {
+                KeyCode::Down => self.move_overlay(1),
+                KeyCode::Up => self.move_overlay(-1),
+                KeyCode::Enter => self.activate_overlay(),
+                KeyCode::Backspace => self.pop_overlay_char(),
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.insert_overlay_text(&ch.to_string())
                 }
-            }
+                _ => {}
+            },
             Overlay::Menu => match key.code {
                 KeyCode::Down => self.move_overlay(1),
                 KeyCode::Up => self.move_overlay(-1),
@@ -499,9 +561,15 @@ impl App {
 
     fn pop_overlay_char(&mut self) {
         match self.overlay {
-            Overlay::Palette => { self.palette_query.pop(); }
-            Overlay::Search => { self.search_query.pop(); }
-            Overlay::Goto => { self.goto_query.pop(); }
+            Overlay::Palette => {
+                self.palette_query.pop();
+            }
+            Overlay::Search => {
+                self.search_query.pop();
+            }
+            Overlay::Goto => {
+                self.goto_query.pop();
+            }
             _ => return,
         }
         self.overlay_selected = 0;
@@ -509,7 +577,9 @@ impl App {
     }
 
     fn move_overlay(&mut self, delta: i32) {
-        if self.overlay_entries == 0 { return; }
+        if self.overlay_entries == 0 {
+            return;
+        }
         let current = self.overlay_selected as i32;
         let next = (current + delta).clamp(0, self.overlay_entries as i32 - 1) as usize;
         self.overlay_selected = next;
@@ -568,11 +638,14 @@ impl App {
 
     fn handle_click(&mut self, target: HitTarget, double: bool) {
         if self.overlay != Overlay::None {
-            let index = self.overlay_hit_targets.iter().position(|candidate| candidate == &target);
-            if let Some(HitTarget::OverlayEntry { index }) = index {
-                self.overlay_selected = *index;
+            let index = self
+                .overlay_hit_targets
+                .iter()
+                .position(|candidate| candidate == &target);
+            if let Some(index) = index {
+                self.overlay_selected = index;
                 if self.overlay == Overlay::Menu {
-                    if let Some(id) = commands::MENU_COMMANDS.get(*index) {
+                    if let Some(id) = commands::MENU_COMMANDS.get(index) {
                         let id = *id;
                         self.close_overlay();
                         self.execute(id);
@@ -593,23 +666,42 @@ impl App {
             }
             HitTarget::Workspace { id } => {
                 if let Ok(index) = id.parse::<usize>() {
-                    if let Some(workspace) = self.snapshot.workspaces.get_mut(index) { workspace.expanded = !workspace.expanded; }
+                    if let Some(workspace) = self.snapshot.workspaces.get_mut(index) {
+                        workspace.expanded = !workspace.expanded;
+                    }
                 }
             }
             HitTarget::Thread { id } => {
-                if let Some((workspace, thread)) = id.split_once(':').and_then(|(w, t)| w.parse().ok().zip(t.parse().ok())) {
-                    if let Some(value) = self.snapshot.workspaces.get_mut(workspace).and_then(|w| w.threads.get_mut(thread)) { value.expanded = !value.expanded; }
+                if let Some((workspace, thread)) = id
+                    .split_once(':')
+                    .and_then(|(w, t)| w.parse::<usize>().ok().zip(t.parse::<usize>().ok()))
+                {
+                    if let Some(value) = self
+                        .snapshot
+                        .workspaces
+                        .get_mut(workspace)
+                        .and_then(|w| w.threads.get_mut(thread))
+                    {
+                        value.expanded = !value.expanded;
+                    }
                 }
             }
             HitTarget::Search => self.open_overlay(Overlay::Search),
             HitTarget::AttachButton => self.execute(CommandId::Attach),
             HitTarget::ObserveButton => self.execute(CommandId::Observe),
             HitTarget::Terminal => {
-                if double { self.execute(CommandId::Attach); } else { self.execute(CommandId::Observe); }
+                if double {
+                    self.execute(CommandId::Attach);
+                } else {
+                    self.execute(CommandId::Observe);
+                }
             }
             HitTarget::ApproveButton => self.open_overlay(Overlay::Approval),
             HitTarget::RejectButton => {
-                if self.selected_bot().is_some_and(|bot| bot.status == BotStatus::Blocked) {
+                if self
+                    .selected_bot()
+                    .is_some_and(|bot| bot.status == BotStatus::Blocked)
+                {
                     self.open_overlay(Overlay::Approval);
                 }
             }
@@ -638,22 +730,43 @@ impl App {
 
     fn handle_scroll(&mut self, target: Option<HitTarget>, delta: i16) {
         if self.overlay != Overlay::None {
-            if delta < 0 { self.move_overlay(-1); } else { self.move_overlay(1); }
+            if delta < 0 {
+                self.move_overlay(-1);
+            } else {
+                self.move_overlay(1);
+            }
             return;
         }
         match target {
             Some(HitTarget::Terminal) => {
+                // `terminal_scroll` é o offset de scrollback: 0 = fim (live).
+                // Roda/tecla para cima aumenta o offset, para baixo diminui.
                 self.terminal_follow = false;
-                self.terminal_scroll = self.terminal_scroll.saturating_add_signed(delta);
+                self.terminal_scroll = self
+                    .terminal_scroll
+                    .saturating_add_signed(-(delta as isize));
             }
-            Some(HitTarget::Bot { .. } | HitTarget::Workspace { .. } | HitTarget::Thread { .. } | HitTarget::Section { .. }) => {
-            let current = self.selected_row_id.as_ref().and_then(|id| ui::sidebar_rows(self).iter().position(|row| &row.stable_id() == id));
-            if let Some(current) = current {
-                let rows = ui::sidebar_rows(self);
-                let next = (current as i16 + delta).clamp(0, rows.len().saturating_sub(1) as i16) as usize;
-                if let Some(row) = rows.get(next) { self.activate_row(row, false); }
+            Some(
+                HitTarget::Bot { .. }
+                | HitTarget::Workspace { .. }
+                | HitTarget::Thread { .. }
+                | HitTarget::Section { .. },
+            ) => {
+                let current = self.selected_row_id.as_ref().and_then(|id| {
+                    ui::sidebar_rows(self)
+                        .iter()
+                        .position(|row| &row.stable_id() == id)
+                });
+                if let Some(current) = current {
+                    let rows = ui::sidebar_rows(self);
+                    let next = (current as i16 + delta)
+                        .clamp(0, rows.len().saturating_sub(1) as i16)
+                        as usize;
+                    if let Some(row) = rows.get(next) {
+                        self.activate_row(row, false);
+                    }
+                }
             }
-        }
             _ => {}
         }
     }
@@ -665,14 +778,21 @@ impl App {
             CommandId::NavigateUp => self.move_sidebar(-1),
             CommandId::Open => {
                 if let Some(row) = self.current_row() {
-            let open = matches!(row, ui::SidebarRow::Bot { .. });
-            self.activate_row(&row, open);
-        }
+                    let open = matches!(row, ui::SidebarRow::Bot { .. });
+                    self.activate_row(&row, open);
+                }
             }
             CommandId::Attach => {
-                if self.selected_bot().is_some() { self.mode = Mode::Attach; self.overlay = Overlay::None; }
+                if self.selected_bot().is_some() {
+                    self.mode = Mode::Attach;
+                    self.overlay = Overlay::None;
+                }
             }
-            CommandId::Observe => { self.mode = Mode::Observe; self.terminal_follow = true; self.terminal_scroll = 0; }
+            CommandId::Observe => {
+                self.mode = Mode::Observe;
+                self.terminal_follow = true;
+                self.terminal_scroll = 0;
+            }
             CommandId::Detach => self.mode = Mode::Navigate,
             CommandId::Search => self.open_overlay(Overlay::Search),
             CommandId::Palette => self.open_overlay(Overlay::Palette),
@@ -681,21 +801,38 @@ impl App {
             CommandId::Menu => self.open_overlay(Overlay::Menu),
             CommandId::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
             CommandId::ToggleWorkspace | CommandId::ToggleThread => {
-                if let Some(row) = self.current_row() { self.activate_row(&row, false); }
+                if let Some(row) = self.current_row() {
+                    self.activate_row(&row, false);
+                }
             }
-            CommandId::ScrollUp => self.scroll_terminal(-1),
-            CommandId::ScrollDown => self.scroll_terminal(1),
-            CommandId::PageUp => self.scroll_terminal(-10),
-            CommandId::PageDown => self.scroll_terminal(10),
-            CommandId::Top => { self.terminal_follow = false; self.terminal_scroll = self.terminal_content_rows as usize; }
-            CommandId::Bottom => { self.terminal_follow = true; self.terminal_scroll = 0; }
+            CommandId::ScrollUp => self.scroll_terminal(1),
+            CommandId::ScrollDown => self.scroll_terminal(-1),
+            CommandId::PageUp => self.scroll_terminal(10),
+            CommandId::PageDown => self.scroll_terminal(-10),
+            CommandId::Top => {
+                self.terminal_follow = false;
+                self.terminal_scroll = self.terminal_content_rows as usize;
+            }
+            CommandId::Bottom => {
+                self.terminal_follow = true;
+                self.terminal_scroll = 0;
+            }
             CommandId::CopySelection => self.toast = Some("Seleção copiada (mock)".into()),
             CommandId::Approve => self.decide_approval(true),
             CommandId::Reject => self.decide_approval(false),
             CommandId::CloseOverlay => self.close_overlay(),
             CommandId::Quit => {
-                let active = self.snapshot.bots.iter().any(|bot| matches!(bot.status, BotStatus::Working | BotStatus::Blocked | BotStatus::Preparing));
-                if active { self.open_overlay(Overlay::Quit); } else { self.quit = true; }
+                let active = self.snapshot.bots.iter().any(|bot| {
+                    matches!(
+                        bot.status,
+                        BotStatus::Working | BotStatus::Blocked | BotStatus::Preparing
+                    )
+                });
+                if active {
+                    self.open_overlay(Overlay::Quit);
+                } else {
+                    self.quit = true;
+                }
             }
             CommandId::RetryConnection => {
                 self.snapshot.connection = state::ConnectionState::Connected;
@@ -703,7 +840,12 @@ impl App {
                 self.toast = Some("Conexão restaurada (mock)".into());
             }
             CommandId::MarkSeen => {
-                if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| Some(bot.id) == self.selected_bot_id) {
+                if let Some(bot) = self
+                    .snapshot
+                    .bots
+                    .iter_mut()
+                    .find(|bot| Some(bot.id) == self.selected_bot_id)
+                {
                     bot.seen = true;
                     bot.unread = false;
                 }
@@ -713,37 +855,68 @@ impl App {
 
     fn current_row(&self) -> Option<ui::SidebarRow> {
         let rows = ui::sidebar_rows(self);
-        self.selected_row_id.as_ref().and_then(|id| rows.iter().find(|row| &row.stable_id() == id).cloned())
+        self.selected_row_id
+            .as_ref()
+            .and_then(|id| rows.iter().find(|row| &row.stable_id() == id).cloned())
     }
 
     fn move_sidebar(&mut self, delta: i32) {
         let rows = ui::sidebar_rows(self);
-        if rows.is_empty() { return; }
-        let current = self.selected_row_id.as_ref().and_then(|id| rows.iter().position(|row| &row.stable_id() == id)).unwrap_or(0) as i32;
+        if rows.is_empty() {
+            return;
+        }
+        let current = self
+            .selected_row_id
+            .as_ref()
+            .and_then(|id| rows.iter().position(|row| &row.stable_id() == id))
+            .unwrap_or(0) as i32;
         let next = (current + delta).clamp(0, rows.len() as i32 - 1) as usize;
         self.selected_row_id = Some(rows[next].stable_id());
         if let ui::SidebarRow::Bot { id } = &rows[next] {
             let raw_id = id.strip_prefix("dm:").unwrap_or(id);
-            if let Ok(id) = BotId::parse(raw_id) { self.select_bot(id, false); }
+            if let Ok(id) = BotId::parse(raw_id) {
+                self.select_bot(id, false);
+            }
         }
     }
 
     fn scroll_terminal(&mut self, delta: i16) {
         self.terminal_follow = false;
-        self.terminal_scroll = self.terminal_scroll.saturating_add_signed(delta);
+        self.terminal_scroll = self.terminal_scroll.saturating_add_signed(delta as isize);
     }
 
     fn decide_approval(&mut self, approve: bool) {
-        let Some(bot) = self.selected_bot().cloned() else { return };
-        let Some(approval) = super::runtime::Approval::for_status(bot.status) else { return };
-        let result = if approve { self.runtime.approve(bot.id, &approval.id) } else { self.runtime.reject(bot.id, &approval.id) };
+        let Some(bot) = self.selected_bot().cloned() else {
+            return;
+        };
+        let Some(approval) = super::runtime::Approval::for_status(bot.status) else {
+            return;
+        };
+        let result = if approve {
+            self.runtime.approve(bot.id, &approval.id)
+        } else {
+            self.runtime.reject(bot.id, &approval.id)
+        };
         self.close_overlay();
         match result {
             Ok(()) => {
-                if let Some(value) = self.snapshot.bots.iter_mut().find(|value| value.id == bot.id) {
-                    value.status = if approve { BotStatus::Working } else { BotStatus::Blocked };
+                if let Some(value) = self
+                    .snapshot
+                    .bots
+                    .iter_mut()
+                    .find(|value| value.id == bot.id)
+                {
+                    value.status = if approve {
+                        BotStatus::Working
+                    } else {
+                        BotStatus::Blocked
+                    };
                 }
-                self.toast = Some(if approve { "Ação aprovada (mock)".into() } else { "Ação recusada (mock)".into() });
+                self.toast = Some(if approve {
+                    "Ação aprovada (mock)".into()
+                } else {
+                    "Ação recusada (mock)".into()
+                });
             }
             Err(error) => self.toast = Some(format!("Falha ao registrar decisão: {error}")),
         }
@@ -755,23 +928,19 @@ impl App {
     }
 }
 
-/// Downcast limitado ao mock, sem expor o tipo concreto na porta de produção.
-trait MockRuntimeAccess {
-    fn as_any_mock(&mut self) -> Option<&mut MockRuntime>;
-}
-
-impl MockRuntimeAccess for dyn RuntimePort {
-    fn as_any_mock(&mut self) -> Option<&mut MockRuntime> {
-        (self as &mut dyn std::any::Any).downcast_mut::<MockRuntime>()
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::input::HitLayer;
     use super::*;
 
     fn app() -> App {
-        App::with_mock(TuiOptions { plain: true, unicode: false, animation: false, hour: Some(9), color_level: ColorLevel::NoColor })
+        App::with_mock(TuiOptions {
+            plain: true,
+            unicode: false,
+            animation: false,
+            hour: Some(9),
+            color_level: ColorLevel::NoColor,
+        })
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -805,7 +974,11 @@ mod tests {
         let mut app = app();
         app.open_overlay(Overlay::Search);
         app.insert_overlay_text("pudim");
-        assert_eq!(ui::sidebar_rows(&app).len(), 1);
+        let bots = ui::sidebar_rows(&app)
+            .iter()
+            .filter(|row| matches!(row, ui::SidebarRow::Bot { .. }))
+            .count();
+        assert_eq!(bots, 1);
     }
 
     #[test]
@@ -825,8 +998,13 @@ mod tests {
         app.select_first();
         app.open_overlay(Overlay::Goto);
         app.goto_query = "pud".into();
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
-        terminal.draw(|frame| ui::draw(&mut app, frame)).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                ui::draw(&mut app, frame);
+            })
+            .unwrap();
         app.handle_gesture(Gesture::Click(HitTarget::OverlayEntry { index: 0 }));
         assert_eq!(app.selected_bot().unwrap().name, "Pudim");
         assert_eq!(app.overlay, Overlay::None);
@@ -837,7 +1015,11 @@ mod tests {
         let mut app = app();
         app.select_first();
         let mut hits = HitMap::default();
-        hits.publish(vec![super::super::input::HitArea { rect: Rect::new(0, 0, 8, 1), target: HitTarget::AttachButton, layer: HitLayer::Main }]);
+        hits.publish(vec![super::super::input::HitArea {
+            rect: Rect::new(0, 0, 8, 1),
+            target: HitTarget::AttachButton,
+            layer: HitLayer::Main,
+        }]);
         app.hits = hits;
         app.handle_gesture(Gesture::Click(HitTarget::AttachButton));
         assert_eq!(app.mode, Mode::Attach);

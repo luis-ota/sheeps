@@ -22,15 +22,23 @@ pub struct SheepFace {
 
 impl SheepFace {
     pub fn new(palette: Palette, accessory: Accessory, unicode: bool) -> Self {
-        Self { palette, accessory, unicode }
+        Self {
+            palette,
+            accessory,
+            unicode,
+        }
     }
 
     pub const fn width(&self) -> u16 {
         8
     }
 
-    pub const fn height(&self) -> u16 {
-        if self.accessory == Accessory::None { 3 } else { 4 }
+    pub fn height(&self) -> u16 {
+        if self.accessory == Accessory::None {
+            3
+        } else {
+            4
+        }
     }
 }
 
@@ -39,8 +47,16 @@ impl Widget for SheepFace {
         if area.is_empty() {
             return;
         }
-        let base_y = area.y + if self.accessory == Accessory::None { 0 } else { 1 };
-        for (row, line) in (if self.unicode { &BASE } else { &PLAIN }).iter().enumerate() {
+        let base_y = area.y
+            + if self.accessory == Accessory::None {
+                0
+            } else {
+                1
+            };
+        for (row, line) in (if self.unicode { &BASE } else { &PLAIN })
+            .iter()
+            .enumerate()
+        {
             let y = base_y.saturating_add(row as u16);
             if y >= area.bottom() {
                 break;
@@ -111,7 +127,15 @@ mod tests {
     fn face_unicode_preserva_geometria_8x3() {
         assert_eq!(BASE[0].chars().count(), 8);
         assert!(BASE.iter().all(|line| line.chars().count() == 8));
-        assert_eq!(SheepFace::new(Palette::new(super::super::theme::ColorLevel::NoColor), Accessory::None, true).height(), 3);
+        assert_eq!(
+            SheepFace::new(
+                Palette::new(super::super::theme::ColorLevel::NoColor),
+                Accessory::None,
+                true
+            )
+            .height(),
+            3
+        );
     }
 
     #[test]

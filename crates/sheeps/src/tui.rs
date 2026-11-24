@@ -5,6 +5,8 @@
 //! real. Nesta fase os dados e o CLI são mock, mas o caminho de input, resize,
 //! eventos e renderização já é o mesmo.
 
+#![allow(dead_code)] // Interfaces da porta de runtime e fluxos TUI entram por etapas.
+
 mod app;
 mod commands;
 mod input;
@@ -20,21 +22,19 @@ use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture,
-    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event,
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Position;
-use ratatui::{Terminal, TerminalOptions, Viewport};
 
 pub use app::{App, TuiOptions};
-pub use runtime::{MockRuntime, RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
-pub use state::{BotStatus, ConnectionState, Mode, Overlay, Snapshot};
-pub use theme::{ColorLevel, Palette};
+pub use runtime::{MockRuntime, RuntimePort};
 
 /// Guard RAII: a ordem de drop importa. Mouse, paste e focus são desligados
 /// antes de sair da alternate screen e restaurar o raw mode.
@@ -138,7 +138,7 @@ impl<W: Write> Backend for EmbeddedBackend<W> {
     }
 
     fn size(&self) -> Result<ratatui::layout::Size, Self::Error> {
-        self.inner.size()
+        Backend::size(&self.inner)
     }
 
     fn window_size(&mut self) -> Result<ratatui::backend::WindowSize, Self::Error> {
@@ -146,7 +146,7 @@ impl<W: Write> Backend for EmbeddedBackend<W> {
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {
-        self.inner.flush()
+        Backend::flush(&mut self.inner)
     }
 }
 
@@ -162,20 +162,10 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
 }
 
 /// Executa a TUI mock. `runtime` permite plugar o adaptador real sem mudar a UI.
-pub fn run_with_runtime(
-    runtime: Box<dyn RuntimePort>,
-    options: TuiOptions,
-) -> Result<(), String> {
+pub fn run_with_runtime(runtime: Box<dyn RuntimePort>, options: TuiOptions) -> Result<(), String> {
     let guard = TerminalGuard::enter()?;
     let backend = EmbeddedBackend::new(io::stdout());
-    let size = backend
-        .size()
-        .map_err(|error| format!("tamanho do terminal: {error}"))?;
-    let terminal = Terminal::with_options(
-        backend,
-        TerminalOptions::new().with_viewport(Viewport::Fullsize(size)),
-    )
-    .map_err(|error| format!("terminal Ratatui: {error}"))?;
+    let terminal = Terminal::new(backend).map_err(|error| format!("terminal Ratatui: {error}"))?;
     let result = panic::catch_unwind(AssertUnwindSafe(|| run_loop(terminal, runtime, options)));
     drop(guard);
     result.map_err(|_| "a TUI entrou em pânico; o terminal foi restaurado".to_owned())?
@@ -190,8 +180,9 @@ fn run_loop<B: Backend>(
     app.select_first();
     loop {
         app.tick(Instant::now());
-        let rendered = terminal
-            .draw(|frame| ui::draw(&mut app, frame))
+        let mut rendered = ui::Rendered::default();
+        terminal
+            .draw(|frame| rendered = ui::draw(&mut app, frame))
             .map_err(|error| format!("draw: {error}"))?;
         app.terminal_inner = rendered.terminal_inner;
         app.terminal_origin = rendered.terminal_origin;

@@ -4,7 +4,7 @@
 //! O serviço de runtime futuro produz `Snapshot`s; a TUI não conhece SQLite,
 //! `herdr-core` ou a forma como um terminal foi criado.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 pub use sheeps_core::model::{BotId, RunId, RunState};
@@ -298,12 +298,60 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
     ];
     let selected = selected.unwrap_or(ids[0]);
     let mut bots: Vec<_> = vec![
-        bot(ids[0], "Mimosa", BotStatus::Working, "revisando auth", Duration::from_secs(132), Accessory::Bow, "opencode"),
-        bot(ids[1], "Pudim", BotStatus::Blocked, "aprovação de deploy", Duration::from_secs(58), Accessory::Flower, "codex"),
-        bot(ids[2], "Canela", BotStatus::Done, "testes de integração", Duration::from_secs(421), Accessory::Crown, "opencode"),
-        bot(ids[3], "Nuvem", BotStatus::Idle, "sem tarefa ativa", Duration::ZERO, Accessory::Headphones, "claude"),
-        bot(ids[4], "Bolota", BotStatus::Unknown, "sinal perdido", Duration::ZERO, Accessory::TopHat, "opencode"),
-        bot(ids[5], "Amora", BotStatus::Preparing, "preparando sandbox", Duration::from_secs(9), Accessory::WitchHat, "codex"),
+        bot(
+            ids[0],
+            "Mimosa",
+            BotStatus::Working,
+            "revisando auth",
+            Duration::from_secs(132),
+            Accessory::Bow,
+            "opencode",
+        ),
+        bot(
+            ids[1],
+            "Pudim",
+            BotStatus::Blocked,
+            "aprovação de deploy",
+            Duration::from_secs(58),
+            Accessory::Flower,
+            "codex",
+        ),
+        bot(
+            ids[2],
+            "Canela",
+            BotStatus::Done,
+            "testes de integração",
+            Duration::from_secs(421),
+            Accessory::Crown,
+            "opencode",
+        ),
+        bot(
+            ids[3],
+            "Nuvem",
+            BotStatus::Idle,
+            "sem tarefa ativa",
+            Duration::ZERO,
+            Accessory::Headphones,
+            "claude",
+        ),
+        bot(
+            ids[4],
+            "Bolota",
+            BotStatus::Unknown,
+            "sinal perdido",
+            Duration::ZERO,
+            Accessory::TopHat,
+            "opencode",
+        ),
+        bot(
+            ids[5],
+            "Amora",
+            BotStatus::Preparing,
+            "preparando sandbox",
+            Duration::from_secs(9),
+            Accessory::WitchHat,
+            "codex",
+        ),
     ]
     .into_iter()
     .map(|mut value| {
@@ -311,7 +359,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
         value
     })
     .collect();
-    let mut run_ids = std::collections::BTreeSet::new();
+    let mut run_ids = std::collections::HashSet::new();
     for bot in &mut bots {
         let run_id = bot.run_id.get_or_insert_with(RunId::generate);
         assert!(run_ids.insert(*run_id), "cada bot mock deve ter run único");
@@ -350,7 +398,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
                         id: "infra".into(),
                         name: "infra".into(),
                         kind: ThreadKind::Channel,
-                        expanded: false,
+                        expanded: true,
                         bot_ids: vec![ids[4]],
                         unread: 0,
                     },
@@ -361,7 +409,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
                 workspace: "ws-labs".into(),
                 name: "labs".into(),
                 path: "~/dev/labs".into(),
-                expanded: false,
+                expanded: true,
                 threads: vec![ThreadView {
                     workspace: "ws-labs".into(),
                     id: "experimentos".into(),
@@ -411,15 +459,27 @@ pub fn visible_bot_ids(snapshot: &Snapshot) -> Vec<BotId> {
         .workspaces
         .iter()
         .filter(|workspace| workspace.expanded)
-        .flat_map(|workspace| workspace.threads.iter().filter(|thread| thread.expanded).flat_map(|thread| &thread.bot_ids))
+        .flat_map(|workspace| {
+            workspace
+                .threads
+                .iter()
+                .filter(|thread| thread.expanded)
+                .flat_map(|thread| thread.bot_ids.iter().copied())
+        })
         .chain(snapshot.bots.iter().map(|bot| bot.id))
-        .filter(|id| seen.insert(**id))
+        .filter(|id| seen.insert(*id))
         .collect()
 }
 
 pub fn workspace_status(snapshot: &Snapshot, workspace: &WorkspaceView) -> BotStatus {
-    let ids: BTreeSet<_> = workspace.bot_ids.iter().copied().collect();
-    aggregate_status(snapshot.bots.iter().filter(|bot| ids.contains(&bot.id)).map(|bot| bot.status))
+    let ids: HashSet<_> = workspace.bot_ids.iter().copied().collect();
+    aggregate_status(
+        snapshot
+            .bots
+            .iter()
+            .filter(|bot| ids.contains(&bot.id))
+            .map(|bot| bot.status),
+    )
 }
 
 #[cfg(test)]
@@ -438,23 +498,50 @@ mod tests {
 
     #[test]
     fn agregacao_prioriza_bloqueio_depois_done() {
-        assert_eq!(aggregate_status([BotStatus::Working, BotStatus::Blocked, BotStatus::Done]), BotStatus::Blocked);
-        assert_eq!(aggregate_status([BotStatus::Idle, BotStatus::Done, BotStatus::Unknown]), BotStatus::Done);
-        assert_eq!(aggregate_status([BotStatus::Idle, BotStatus::Unknown]), BotStatus::Idle);
+        assert_eq!(
+            aggregate_status([BotStatus::Working, BotStatus::Blocked, BotStatus::Done]),
+            BotStatus::Blocked
+        );
+        assert_eq!(
+            aggregate_status([BotStatus::Idle, BotStatus::Done, BotStatus::Unknown]),
+            BotStatus::Done
+        );
+        assert_eq!(
+            aggregate_status([BotStatus::Idle, BotStatus::Unknown]),
+            BotStatus::Idle
+        );
     }
 
     #[test]
     fn idle_e_done_do_core_nao_sao_sucesso() {
         use sheeps_herdr::TerminalStatus;
-        assert_eq!(BotStatus::from_terminal(TerminalStatus::Idle, true, false), BotStatus::Unknown);
-        assert_eq!(BotStatus::from_terminal(TerminalStatus::Done, false, false), BotStatus::Unknown);
-        assert_eq!(BotStatus::from_terminal(TerminalStatus::Done, true, false), BotStatus::Done);
+        assert_eq!(
+            BotStatus::from_terminal(TerminalStatus::Idle, true, false),
+            BotStatus::Unknown
+        );
+        assert_eq!(
+            BotStatus::from_terminal(TerminalStatus::Done, false, false),
+            BotStatus::Unknown
+        );
+        assert_eq!(
+            BotStatus::from_terminal(TerminalStatus::Done, true, false),
+            BotStatus::Done
+        );
     }
 
     #[test]
     fn from_run_exige_aceite_para_succeeded() {
-        assert_eq!(BotStatus::from_run(RunState::Running, true, false), BotStatus::Unknown);
-        assert_eq!(BotStatus::from_run(RunState::Succeeded, false, false), BotStatus::Unknown);
-        assert_eq!(BotStatus::from_run(RunState::Succeeded, false, true), BotStatus::Done);
+        assert_eq!(
+            BotStatus::from_run(RunState::Running, true, false),
+            BotStatus::Unknown
+        );
+        assert_eq!(
+            BotStatus::from_run(RunState::Succeeded, false, false),
+            BotStatus::Unknown
+        );
+        assert_eq!(
+            BotStatus::from_run(RunState::Succeeded, false, true),
+            BotStatus::Done
+        );
     }
 }
