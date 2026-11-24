@@ -16,6 +16,9 @@ pub enum CommandId {
     Help,
     Menu,
     ToggleSidebar,
+    SidebarWider,
+    SidebarNarrower,
+    SidebarReset,
     ToggleWorkspace,
     ToggleThread,
     ScrollUp,
@@ -51,7 +54,7 @@ pub struct Command {
     pub context: CommandContext,
 }
 
-pub const COMMANDS: [Command; 27] = [
+pub const COMMANDS: [Command; 30] = [
     Command {
         id: CommandId::NavigateDown,
         category: "Navegação",
@@ -134,6 +137,27 @@ pub const COMMANDS: [Command; 27] = [
         category: "Interface",
         label: "Mostrar/ocultar pastos",
         shortcut: "Ctrl+B b",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::SidebarWider,
+        category: "Interface",
+        label: "Alargar barra lateral",
+        shortcut: "Ctrl+B ]",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::SidebarNarrower,
+        category: "Interface",
+        label: "Estreitar barra lateral",
+        shortcut: "Ctrl+B [",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::SidebarReset,
+        category: "Interface",
+        label: "Restaurar largura da barra lateral",
+        shortcut: "Ctrl+B \\",
         context: CommandContext::Global,
     },
     Command {
@@ -313,7 +337,7 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
 /// Resolve o prefixo `Ctrl+B` e o comando seguinte. `None` consome apenas o
 /// prefixo; `Some(None)` consome uma combinação inválida sem roubar a tecla.
 pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
-    if !event.is_press() || !event.modifiers.contains(KeyModifiers::CONTROL) {
+    if !event.is_press() {
         return None;
     }
     Some(match event.code {
@@ -324,6 +348,9 @@ pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
         KeyCode::Char('k') => Some(CommandId::Palette),
         KeyCode::Char('m') => Some(CommandId::Menu),
         KeyCode::Char('b') => Some(CommandId::ToggleSidebar),
+        KeyCode::Char('[') => Some(CommandId::SidebarNarrower),
+        KeyCode::Char(']') => Some(CommandId::SidebarWider),
+        KeyCode::Char('\\') => Some(CommandId::SidebarReset),
         KeyCode::Char('q') => Some(CommandId::Quit),
         _ => None,
     })
@@ -365,6 +392,30 @@ mod tests {
         assert_eq!(
             resolve_prefixed(key(KeyCode::Esc, KeyModifiers::CONTROL)),
             Some(Some(CommandId::Detach))
+        );
+    }
+
+    #[test]
+    fn prefixo_aceita_teclas_sem_ctrl_e_atalhos_de_largura() {
+        assert_eq!(
+            resolve_prefixed(key(KeyCode::Char(']'), KeyModifiers::NONE)),
+            Some(Some(CommandId::SidebarWider))
+        );
+        assert_eq!(
+            resolve_prefixed(key(KeyCode::Char('['), KeyModifiers::NONE)),
+            Some(Some(CommandId::SidebarNarrower))
+        );
+        assert_eq!(
+            resolve_prefixed(key(KeyCode::Char('\\'), KeyModifiers::NONE)),
+            Some(Some(CommandId::SidebarReset))
+        );
+        assert_eq!(
+            resolve_prefixed(key(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            Some(Some(CommandId::NavigateDown))
+        );
+        assert_eq!(
+            resolve_prefixed(key(KeyCode::Char('x'), KeyModifiers::NONE)),
+            Some(None)
         );
     }
 

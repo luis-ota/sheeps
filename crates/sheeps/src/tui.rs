@@ -2,8 +2,8 @@
 //!
 //! O desenho é Ratatui/Crossterm; o parser `vt100` mantém ANSI, cursor,
 //! alternate screen e scrollback. `RuntimePort` é a fronteira para o runtime
-//! real. Nesta fase os dados e o CLI são mock, mas o caminho de input, resize,
-//! eventos e renderização já é o mesmo.
+//! real. Sem adapter conectado, a TUI abre vazia e mostra o erro; nenhum bot,
+//! terminal ou aprovação é simulado fora de `#[cfg(test)]`.
 
 #![allow(dead_code)] // Interfaces da porta de runtime e fluxos TUI entram por etapas.
 
@@ -34,7 +34,7 @@ use ratatui::backend::Backend;
 use ratatui::layout::Position;
 
 pub use app::{App, TuiOptions};
-pub use runtime::{MockRuntime, RuntimePort};
+pub use runtime::{RuntimePort, UnavailableRuntime};
 
 /// Guard RAII: a ordem de drop importa. Mouse, paste e focus são desligados
 /// antes de sair da alternate screen e restaurar o raw mode.
@@ -161,7 +161,7 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
     }
 }
 
-/// Executa a TUI mock. `runtime` permite plugar o adaptador real sem mudar a UI.
+/// Executa a TUI. `runtime` permite plugar o adaptador real sem mudar a UI.
 pub fn run_with_runtime(runtime: Box<dyn RuntimePort>, options: TuiOptions) -> Result<(), String> {
     let guard = TerminalGuard::enter()?;
     let backend = EmbeddedBackend::new(io::stdout());
@@ -234,7 +234,12 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(
 }
 
 pub fn run(options: TuiOptions) -> Result<(), String> {
-    run_with_runtime(Box::new(MockRuntime::new()), options)
+    run_with_runtime(
+        Box::new(UnavailableRuntime::new(
+            "adapter sheeps-herdr ainda não conectado neste build",
+        )),
+        options,
+    )
 }
 
 /// Classificação de eventos mantida para compatibilidade com o scaffold.

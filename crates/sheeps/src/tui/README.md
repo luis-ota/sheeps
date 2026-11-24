@@ -9,10 +9,11 @@ cargo run -p sheeps -- tui --plain
 NO_COLOR=1 cargo run -p sheeps -- tui
 ```
 
-Nesta fase, workspaces, channels, chats privados, bots e o terminal são mock.
-`RuntimePort` é a porta para plugar o adaptador do `herdr-core`: snapshot,
-binding canônico do terminal, eventos de bytes/status, input, resize e decisões
-de aprovação. A UI não conhece JSON-RPC nem SQLite.
+Nesta fase o adapter do `herdr-core` ainda não está ligado: a TUI abre em
+estado vazio e mostra o motivo, sem inventar bots, terminais ou aprovações.
+`RuntimePort` é a porta para plugar o adaptador real: snapshot, binding
+canônico do terminal, eventos de bytes/status, input, resize e decisões de
+aprovação. A UI não conhece JSON-RPC nem SQLite.
 
 ## Navegação
 
@@ -20,6 +21,8 @@ de aprovação. A UI não conhece JSON-RPC nem SQLite.
 - `Enter` ou duplo clique: abrir e anexar ao CLI.
 - `a`: anexar; `Ctrl+B t`: observar; `Ctrl+B Esc`: desanexar.
 - `/`: buscar; `Ctrl+K`: paleta; `Ctrl+B g`: ir para; `?`: ajuda.
+- Arraste o divisor da sidebar para redimensioná-la; `Ctrl+B ]` alarga,
+  `Ctrl+B [` estreita e `Ctrl+B \` restaura a largura padrão.
 - Em modo anexado, `Esc`, `q` e as demais teclas vão ao CLI. Use o prefixo
   `Ctrl+B` para comandos da TUI.
 - A roda do mouse rola apenas o painel sob o cursor. Clique, duplo clique e

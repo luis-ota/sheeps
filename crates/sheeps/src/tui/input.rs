@@ -18,6 +18,7 @@ pub enum HitTarget {
     Thread { id: String },
     Workspace { id: String },
     Section { id: String },
+    SidebarDivider,
     Terminal,
     AttachButton,
     ObserveButton,
@@ -425,6 +426,7 @@ pub fn execute_hit(target: &HitTarget, hits: &HitMap) -> Option<CommandId> {
         | HitTarget::Workspace { .. }
         | HitTarget::Section { .. }
         | HitTarget::OverlayEntry { .. }
+        | HitTarget::SidebarDivider
         | HitTarget::Background => None,
         HitTarget::Terminal | HitTarget::ObserveButton => Some(CommandId::Observe),
         HitTarget::AttachButton => Some(CommandId::Attach),

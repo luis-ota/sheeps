@@ -3,15 +3,19 @@
 //! O runtime entrega bytes/deltas, status e binding canônico. A TUI mantém um
 //! parser VT por run; nenhuma camada transforma a saída em transcript.
 
-use std::collections::HashMap;
 use std::num::NonZeroU16;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use sheeps_core::model::{BotId, RunId};
 use sheeps_herdr::TerminalStatus;
 
+#[cfg(test)]
 use super::state::BotStatus;
+#[cfg(test)]
+use std::collections::HashMap;
+#[cfg(test)]
+use std::sync::mpsc::{self, Sender};
 
 #[derive(Debug, Clone)]
 pub struct TerminalBinding {
@@ -87,9 +91,6 @@ pub enum RuntimeEvent {
 }
 
 pub trait RuntimePort: Send {
-    fn as_any_mock(&mut self) -> Option<&mut MockRuntime> {
-        None
-    }
     fn snapshot(&mut self) -> Result<super::state::Snapshot, String>;
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String>;
     /// Snapshot autoritativo da grade no momento do bind/reconexão.
@@ -102,6 +103,64 @@ pub trait RuntimePort: Send {
     fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
 }
 
+/// Runtime usado enquanto o adapter real (`sheeps-herdr`) não está ligado.
+///
+/// Não inventa bots, terminais nem aprovações: toda operação devolve um erro
+/// explícito e a TUI abre em estado vazio com esse motivo visível.
+pub struct UnavailableRuntime {
+    reason: String,
+}
+
+impl UnavailableRuntime {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+
+    fn unavailable<T>(&self) -> Result<T, String> {
+        Err(self.reason.clone())
+    }
+}
+
+impl RuntimePort for UnavailableRuntime {
+    fn snapshot(&mut self) -> Result<super::state::Snapshot, String> {
+        self.unavailable()
+    }
+
+    fn bind_terminal(&mut self, _bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
+        self.unavailable()
+    }
+
+    fn terminal_snapshot(&mut self, _bot_id: BotId) -> Result<Vec<u8>, String> {
+        self.unavailable()
+    }
+
+    fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
+        self.unavailable()
+    }
+
+    fn send_input(&mut self, _bot_id: BotId, _bytes: Vec<u8>) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn send_mouse(&mut self, _bot_id: BotId, _bytes: Vec<u8>) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn resize(&mut self, _bot_id: BotId, _rows: u16, _cols: u16) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn approve(&mut self, _bot_id: BotId, _approval_id: &str) -> Result<(), String> {
+        self.unavailable()
+    }
+
+    fn reject(&mut self, _bot_id: BotId, _approval_id: &str) -> Result<(), String> {
+        self.unavailable()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Approval {
     pub id: String,
@@ -111,18 +170,7 @@ pub struct Approval {
     pub expires_in: Duration,
 }
 
-impl Approval {
-    pub fn for_status(status: BotStatus) -> Option<Self> {
-        (status == BotStatus::Blocked).then(|| Self {
-            id: "apr_deploy_sheeps".into(),
-            action: "publicar imagem sheeps:latest".into(),
-            destination: "ghcr.io / ambiente de demonstração".into(),
-            payload: "{\"tag\":\"latest\",\"dry_run\":true}".into(),
-            expires_in: Duration::from_secs(184),
-        })
-    }
-}
-
+#[cfg(test)]
 #[derive(Debug, Clone)]
 struct MockState {
     binding: TerminalBinding,
@@ -131,6 +179,7 @@ struct MockState {
     frame: u64,
 }
 
+#[cfg(test)]
 pub struct MockRuntime {
     selected: Option<BotId>,
     sessions: HashMap<BotId, MockState>,
@@ -139,6 +188,7 @@ pub struct MockRuntime {
     last_snapshot: super::state::Snapshot,
 }
 
+#[cfg(test)]
 impl MockRuntime {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::channel();
@@ -199,9 +249,9 @@ impl MockRuntime {
         let name = bot.name.replace('&', "&&");
         let provider = bot.provider.replace('&', "&&");
         Ok(format!(
-            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - terminal mock\x1b[0m\r\n\
+            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - terminal de teste\x1b[0m\r\n\
              provider: {provider}  -  run: {}\r\n\
-             \x1b[2mSaida VT real sera conectada pelo RuntimePort.\x1b[0m\r\n\r\n\
+             \x1b[2mFixture de teste; nenhum dado sai daqui para produção.\x1b[0m\r\n\r\n\
              \x1b[36m>\x1b[0m ",
             session.binding.run_id
         )
@@ -220,17 +270,15 @@ impl MockRuntime {
     }
 }
 
+#[cfg(test)]
 impl Default for MockRuntime {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 impl RuntimePort for MockRuntime {
-    fn as_any_mock(&mut self) -> Option<&mut MockRuntime> {
-        Some(self)
-    }
-
     fn snapshot(&mut self) -> Result<super::state::Snapshot, String> {
         let mut snapshot = super::state::mock_snapshot(self.selected);
         for bot in &mut snapshot.bots {
@@ -318,6 +366,7 @@ impl RuntimePort for MockRuntime {
 
 /// Tick curto para o mock: imita um agente trabalhando sem depender de timers.
 /// O runtime real enviará eventos por um canal bounded.
+#[cfg(test)]
 pub fn mock_tick(runtime: &mut MockRuntime) {
     for session in runtime.sessions.values_mut() {
         if session.status == TerminalStatus::Working {

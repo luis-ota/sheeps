@@ -56,6 +56,24 @@ impl SidebarRow {
     }
 }
 
+pub const SIDEBAR_VISIBLE_MIN: u16 = 80;
+pub const SIDEBAR_MIN_WIDTH: u16 = 18;
+pub const SIDEBAR_MAX_WIDTH: u16 = 40;
+pub const SIDEBAR_DEFAULT_WIDTH: u16 = 28;
+const SIDEBAR_MAIN_MIN: u16 = 48;
+
+/// Largura efetiva da sidebar. `0` significa oculta; abaixo de 80 colunas a
+/// navegação continua por teclado/palette, mas a sidebar não ocupa espaço.
+pub fn sidebar_width_for(area_width: u16, preferred: u16, visible: bool) -> u16 {
+    if !visible || area_width < SIDEBAR_VISIBLE_MIN {
+        return 0;
+    }
+    let max = SIDEBAR_MAX_WIDTH
+        .min(area_width.saturating_sub(SIDEBAR_MAIN_MIN))
+        .max(SIDEBAR_MIN_WIDTH);
+    preferred.clamp(SIDEBAR_MIN_WIDTH, max)
+}
+
 pub fn sidebar_rows(app: &App) -> Vec<SidebarRow> {
     let mut rows = vec![SidebarRow::Section {
         section: SidebarSection::Workspaces,
@@ -138,8 +156,9 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
     draw_top(app, top, frame.buffer_mut());
     draw_status(app, status, frame.buffer_mut());
 
-    let sidebar_visible = area.width >= 80 && app.sidebar_visible;
-    let sidebar_width = if area.width >= 140 { 34 } else { 28 };
+    let sidebar_width = sidebar_width_for(body.width, app.sidebar_width, app.sidebar_visible);
+    let sidebar_visible = sidebar_width > 0;
+    app.last_body_width = body.width;
     let [sidebar, main] = if sidebar_visible {
         Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(1)]).areas(body)
     } else {
@@ -150,6 +169,18 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
     if sidebar_visible {
         draw_sidebar(app, sidebar, frame.buffer_mut(), &mut hits);
         app.last_sidebar_width = sidebar.width;
+        let divider = Rect::new(
+            sidebar.right().saturating_sub(1),
+            sidebar.y,
+            1,
+            sidebar.height,
+        );
+        draw_sidebar_divider(app, divider, frame.buffer_mut());
+        hits.push(HitArea {
+            rect: divider,
+            target: HitTarget::SidebarDivider,
+            layer: HitLayer::Main,
+        });
     }
     let terminal = draw_main(app, main, frame.buffer_mut(), &mut hits);
     draw_overlay(app, area, frame.buffer_mut(), &mut hits);
@@ -181,6 +212,7 @@ fn draw_top(app: &App, area: Rect, buf: &mut Buffer) {
         ConnectionState::Connected => p.mint,
         ConnectionState::Reconnecting => p.honey,
         ConnectionState::LostEvents => p.coral,
+        ConnectionState::Unavailable => p.coral,
     };
     let separator = if app.options.unicode { " · " } else { " - " };
     let connection = if app.options.unicode {
@@ -206,10 +238,12 @@ fn draw_status(app: &App, area: Rect, buf: &mut Buffer) {
         message.as_str()
     } else if app.mode == super::state::Mode::Attach {
         "Ctrl+B comandos · Esc/q vão ao CLI · Ctrl+B Esc desanexa"
+    } else if app.runtime_error.is_some() {
+        "Runtime indisponível · r tentar novamente · a TUI não inventa dados"
     } else if app.snapshot.connection != ConnectionState::Connected {
         "Conexão instável · r tentar novamente · estados desconhecidos não são sucesso"
     } else {
-        "↑↓ mover · Enter abrir · a anexar · / buscar · ? ajuda · Ctrl+B comandos"
+        "↑↓ mover · Enter abrir · a anexar · / buscar · Ctrl+B comandos · ? ajuda"
     };
     let message = if app.options.unicode {
         message.to_owned()
@@ -225,6 +259,21 @@ fn draw_status(app: &App, area: Rect, buf: &mut Buffer) {
         Span::styled(message, p.muted()),
     ]);
     Paragraph::new(line).render(area, buf);
+}
+
+fn draw_sidebar_divider(app: &App, area: Rect, buf: &mut Buffer) {
+    let p = app.palette;
+    let color = if app.sidebar_resizing || app.hover == Some(HitTarget::SidebarDivider) {
+        p.mint
+    } else {
+        p.border
+    };
+    let style = Style::new().fg(color).bg(p.panel);
+    for y in area.y..area.bottom() {
+        if let Some(cell) = buf.cell_mut(Position::new(area.x, y)) {
+            cell.set_style(style);
+        }
+    }
 }
 
 fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
@@ -256,7 +305,14 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         target: HitTarget::Search,
         layer: HitLayer::Main,
     });
-
+    if app.snapshot.bots.is_empty() {
+        Paragraph::new(Line::from(Span::styled(
+            "  aguardando runtime real",
+            p.muted(),
+        )))
+        .render(list, buf);
+        return;
+    }
     let rows = sidebar_rows(app);
     if app.selected_row_id.is_none() {
         if let Some(row) = rows
@@ -488,16 +544,21 @@ fn draw_main(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         }
         terminal
     } else {
+        let (detail, next) = match &app.runtime_error {
+            Some(error) => (
+                format!("Runtime real indisponível: {error}"),
+                "A TUI aguarda o adapter sheeps-herdr; nenhum bot, terminal ou aprovação é simulado.",
+            ),
+            None => (
+                "Aguardando o runtime real.".to_owned(),
+                "Inicie um run no runtime para ver bots, aprovações e terminal aqui.",
+            ),
+        };
         Paragraph::new(vec![
-            Line::from(Span::styled(
-                "Nenhuma ovelha selecionada",
-                p.selected(p.mint),
-            )),
+            Line::from(Span::styled("Nenhum bot conectado", p.selected(p.mint))),
             Line::from(""),
-            Line::from(Span::styled(
-                "Use ↑/↓ ou clique na sidebar para escolher um bot.",
-                p.muted(),
-            )),
+            Line::from(Span::styled(detail, Style::new().fg(p.honey))),
+            Line::from(Span::styled(next, p.muted())),
         ])
         .render(area, buf);
         Rendered {
@@ -612,7 +673,7 @@ fn draw_bot_header(
         )),
     ];
     Paragraph::new(lines).render(text, buf);
-    if bot.status == BotStatus::Blocked {
+    if bot.approval.is_some() {
         let rect = Rect::new(area.right().saturating_sub(12), area.y, 11, 1);
         let button = if app.overlay == super::state::Overlay::Approval {
             p.selected(p.honey)
@@ -686,7 +747,7 @@ fn draw_terminal(
             Line::from(""),
             Line::from(Span::styled("Nenhum terminal ativo", p.selected(p.mint))),
             Line::from(Span::styled(
-                "Pressione Enter ou “Anexar” para abrir o CLI mock.",
+                "Pressione Enter ou “Anexar” para abrir o terminal do run.",
                 p.muted(),
             )),
         ])
@@ -814,7 +875,7 @@ fn draw_terminal(
 fn draw_actions(app: &App, bot: &BotView, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     let p = app.palette;
     let attached = app.mode == super::state::Mode::Attach;
-    let items = if bot.status == BotStatus::Blocked {
+    let items = if bot.approval.is_some() {
         vec![
             (" [aprovar] ", HitTarget::ApproveButton, p.honey),
             (" [recusar] ", HitTarget::RejectButton, p.coral),
@@ -1066,41 +1127,66 @@ fn draw_filter_overlay(
 
 fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
     let p = app.palette;
-    let mut lines = vec![Line::from(Span::styled(
+    let header = Line::from(Span::styled(
         if app.options.unicode {
-            "Navegação"
+            "Navegação e comandos"
         } else {
-            "Navegacao"
+            "Navegacao e comandos"
         },
         Style::new().fg(p.mint).add_modifier(Modifier::BOLD),
-    ))];
-    for entry in super::commands::COMMANDS.iter().take(13) {
-        let line = Line::from(vec![
-            Span::styled(
-                format!("{:<28}", entry.label.replace('↑', "^").replace('↓', "v")),
-                p.panel(),
-            ),
-            Span::styled(
-                entry.shortcut.replace('↑', "^").replace('↓', "v"),
-                p.muted(),
-            ),
-        ]);
-        lines.push(line);
+    ));
+    Paragraph::new(header).render(Rect::new(area.x, area.y, area.width, 1), buf);
+
+    let footer_rows = 2u16.min(area.height.saturating_sub(1));
+    let body_rows = area.height.saturating_sub(1 + footer_rows).max(1) as usize;
+    let columns = if area.width >= 64 { 2usize } else { 1usize };
+    let column_width = area.width / columns as u16;
+    for (index, entry) in super::commands::COMMANDS
+        .iter()
+        .take(body_rows * columns)
+        .enumerate()
+    {
+        let column = index / body_rows;
+        let row = index % body_rows;
+        let label_width = column_width.saturating_sub(14) as usize;
+        let label = truncate(entry.label, label_width);
+        let shortcut = entry
+            .shortcut
+            .replace('↑', "^")
+            .replace('↓', "v")
+            .replace('·', "-");
+        let rect = Rect::new(
+            area.x + column as u16 * column_width,
+            area.y + 1 + row as u16,
+            column_width,
+            1,
+        );
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {label:<label_width$}"), p.panel()),
+            Span::styled(shortcut, p.muted()),
+        ]))
+        .render(rect, buf);
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Anexado: Esc/q e demais teclas vao ao CLI.",
-        Style::new().fg(p.honey),
-    )));
-    lines.push(Line::from(Span::styled(
-        "Prefixo global: Ctrl+B. Mouse e teclado tem paridade.",
-        p.muted(),
-    )));
-    let visible = lines
-        .into_iter()
-        .take(area.height as usize)
-        .collect::<Vec<_>>();
-    Paragraph::new(visible).render(area, buf);
+
+    let footer = vec![
+        Line::from(Span::styled(
+            "Anexado: Esc/q e demais teclas vao ao CLI.",
+            Style::new().fg(p.honey),
+        )),
+        Line::from(Span::styled(
+            "Prefixo global: Ctrl+B. Mouse e teclado tem paridade.",
+            p.muted(),
+        )),
+    ];
+    Paragraph::new(footer).render(
+        Rect::new(
+            area.x,
+            area.bottom().saturating_sub(footer_rows),
+            area.width,
+            footer_rows,
+        ),
+        buf,
+    );
 }
 
 fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
@@ -1143,9 +1229,7 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
 
 fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     let p = app.palette;
-    let approval = app
-        .selected_bot()
-        .and_then(|bot| super::runtime::Approval::for_status(bot.status));
+    let approval = app.selected_bot().and_then(|bot| bot.approval.clone());
     let Some(approval) = approval else {
         Paragraph::new(Line::from(Span::styled(
             "Nenhuma aprovação pendente.",
@@ -1273,12 +1357,26 @@ fn truncate(value: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::MockRuntime;
+    use crate::tui::UnavailableRuntime;
     use crate::tui::app::TuiOptions;
     use crate::tui::commands::CommandId;
+    use crate::tui::input::InputEvent;
+    use crate::tui::runtime::MockRuntime;
     use crate::tui::state::{Mode, Overlay};
     use crate::tui::theme::ColorLevel;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::{Terminal, backend::TestBackend};
+    use std::time::{Duration, Instant};
+
+    fn options() -> TuiOptions {
+        TuiOptions {
+            plain: true,
+            unicode: false,
+            animation: false,
+            hour: Some(9),
+            color_level: ColorLevel::NoColor,
+        }
+    }
 
     fn render(
         width: u16,
@@ -1290,6 +1388,14 @@ mod tests {
         let mut snapshot = app.snapshot.clone();
         snapshot.bots[0].status = status;
         snapshot.bots[0].seen = status != BotStatus::Done;
+        snapshot.bots[0].approval =
+            (status == BotStatus::Blocked).then(|| crate::tui::runtime::Approval {
+                id: "apr_fixture_deploy".into(),
+                action: "publicar imagem sheeps:latest (fixture)".into(),
+                destination: "ghcr.io / ambiente de teste".into(),
+                payload: "{\"tag\":\"latest\",\"dry_run\":true}".into(),
+                expires_in: Duration::from_secs(184),
+            });
         app.snapshot = snapshot;
         app.select_first();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1323,7 +1429,7 @@ mod tests {
                 assert!(text.contains("WORKSPACES"));
                 assert!(text.contains(status.label()));
                 assert!(text.contains("Bom dia, Mimosa"));
-                assert!(text.contains("terminal mock"));
+                assert!(text.contains("terminal de teste"));
                 assert_eq!(app.mode, Mode::Navigate);
                 assert_eq!(
                     sidebar_rows(&app)
@@ -1456,6 +1562,164 @@ mod tests {
             assert!(!matches!(cell.fg, ratatui::style::Color::Rgb(..)));
             assert!(!matches!(cell.bg, ratatui::style::Color::Rgb(..)));
         }
+    }
+
+    #[test]
+    fn estado_vazio_nao_expoe_dados_de_demonstracao() {
+        let mut app = App::new(
+            Box::new(UnavailableRuntime::new(
+                "adapter sheeps-herdr ainda não conectado",
+            )),
+            options(),
+        );
+        assert!(app.snapshot.bots.is_empty());
+        assert_eq!(app.snapshot.connection, ConnectionState::Unavailable);
+        assert!(app.selected_bot_id.is_none());
+        assert_eq!(
+            sidebar_rows(&app)
+                .iter()
+                .filter(|row| matches!(row, SidebarRow::Bot { .. }))
+                .count(),
+            0
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("Nenhum bot conectado"));
+        assert!(text.contains("adapter sheeps-herdr ainda não conectado"));
+        for fake in [
+            "Mimosa",
+            "Pudim",
+            "cargo test",
+            "terminal mock",
+            "terminal de teste",
+            "Trabalhando",
+        ] {
+            assert!(
+                !text.contains(fake),
+                "estado vazio não pode conter dado fictício: {fake}"
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_respeita_limites_e_fallback_responsivo() {
+        assert_eq!(sidebar_width_for(79, 28, true), 0);
+        assert_eq!(sidebar_width_for(80, 28, true), 28);
+        // Em 80 colunas o principal mantém ao menos 48 colunas.
+        assert_eq!(sidebar_width_for(80, 99, true), 32);
+        assert_eq!(sidebar_width_for(120, 1, true), SIDEBAR_MIN_WIDTH);
+        assert_eq!(sidebar_width_for(120, 999, true), SIDEBAR_MAX_WIDTH);
+        assert_eq!(sidebar_width_for(120, 28, false), 0);
+    }
+
+    #[test]
+    fn divisor_ajusta_largura_e_republica_hit_area() {
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options());
+        let divider = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::SidebarDivider)
+            .expect("divisor publicado")
+            .rect;
+        assert_eq!(divider.x, app.sidebar_width - 1);
+        let row = divider.y + 1;
+        let start = Instant::now();
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                divider.x,
+                row,
+            )),
+            start,
+        );
+        app.handle_event(
+            InputEvent::Mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 35, row)),
+            start + Duration::from_millis(20),
+        );
+        assert_eq!(app.sidebar_width, 36);
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let moved = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::SidebarDivider)
+            .expect("divisor republicado")
+            .rect;
+        assert_eq!(moved.x, 35);
+
+        app.handle_event(
+            InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 35, row)),
+            start,
+        );
+        app.handle_event(
+            InputEvent::Mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 200, row)),
+            start + Duration::from_millis(20),
+        );
+        assert_eq!(app.sidebar_width, SIDEBAR_MAX_WIDTH);
+
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                SIDEBAR_MAX_WIDTH - 1,
+                row,
+            )),
+            start,
+        );
+        app.handle_event(
+            InputEvent::Mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 1, row)),
+            start + Duration::from_millis(20),
+        );
+        assert_eq!(app.sidebar_width, SIDEBAR_MIN_WIDTH);
+    }
+
+    #[test]
+    fn resize_recalcula_hit_areas() {
+        let (_, mut app) = render(120, 32, BotStatus::Working, options());
+        assert!(
+            app.hits
+                .areas()
+                .iter()
+                .any(|area| area.target == HitTarget::SidebarDivider)
+        );
+        app.handle_event(InputEvent::Resize, Instant::now());
+        let mut small = Terminal::new(TestBackend::new(79, 24)).unwrap();
+        small
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        assert_eq!(app.last_body_width, 79);
+        assert!(
+            app.hits
+                .areas()
+                .iter()
+                .all(|area| area.target != HitTarget::SidebarDivider),
+            "sidebar oculta não pode deixar hit area antiga"
+        );
     }
 
     fn buffer_text(buffer: &Buffer) -> String {

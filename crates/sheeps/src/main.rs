@@ -31,7 +31,10 @@ async fn main() -> ExitCode {
         }
         Some(Command::Tui { plain }) => {
             let options = tui::TuiOptions::from_plain(plain);
-            match tui::run_with_runtime(Box::new(tui::MockRuntime::new()), options) {
+            let runtime = tui::UnavailableRuntime::new(
+                "adapter sheeps-herdr ainda não conectado neste build",
+            );
+            match tui::run_with_runtime(Box::new(runtime), options) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(msg) => {
                     eprintln!("🐑 {msg}");
@@ -49,8 +52,9 @@ fn greeting() {
         env!("CARGO_PKG_VERSION")
     );
     println!();
-    println!("Esta fase cria a fundação do workspace e uma TUI mock interativa.");
-    println!("O runtime e o banco ainda são placeholders. Crates:");
+    println!("Esta fase cria a fundação do workspace e uma TUI interativa.");
+    println!("A TUI abre em estado vazio até o runtime real ser conectado.");
+    println!("Crates:");
     println!("  - sheeps-core    domínio independente");
     println!("  - sheeps-herdr   adaptador do herdr-core (stub)");
     println!("  - sheeps-store   persistência SQLite (placeholder)");

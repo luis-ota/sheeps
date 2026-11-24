@@ -1,8 +1,9 @@
-//! View models e dados de demonstração da TUI.
+//! View models da TUI.
 //!
 //! Estes tipos são deliberadamente independentes do domínio e do JSON-RPC.
-//! O serviço de runtime futuro produz `Snapshot`s; a TUI não conhece SQLite,
-//! `herdr-core` ou a forma como um terminal foi criado.
+//! O serviço de runtime produz `Snapshot`s; a TUI não conhece SQLite,
+//! `herdr-core` ou a forma como um terminal foi criado. Nenhum dado de
+//! demonstração é fabricado fora de `#[cfg(test)]`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -213,6 +214,8 @@ pub struct BotView {
     pub run_id: Option<RunId>,
     pub cost_usd: f64,
     pub acceptance_criteria: Vec<String>,
+    /// Aprovação pendente vinda do runtime; `None` quando não há decisão a tomar.
+    pub approval: Option<super::runtime::Approval>,
 }
 
 #[derive(Debug, Clone)]
@@ -251,11 +254,23 @@ pub struct Snapshot {
     pub connection: ConnectionState,
 }
 
+impl Snapshot {
+    /// Estado honesto antes de qualquer leitura do runtime real.
+    pub fn empty() -> Self {
+        Self {
+            workspaces: Vec::new(),
+            bots: Vec::new(),
+            connection: ConnectionState::Unavailable,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionState {
     Connected,
     Reconnecting,
     LostEvents,
+    Unavailable,
 }
 
 impl ConnectionState {
@@ -264,6 +279,7 @@ impl ConnectionState {
             Self::Connected => "Core conectado",
             Self::Reconnecting => "reconectando",
             Self::LostEvents => "eventos perdidos · reconciliando",
+            Self::Unavailable => "runtime indisponível",
         }
     }
 }
@@ -287,6 +303,7 @@ pub fn local_hour() -> u32 {
         .unwrap_or(12)
 }
 
+#[cfg(test)]
 pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
     let ids = [
         BotId::parse("01K46SHEEPS000000000000001").expect("id mock"),
@@ -425,6 +442,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn bot(
     id: BotId,
@@ -449,6 +467,13 @@ fn bot(
         run_id: Some(RunId::generate()),
         cost_usd: 0.12,
         acceptance_criteria: vec!["testes passam".into(), "diff revisado".into()],
+        approval: (status == BotStatus::Blocked).then(|| super::runtime::Approval {
+            id: "apr_fixture_deploy".into(),
+            action: "publicar imagem sheeps:latest (fixture)".into(),
+            destination: "ghcr.io / ambiente de teste".into(),
+            payload: "{\"tag\":\"latest\",\"dry_run\":true}".into(),
+            expires_in: Duration::from_secs(184),
+        }),
     }
 }
 

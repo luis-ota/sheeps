@@ -7,7 +7,7 @@ use ratatui::layout::{Position, Rect};
 
 use super::commands::{self, CommandContext, CommandId};
 use super::input::{self, Gesture, GestureNormalizer, HitMap, HitTarget, InputEvent};
-use super::runtime::{MockRuntime, RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
+use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
 use super::state::{self, BotId, BotStatus, Mode, Overlay, Snapshot};
 use super::theme::{ColorLevel, Palette};
 use super::ui;
@@ -60,6 +60,9 @@ pub struct App {
     pub selected_bot_id: Option<BotId>,
     pub selected_row_id: Option<String>,
     pub sidebar_visible: bool,
+    pub sidebar_width: u16,
+    pub sidebar_resizing: bool,
+    pub last_body_width: u16,
     pub sidebar_scroll: usize,
     pub last_sidebar_width: u16,
     pub terminal_scroll: usize,
@@ -83,6 +86,9 @@ pub struct App {
     pub toast: Option<String>,
     pub quit: bool,
     pub connection_banner: bool,
+    /// Motivo explícito quando o adapter real não está disponível. A UI nunca
+    /// substitui esse erro por dados inventados.
+    pub runtime_error: Option<String>,
     /// Marca que o próximo frame precisa redesenhar. O laço da TUI só chama
     /// `draw` quando isto está ligado; movimento de mouse sem mudança de alvo
     /// não custa um frame inteiro.
@@ -101,9 +107,11 @@ impl App {
             hour: options.hour.or_else(|| Some(state::local_hour())),
             ..options
         };
-        let snapshot = runtime
-            .snapshot()
-            .unwrap_or_else(|_| state::mock_snapshot(None));
+        let (snapshot, runtime_error) = match runtime.snapshot() {
+            Ok(snapshot) => (snapshot, None),
+            Err(error) => (Snapshot::empty(), Some(error)),
+        };
+        let connection_banner = runtime_error.is_some();
         let events = runtime.subscribe().ok();
         let selected_bot_id = snapshot.bots.first().map(|bot| bot.id);
         let palette = Palette::new(options.color_level);
@@ -119,8 +127,11 @@ impl App {
             selected_bot_id,
             selected_row_id: None,
             sidebar_visible: true,
+            sidebar_width: super::ui::SIDEBAR_DEFAULT_WIDTH,
+            sidebar_resizing: false,
+            last_body_width: 0,
             sidebar_scroll: 0,
-            last_sidebar_width: 28,
+            last_sidebar_width: super::ui::SIDEBAR_DEFAULT_WIDTH,
             terminal_scroll: 0,
             terminal_follow: true,
             terminal_size: (16, 72),
@@ -141,7 +152,8 @@ impl App {
             prefix: false,
             toast: None,
             quit: false,
-            connection_banner: false,
+            connection_banner,
+            runtime_error,
             needs_redraw: true,
             resize_pending: None,
             normalizer: GestureNormalizer::default(),
@@ -150,10 +162,6 @@ impl App {
             bindings: std::collections::HashMap::new(),
             terminals: std::collections::HashMap::new(),
         }
-    }
-
-    pub fn with_mock(options: TuiOptions) -> Self {
-        Self::new(Box::new(MockRuntime::new()), options)
     }
 
     pub fn selected_bot(&self) -> Option<&state::BotView> {
@@ -176,6 +184,38 @@ impl App {
         {
             self.activate_row(&row, false);
         }
+    }
+
+    pub fn set_sidebar_width(&mut self, width: u16) {
+        if !self.sidebar_visible {
+            return;
+        }
+        // Antes do primeiro draw, usa o mínimo visível como referência.
+        let area_width = self.last_body_width.max(ui::SIDEBAR_VISIBLE_MIN);
+        let resolved = ui::sidebar_width_for(area_width, width, true);
+        if resolved > 0 {
+            self.sidebar_width = resolved;
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn resize_sidebar_by(&mut self, delta: i16) {
+        let effective = ui::sidebar_width_for(
+            self.last_body_width.max(ui::SIDEBAR_VISIBLE_MIN),
+            self.sidebar_width,
+            true,
+        );
+        let base = if effective > 0 {
+            effective
+        } else {
+            self.sidebar_width
+        };
+        self.set_sidebar_width(base.saturating_add_signed(delta));
+    }
+
+    pub fn reset_sidebar_width(&mut self) {
+        self.sidebar_width = ui::SIDEBAR_DEFAULT_WIDTH;
+        self.needs_redraw = true;
     }
 
     pub fn select_bot(&mut self, id: BotId, attach: bool) {
@@ -315,20 +355,33 @@ impl App {
             self.poll_runtime();
             if now.duration_since(self.last_snapshot_tick) >= Duration::from_secs(1) {
                 self.last_snapshot_tick = now;
-                if let Ok(fresh) = self.runtime.snapshot() {
-                    for fresh_bot in fresh.bots {
-                        if let Some(bot) = self
-                            .snapshot
-                            .bots
-                            .iter_mut()
-                            .find(|bot| bot.id == fresh_bot.id)
-                        {
-                            bot.status = fresh_bot.status;
-                            bot.elapsed = fresh_bot.elapsed;
+                match self.runtime.snapshot() {
+                    Ok(fresh) => {
+                        self.runtime_error = None;
+                        for fresh_bot in fresh.bots {
+                            if let Some(bot) = self
+                                .snapshot
+                                .bots
+                                .iter_mut()
+                                .find(|bot| bot.id == fresh_bot.id)
+                            {
+                                bot.status = fresh_bot.status;
+                                bot.elapsed = fresh_bot.elapsed;
+                                bot.approval = fresh_bot.approval;
+                            }
                         }
+                        self.snapshot.connection = fresh.connection;
+                        self.needs_redraw = true;
                     }
-                    self.snapshot.connection = fresh.connection;
-                    self.needs_redraw = true;
+                    Err(error) => {
+                        self.runtime_error = Some(error);
+                        self.snapshot.connection = if self.snapshot.bots.is_empty() {
+                            state::ConnectionState::Unavailable
+                        } else {
+                            state::ConnectionState::Reconnecting
+                        };
+                        self.needs_redraw = true;
+                    }
                 }
             }
             if let Some((bot_id, since)) = self.resize_pending {
@@ -343,9 +396,6 @@ impl App {
                     self.resize_pending = None;
                     self.needs_redraw = true;
                 }
-            }
-            if let Some(runtime) = self.runtime.as_any_mock() {
-                super::runtime::mock_tick(runtime);
             }
         }
     }
@@ -468,13 +518,16 @@ impl App {
             }
             Gesture::Hover(target) => {
                 self.hover = target;
+                self.sidebar_resizing = false;
                 true
             }
             Gesture::Click(target) => {
+                self.sidebar_resizing = false;
                 self.handle_click(target, false);
                 true
             }
             Gesture::DoubleClick(target) => {
+                self.sidebar_resizing = false;
                 self.handle_click(target, true);
                 true
             }
@@ -540,7 +593,7 @@ impl App {
         if let Some(id) = commands::resolve(key, context) {
             if self
                 .selected_bot()
-                .is_some_and(|bot| bot.status == BotStatus::Blocked)
+                .is_some_and(|bot| bot.approval.is_some())
                 && matches!(id, CommandId::Approve | CommandId::Reject)
             {
                 self.open_overlay(Overlay::Approval);
@@ -744,7 +797,7 @@ impl App {
             HitTarget::RejectButton => {
                 if self
                     .selected_bot()
-                    .is_some_and(|bot| bot.status == BotStatus::Blocked)
+                    .is_some_and(|bot| bot.approval.is_some())
                 {
                     self.open_overlay(Overlay::Approval);
                 }
@@ -754,6 +807,7 @@ impl App {
             HitTarget::Help => self.open_overlay(Overlay::Help),
             HitTarget::Menu => self.open_overlay(Overlay::Menu),
             HitTarget::Quit => self.execute(CommandId::Quit),
+            HitTarget::SidebarDivider => {}
             HitTarget::OverlayEntry { .. } => {}
             HitTarget::OverlayBackdrop => self.close_overlay(),
             HitTarget::Background | HitTarget::Section { .. } => self.mode = Mode::Navigate,
@@ -767,6 +821,10 @@ impl App {
                 let total = self.terminal_content_rows as usize;
                 self.terminal_follow = false;
                 self.terminal_scroll = total.saturating_sub(line).min(total);
+            }
+            HitTarget::SidebarDivider => {
+                self.sidebar_resizing = true;
+                self.set_sidebar_width(position.x.saturating_add(1));
             }
             _ => self.mode = Mode::Navigate,
         }
@@ -844,6 +902,9 @@ impl App {
             CommandId::Help => self.open_overlay(Overlay::Help),
             CommandId::Menu => self.open_overlay(Overlay::Menu),
             CommandId::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
+            CommandId::SidebarWider => self.resize_sidebar_by(2),
+            CommandId::SidebarNarrower => self.resize_sidebar_by(-2),
+            CommandId::SidebarReset => self.reset_sidebar_width(),
             CommandId::ToggleWorkspace | CommandId::ToggleThread => {
                 if let Some(row) = self.current_row() {
                     self.activate_row(&row, false);
@@ -861,7 +922,9 @@ impl App {
                 self.terminal_follow = true;
                 self.terminal_scroll = 0;
             }
-            CommandId::CopySelection => self.toast = Some("Seleção copiada (mock)".into()),
+            CommandId::CopySelection => {
+                self.toast = Some("Cópia de seleção ainda não implementada".into())
+            }
             CommandId::Approve => self.decide_approval(true),
             CommandId::Reject => self.decide_approval(false),
             CommandId::CloseOverlay => self.close_overlay(),
@@ -879,9 +942,27 @@ impl App {
                 }
             }
             CommandId::RetryConnection => {
-                self.snapshot.connection = state::ConnectionState::Connected;
-                self.connection_banner = false;
-                self.toast = Some("Conexão restaurada (mock)".into());
+                if self.events.is_none() {
+                    self.events = self.runtime.subscribe().ok();
+                }
+                match self.runtime.snapshot() {
+                    Ok(fresh) => {
+                        let previous = self.selected_bot_id;
+                        self.snapshot = fresh;
+                        self.runtime_error = None;
+                        self.connection_banner = false;
+                        self.selected_bot_id = previous
+                            .filter(|id| self.snapshot.bots.iter().any(|bot| bot.id == *id))
+                            .or_else(|| self.snapshot.bots.first().map(|bot| bot.id));
+                        self.toast = Some("Runtime conectado".into());
+                    }
+                    Err(error) => {
+                        self.runtime_error = Some(error.clone());
+                        self.snapshot.connection = state::ConnectionState::Unavailable;
+                        self.connection_banner = true;
+                        self.toast = Some(format!("Runtime indisponível: {error}"));
+                    }
+                }
             }
             CommandId::MarkSeen => {
                 if let Some(bot) = self
@@ -933,7 +1014,9 @@ impl App {
         let Some(bot) = self.selected_bot().cloned() else {
             return;
         };
-        let Some(approval) = super::runtime::Approval::for_status(bot.status) else {
+        let Some(approval) = bot.approval.clone() else {
+            self.close_overlay();
+            self.toast = Some("Nenhuma aprovação pendente para este bot".into());
             return;
         };
         let result = if approve {
@@ -944,23 +1027,12 @@ impl App {
         self.close_overlay();
         match result {
             Ok(()) => {
-                if let Some(value) = self
-                    .snapshot
-                    .bots
-                    .iter_mut()
-                    .find(|value| value.id == bot.id)
-                {
-                    value.status = if approve {
-                        BotStatus::Working
-                    } else {
-                        BotStatus::Blocked
-                    };
-                }
                 self.toast = Some(if approve {
-                    "Ação aprovada (mock)".into()
+                    "Aprovação enviada ao runtime".into()
                 } else {
-                    "Ação recusada (mock)".into()
+                    "Recusa enviada ao runtime".into()
                 });
+                self.needs_redraw = true;
             }
             Err(error) => self.toast = Some(format!("Falha ao registrar decisão: {error}")),
         }
@@ -976,15 +1048,19 @@ impl App {
 mod tests {
     use super::super::input::HitLayer;
     use super::*;
+    use crate::tui::runtime::MockRuntime;
 
     fn app() -> App {
-        App::with_mock(TuiOptions {
-            plain: true,
-            unicode: false,
-            animation: false,
-            hour: Some(9),
-            color_level: ColorLevel::NoColor,
-        })
+        App::new(
+            Box::new(MockRuntime::new()),
+            TuiOptions {
+                plain: true,
+                unicode: false,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            },
+        )
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -1023,6 +1099,28 @@ mod tests {
             .filter(|row| matches!(row, ui::SidebarRow::Bot { .. }))
             .count();
         assert_eq!(bots, 1);
+    }
+
+    #[test]
+    fn atalhos_ajustam_largura_da_sidebar_com_limites() {
+        let mut app = app();
+        app.last_body_width = 120;
+        app.sidebar_width = super::super::ui::SIDEBAR_DEFAULT_WIDTH;
+        app.execute(CommandId::SidebarWider);
+        assert_eq!(
+            app.sidebar_width,
+            super::super::ui::SIDEBAR_DEFAULT_WIDTH + 2
+        );
+        for _ in 0..40 {
+            app.execute(CommandId::SidebarWider);
+        }
+        assert_eq!(app.sidebar_width, super::super::ui::SIDEBAR_MAX_WIDTH);
+        for _ in 0..40 {
+            app.execute(CommandId::SidebarNarrower);
+        }
+        assert_eq!(app.sidebar_width, super::super::ui::SIDEBAR_MIN_WIDTH);
+        app.execute(CommandId::SidebarReset);
+        assert_eq!(app.sidebar_width, super::super::ui::SIDEBAR_DEFAULT_WIDTH);
     }
 
     #[test]
