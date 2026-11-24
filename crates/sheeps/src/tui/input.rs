@@ -196,10 +196,15 @@ impl GestureNormalizer {
         let target = hits.target_at(position).cloned();
         match mouse.kind {
             MouseEventKind::Moved => {
-                let next = target.clone();
-                let changed = next != self.hover;
-                self.hover = next;
-                changed.then_some(Gesture::Hover(self.hover.clone()))
+                // Caminho mais frequente do mouse (1003h manda cada movimento):
+                // não clona o alvo nem pede redraw se o hit continua o mesmo.
+                let changed = target.as_ref() != self.hover.as_ref();
+                if changed {
+                    self.hover = target;
+                    Some(Gesture::Hover(self.hover.clone()))
+                } else {
+                    None
+                }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pressed = target.clone().map(|target| (target, position));
@@ -343,6 +348,35 @@ pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Só encaminha ao CLI anexado o que ele pediu no modo de mouse do VT.
+/// Sem isso, movimento de mouse era ecoado (e reprocessado pelo parser) mesmo
+/// quando o CLI não tinha pedido eventos de mouse.
+pub fn mouse_mode_allows(mode: vt100::MouseProtocolMode, kind: MouseEventKind) -> bool {
+    use vt100::MouseProtocolMode;
+    match mode {
+        MouseProtocolMode::None => false,
+        MouseProtocolMode::Press => matches!(
+            kind,
+            MouseEventKind::Down(_)
+                | MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
+        ),
+        MouseProtocolMode::PressRelease => matches!(
+            kind,
+            MouseEventKind::Down(_)
+                | MouseEventKind::Up(_)
+                | MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
+        ),
+        MouseProtocolMode::ButtonMotion => !matches!(kind, MouseEventKind::Moved),
+        MouseProtocolMode::AnyMotion => true,
+    }
+}
+
 /// Mouse forwarding simples em SGR 1006. O adaptador futuro deve verificar o
 /// modo solicitado pelo CLI antes de habilitar este caminho.
 pub fn mouse_to_bytes(event: MouseEvent, origin: Position) -> Vec<u8> {
@@ -419,6 +453,7 @@ mod tests {
         }
     }
     use super::*;
+    use crossterm::event::MouseButton;
 
     fn key(code: crossterm::event::KeyCode) -> KeyEvent {
         KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
@@ -571,6 +606,28 @@ mod tests {
     fn mouse_sgr_usa_coordenadas_relativas() {
         let event = mouse(MouseEventKind::Down(MouseButton::Left), 12, 8);
         assert_eq!(mouse_to_bytes(event, Position::new(10, 5)), b"\x1b[<0;3;4M");
+    }
+
+    #[test]
+    fn mouse_so_e_encaminhado_no_modo_pedido_pelo_cli() {
+        use vt100::MouseProtocolMode;
+
+        assert!(!mouse_mode_allows(
+            MouseProtocolMode::None,
+            MouseEventKind::Down(MouseButton::Left)
+        ));
+        assert!(!mouse_mode_allows(
+            MouseProtocolMode::PressRelease,
+            MouseEventKind::Moved
+        ));
+        assert!(mouse_mode_allows(
+            MouseProtocolMode::ButtonMotion,
+            MouseEventKind::Drag(MouseButton::Left)
+        ));
+        assert!(mouse_mode_allows(
+            MouseProtocolMode::AnyMotion,
+            MouseEventKind::Moved
+        ));
     }
 
     #[test]

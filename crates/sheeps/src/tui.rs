@@ -180,56 +180,57 @@ fn run_loop<B: Backend>(
     app.select_first();
     loop {
         app.tick(Instant::now());
-        let mut rendered = ui::Rendered::default();
-        terminal
-            .draw(|frame| rendered = ui::draw(&mut app, frame))
-            .map_err(|error| format!("draw: {error}"))?;
-        app.terminal_inner = rendered.terminal_inner;
-        app.terminal_origin = rendered.terminal_origin;
-        if app.mode == state::Mode::Attach {
-            if let Some(cursor) = rendered.cursor {
-                terminal
-                    .set_cursor_position(cursor)
-                    .map_err(|error| format!("cursor: {error}"))?;
-            } else {
-                terminal
-                    .hide_cursor()
-                    .map_err(|error| format!("cursor: {error}"))?;
-            }
-        } else {
-            terminal
-                .hide_cursor()
-                .map_err(|error| format!("cursor: {error}"))?;
+        if app.needs_redraw {
+            draw_frame(&mut terminal, &mut app)?;
+            app.needs_redraw = false;
         }
-        terminal
-            .backend_mut()
-            .flush()
-            .map_err(|error| format!("flush: {error}"))?;
         if app.quit {
             return Ok(());
         }
 
-        let timeout = app.normalizer_deadline();
-        if timeout.is_some()
-            && !event::poll(Duration::ZERO).map_err(|error| format!("poll: {error}"))?
-        {
-            app.handle_event(input::InputEvent::Tick, Instant::now());
-            continue;
-        }
-        let poll_timeout = timeout
-            .map(|deadline| {
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(250))
-            })
-            .unwrap_or(Duration::from_millis(250));
-        if event::poll(poll_timeout).map_err(|error| format!("poll: {error}"))? {
+        // Espera bloqueante por input. O deadline do duplo clique só encurta a
+        // espera; nunca vira um `poll` de duração zero em laço (isso queimava
+        // CPU e redesenhava a tela inteira até o deadline expirar).
+        let wait = app
+            .normalizer_deadline()
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::from_millis(250))
+            .min(Duration::from_millis(250));
+        if event::poll(wait).map_err(|error| format!("poll: {error}"))? {
             let event = event::read().map_err(|error| format!("evento: {error}"))?;
             if let Some(event) = normalize_event(event) {
                 app.handle_event(event, Instant::now());
             }
         }
     }
+}
+
+fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(), String> {
+    let mut rendered = ui::Rendered::default();
+    terminal
+        .draw(|frame| rendered = ui::draw(app, frame))
+        .map_err(|error| format!("draw: {error}"))?;
+    app.terminal_inner = rendered.terminal_inner;
+    app.terminal_origin = rendered.terminal_origin;
+    if app.mode == state::Mode::Attach {
+        if let Some(cursor) = rendered.cursor {
+            terminal
+                .set_cursor_position(cursor)
+                .map_err(|error| format!("cursor: {error}"))?;
+        } else {
+            terminal
+                .hide_cursor()
+                .map_err(|error| format!("cursor: {error}"))?;
+        }
+    } else {
+        terminal
+            .hide_cursor()
+            .map_err(|error| format!("cursor: {error}"))?;
+    }
+    terminal
+        .backend_mut()
+        .flush()
+        .map_err(|error| format!("flush: {error}"))
 }
 
 pub fn run(options: TuiOptions) -> Result<(), String> {

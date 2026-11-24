@@ -83,6 +83,10 @@ pub struct App {
     pub toast: Option<String>,
     pub quit: bool,
     pub connection_banner: bool,
+    /// Marca que o próximo frame precisa redesenhar. O laço da TUI só chama
+    /// `draw` quando isto está ligado; movimento de mouse sem mudança de alvo
+    /// não custa um frame inteiro.
+    pub needs_redraw: bool,
     pub resize_pending: Option<(BotId, Instant)>,
     normalizer: GestureNormalizer,
     last_tick: Instant,
@@ -138,6 +142,7 @@ impl App {
             toast: None,
             quit: false,
             connection_banner: false,
+            needs_redraw: true,
             resize_pending: None,
             normalizer: GestureNormalizer::default(),
             last_tick: Instant::now(),
@@ -273,23 +278,33 @@ impl App {
     }
 
     pub fn handle_event(&mut self, event: InputEvent, now: Instant) {
-        let hits = self.hits.clone();
         if let InputEvent::Mouse(mouse) = &event {
+            let position = ratatui::layout::Position::new(mouse.column, mouse.row);
             if self.mode == Mode::Attach
                 && self.overlay == Overlay::None
                 && !mouse.modifiers.contains(KeyModifiers::CONTROL)
-                && hits.target_at(ratatui::layout::Position::new(mouse.column, mouse.row))
-                    == Some(&HitTarget::Terminal)
+                && self.hits.target_at(position) == Some(&HitTarget::Terminal)
             {
                 if let Some(bot_id) = self.selected_bot_id {
-                    let bytes = input::mouse_to_bytes(*mouse, self.terminal_inner.as_position());
-                    let _ = self.runtime.send_mouse(bot_id, bytes);
+                    let allowed = self.terminals.get(&bot_id).is_some_and(|session| {
+                        input::mouse_mode_allows(session.screen().mouse_protocol_mode(), mouse.kind)
+                    });
+                    if allowed {
+                        let bytes =
+                            input::mouse_to_bytes(*mouse, self.terminal_inner.as_position());
+                        let _ = self.runtime.send_mouse(bot_id, bytes);
+                        if mouse.kind != crossterm::event::MouseEventKind::Moved {
+                            self.needs_redraw = true;
+                        }
+                    }
                 }
                 return;
             }
         }
-        if let Some(gesture) = self.normalizer.normalize(event, &hits, now) {
-            self.handle_gesture(gesture);
+        if let Some(gesture) = self.normalizer.normalize(event, &self.hits, now) {
+            if self.handle_gesture(gesture) {
+                self.needs_redraw = true;
+            }
         }
     }
 
@@ -313,6 +328,7 @@ impl App {
                         }
                     }
                     self.snapshot.connection = fresh.connection;
+                    self.needs_redraw = true;
                 }
             }
             if let Some((bot_id, since)) = self.resize_pending {
@@ -325,6 +341,7 @@ impl App {
                     }
                     self.last_resize_sent = self.terminal_size;
                     self.resize_pending = None;
+                    self.needs_redraw = true;
                 }
             }
             if let Some(runtime) = self.runtime.as_any_mock() {
@@ -350,11 +367,13 @@ impl App {
                         bot.status = BotStatus::Unknown;
                     }
                     self.connection_banner = true;
+                    self.needs_redraw = true;
                 }
                 RuntimeEvent::Connected => {
                     self.snapshot.connection = state::ConnectionState::Connected;
                     self.connection_banner = true;
                     reconnect = true;
+                    self.needs_redraw = true;
                 }
                 RuntimeEvent::Disconnected { bot_id, .. } => {
                     self.snapshot.connection = state::ConnectionState::Reconnecting;
@@ -362,6 +381,7 @@ impl App {
                         bot.status = BotStatus::Unknown;
                     }
                     self.connection_banner = true;
+                    self.needs_redraw = true;
                 }
                 RuntimeEvent::Status {
                     bot_id,
@@ -378,6 +398,7 @@ impl App {
                     if let Some(bot) = self.snapshot.bots.iter_mut().find(|bot| bot.id == bot_id) {
                         bot.status =
                             BotStatus::from_terminal(status, bot.status == BotStatus::Done, false);
+                        self.needs_redraw = true;
                     }
                 }
                 RuntimeEvent::Output {
@@ -391,6 +412,7 @@ impl App {
                             if self.terminal_follow {
                                 self.terminal_scroll = 0;
                             }
+                            self.needs_redraw = true;
                         }
                     }
                 }
@@ -415,14 +437,18 @@ impl App {
                     self.terminal_scroll = 0;
                     self.last_resize_sent = (0, 0);
                     self.resize_pending = Some((bot_id, Instant::now()));
+                    self.needs_redraw = true;
                 }
             }
         }
     }
 
-    fn handle_gesture(&mut self, gesture: Gesture) {
+    fn handle_gesture(&mut self, gesture: Gesture) -> bool {
         match gesture {
-            Gesture::Key(key) => self.handle_key(key),
+            Gesture::Key(key) => {
+                self.handle_key(key);
+                true
+            }
             Gesture::Paste(text) => {
                 if self.mode == Mode::Attach && self.overlay == Overlay::None {
                     let bracketed = self
@@ -438,23 +464,41 @@ impl App {
                 } else if self.overlay != Overlay::None {
                     self.insert_overlay_text(&text);
                 }
+                true
             }
-            Gesture::Hover(target) => self.hover = target,
-            Gesture::Click(target) => self.handle_click(target, false),
-            Gesture::DoubleClick(target) => self.handle_click(target, true),
-            Gesture::Drag { target, position } => self.handle_drag(target, position),
-            Gesture::Scroll { target, delta } => self.handle_scroll(target, delta),
+            Gesture::Hover(target) => {
+                self.hover = target;
+                true
+            }
+            Gesture::Click(target) => {
+                self.handle_click(target, false);
+                true
+            }
+            Gesture::DoubleClick(target) => {
+                self.handle_click(target, true);
+                true
+            }
+            Gesture::Drag { target, position } => {
+                self.handle_drag(target, position);
+                true
+            }
+            Gesture::Scroll { target, delta } => {
+                self.handle_scroll(target, delta);
+                true
+            }
             Gesture::Resize => {
                 self.hits.clear();
                 self.normalizer.invalidate();
                 self.last_resize_sent = (0, 0);
                 self.resize_pending = self.selected_bot_id.map(|id| (id, Instant::now()));
+                true
             }
             Gesture::FocusLost => {
                 self.normalizer.invalidate();
                 self.prefix = false;
+                false
             }
-            Gesture::Tick => {}
+            Gesture::Tick => false,
         }
     }
 
@@ -1023,5 +1067,41 @@ mod tests {
         app.hits = hits;
         app.handle_gesture(Gesture::Click(HitTarget::AttachButton));
         assert_eq!(app.mode, Mode::Attach);
+    }
+
+    #[test]
+    fn movimento_de_mouse_sem_mudanca_de_alvo_nao_redesenha() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+
+        let mut app = app();
+        app.select_first();
+        let mut hits = HitMap::default();
+        hits.publish(vec![super::super::input::HitArea {
+            rect: Rect::new(0, 0, 40, 20),
+            target: HitTarget::Terminal,
+            layer: HitLayer::Main,
+        }]);
+        app.hits = hits;
+        app.needs_redraw = false;
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: 4,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        };
+        // Primeiro movimento muda o hover (alvo sai de None): um frame.
+        app.handle_event(InputEvent::Mouse(moved), Instant::now());
+        assert!(app.needs_redraw);
+        app.needs_redraw = false;
+        // Movimentos seguintes no mesmo alvo não podem custar um frame.
+        for _ in 0..100 {
+            app.handle_event(InputEvent::Mouse(moved), Instant::now());
+        }
+        assert!(!app.needs_redraw);
+        app.handle_event(
+            InputEvent::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE)),
+            Instant::now(),
+        );
+        assert!(app.needs_redraw);
     }
 }
