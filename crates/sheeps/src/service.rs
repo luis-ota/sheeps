@@ -1,6 +1,6 @@
 //! Composition root: liga domínio (`sheeps-core`) e persistência
 //! (`sheeps-store`). O adaptador do herdr-core ainda não existe, então
-//! nenhum runtime, coordenador ou I/O real é montado aqui.
+//! nenhum runtime, coordenador ou I/O real de terminal é montado aqui.
 
 use std::path::PathBuf;
 
@@ -18,7 +18,7 @@ impl Default for AppContext {
         let state_path = crate::paths::state_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("state.sqlite3");
-        tracing::debug!(?state_path, "caminho de estado (placeholder)");
+        tracing::debug!(?state_path, "caminho de estado");
         Self {
             config: SheepsConfig::default(),
             state_path,
@@ -27,7 +27,7 @@ impl Default for AppContext {
 }
 
 impl AppContext {
-    /// Abre o store placeholder (não toca no disco nesta fase).
+    /// Abre o store durável do rebanho (WAL, migrations e lock do writer).
     pub fn open_store(&self) -> Result<sheeps_store::Store, sheeps_store::StoreError> {
         sheeps_store::Store::open(&self.state_path)
     }

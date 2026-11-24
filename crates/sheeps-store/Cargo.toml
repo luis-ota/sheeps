@@ -7,10 +7,20 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-rusqlite = { workspace = true }
+sheeps-core = { path = "../sheeps-core" }
+rusqlite = { workspace = true, features = ["backup"] }
 rusqlite_migration = { workspace = true }
+fs2 = "0.4.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
 thiserror = { workspace = true }
 tracing = { workspace = true }
+ulid = { workspace = true }
+
+[dev-dependencies]
+proptest = "1.7"
+tempfile = "3"
 
 [lints]
 workspace = true
