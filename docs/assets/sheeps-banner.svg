@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">Sheeps</title>
+  <desc id="desc">A dark terminal-inspired banner with three colorful sheep faces.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101814"/>
+      <stop offset="1" stop-color="#1C2720"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="320" rx="28" fill="url(#bg)"/>
+  <circle cx="1040" cy="70" r="90" fill="#8BDDB5" opacity="0.08" filter="url(#glow)"/>
+  <circle cx="760" cy="280" r="110" fill="#BEAAEB" opacity="0.07" filter="url(#glow)"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">
+    <rect x="56" y="48" width="182" height="30" rx="15" fill="#8BDDB5" opacity="0.14"/>
+    <circle cx="74" cy="63" r="4" fill="#8BDDB5"/>
+    <text x="88" y="68" fill="#8BDDB5" font-size="13" letter-spacing="2">RESEARCH PHASE</text>
+
+    <text x="56" y="154" fill="#FFF6D6" font-size="76" font-weight="700" letter-spacing="-3">sheeps</text>
+    <text x="60" y="196" fill="#EBEFE0" font-size="21">terminal control plane</text>
+    <text x="60" y="226" fill="#92A491" font-size="21">for autonomous agent flocks</text>
+
+    <text x="60" y="278" fill="#5B4536" font-size="15">herdr executa · sheeps decide</text>
+  </g>
+
+  <!-- Bow sheep -->
+  <g transform="translate(700 104)">
+    <ellipse cx="70" cy="122" rx="58" ry="10" fill="#000000" opacity="0.18"/>
+    <circle cx="22" cy="34" r="22" fill="#FFF6D6"/>
+    <circle cx="70" cy="20" r="26" fill="#FFF6D6"/>
+    <circle cx="116" cy="36" r="22" fill="#FFF6D6"/>
+    <rect x="12" y="28" width="116" height="88" rx="34" fill="#FFF6D6"/>
+    <rect x="28" y="48" width="84" height="52" rx="24" fill="#5B4536"/>
+    <rect x="45" y="61" width="7" height="10" rx="3" fill="#FFF6D6"/>
+    <rect x="88" y="61" width="7" height="10" rx="3" fill="#FFF6D6"/>
+    <rect x="58" y="82" width="24" height="6" rx="3" fill="#FFF6D6"/>
+    <rect x="48" y="79" width="12" height="7" rx="3" fill="#F297A6"/>
+    <rect x="80" y="79" width="12" height="7" rx="3" fill="#F297A6"/>
+    <path d="M70 22 L54 8 L58 28 Z" fill="#F297A6"/>
+    <path d="M70 22 L86 8 L82 28 Z" fill="#F297A6"/>
+    <circle cx="70" cy="22" r="6" fill="#F297A6"/>
+  </g>
+
+  <!-- Crown sheep -->
+  <g transform="translate(872 104)">
+    <ellipse cx="70" cy="122" rx="58" ry="10" fill="#000000" opacity="0.18"/>
+    <circle cx="22" cy="34" r="22" fill="#FFF6D6"/>
+    <circle cx="70" cy="20" r="26" fill="#FFF6D6"/>
+    <circle cx="116" cy="36" r="22" fill="#FFF6D6"/>
+    <rect x="12" y="28" width="116" height="88" rx="34" fill="#FFF6D6"/>
+    <rect x="28" y="48" width="84" height="52" rx="24" fill="#5B4536"/>
+    <rect x="45" y="61" width="7" height="10" rx="3" fill="#FFF6D6"/>
+    <rect x="88" y="61" width="7" height="10" rx="3" fill="#FFF6D6"/>
+    <rect x="58" y="82" width="24" height="6" rx="3" fill="#FFF6D6"/>
+    <rect x="48" y="79" width="12" height="7" rx="3" fill="#F297A6"/>
+    <rect x="80" y="79" width="12" height="7" rx="3" fill="#F297A6"/>
+    <path d="M40 30 L48 6 L62 22 L70 2 L80 22 L94 6 L102 30 Z" fill="#F6CD74"/>
+    <rect x="42" y="28" width="58" height="8" rx="4" fill="#F6CD74"/>
+  </g>
+
+  <!-- Headphones sheep -->
+  <g transform="translate(1044 104)">
+    <ellipse cx="70" cy="122" rx="58" ry="10" fill="#000000" opacity="0.18"/>
+    <circle cx="22" cy="34" r="22" fill="#FFF6D6"/>
+    <circle cx="70" cy="20" r="26" fill="#FFF6D6"/>
+    <circle cx="116" cy="36" r="22" fill="#FFF6D6"/>
+    <rect x="12" y="28" width="116" height="88" rx="34" fill="#FFF6D6"/>
+    <rect x="28" y="48" width="84" height="52" rx="24" fill="#5B4536"/>
+    <rect x="45" y="61" width="7" height="10" rx="3" fill="#FFF6D6"/>
+    <rect x="88" y="61" width="7" height="10" rx="3" fill="#FFF6D6"/>
+    <rect x="58" y="82" width="24" height="6" rx="3" fill="#FFF6D6"/>
+    <rect x="48" y="79" width="12" height="7" rx="3" fill="#F297A6"/>
+    <rect x="80" y="79" width="12" height="7" rx="3" fill="#F297A6"/>
+    <path d="M22 66 A48 48 0 0 1 118 66" fill="none" stroke="#BEAAEB" stroke-width="10" stroke-linecap="round"/>
+    <rect x="12" y="58" width="18" height="42" rx="9" fill="#BEAAEB"/>
+    <rect x="110" y="58" width="18" height="42" rx="9" fill="#BEAAEB"/>
+  </g>
+</svg>

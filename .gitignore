@@ -1,0 +1,17 @@
+# Rust
+target/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Local environment
+.env
+.env.*
+
+# Editor
+.vscode/
+.idea/
