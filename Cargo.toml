@@ -49,3 +49,4 @@ ulid = { version = "1.1", features = ["serde"] }
 directories = "6.0"
 secrecy = { version = "0.10.3", features = ["serde"] }
 tracing = "0.1"
+time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }

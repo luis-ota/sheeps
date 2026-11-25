@@ -293,6 +293,16 @@ pub fn greeting(hour: u32) -> &'static str {
 }
 
 pub fn local_hour() -> u32 {
+    // Hora local direto do fuso do sistema, sem subprocesso: o fork/exec do
+    // `date` era o maior custo de startup da TUI e executava em toda abertura.
+    if let Ok(now) = time::OffsetDateTime::now_local() {
+        return u32::from(now.hour());
+    }
+    hour_via_date()
+}
+
+/// Fallback raro quando o fuso é indeterminado (ex.: `TZ` inválido).
+fn hour_via_date() -> u32 {
     // `date +%H` usa o fuso local sem introduzir uma dependência de tempo.
     std::process::Command::new("date")
         .arg("+%H")

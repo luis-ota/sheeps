@@ -769,6 +769,8 @@ fn draw_terminal(
     session.set_scrollback(app.terminal_scroll);
     let screen = session.screen();
     let mut cursor = None;
+    // Estilo padrão resolvido uma vez; a maioria das células do VT é "default".
+    let default_style = Style::new().fg(p.ink).bg(p.panel);
     for y in 0..viewport_rows {
         for x in 0..inner.width.min(cols) {
             let Some(cell) = screen.cell(y, x) else {
@@ -779,13 +781,17 @@ fn draw_terminal(
             if cell.is_wide_continuation() {
                 if let Some(target_cell) = buf.cell_mut(Position::new(inner.x + x, inner.y + y)) {
                     target_cell.set_symbol(" ");
-                    target_cell.set_style(Style::new().fg(p.ink).bg(p.panel));
+                    target_cell.set_style(default_style);
                 }
                 continue;
             }
-            let mut style = Style::new()
-                .fg(p.vt_color(cell.fgcolor(), p.ink))
-                .bg(p.vt_color(cell.bgcolor(), p.panel));
+            let mut style = default_style;
+            if !matches!(cell.fgcolor(), vt100::Color::Default) {
+                style = style.fg(p.vt_color(cell.fgcolor(), p.ink));
+            }
+            if !matches!(cell.bgcolor(), vt100::Color::Default) {
+                style = style.bg(p.vt_color(cell.bgcolor(), p.panel));
+            }
             if cell.bold() {
                 style = style.add_modifier(Modifier::BOLD);
             }

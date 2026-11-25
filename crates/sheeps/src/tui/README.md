@@ -28,6 +28,25 @@ aprovação. A UI não conhece JSON-RPC nem SQLite.
 - A roda do mouse rola apenas o painel sob o cursor. Clique, duplo clique e
   drag são normalizados antes de chegar ao reducer.
 
+## Benchmark de latência
+
+```sh
+cargo run -p sheeps --release -- bench                       # 1000 amostras, 12 bots
+cargo run -p sheeps --release -- bench --samples 2000 --bots 24 --plain
+```
+
+Para cada tamanho (80x24, 120x40, 200x60), com backend sintético determinístico
+(sem TTY), o bench reporta p50/p95/p99/máximo de:
+
+- `render/frame` — custo de desenhar um frame completo;
+- `input-to-render` — tecla processada e frame redesenhado;
+- `startup/1o frame` — `App::new` + primeiro draw, incluindo a resolução da
+  hora local.
+
+Metas de p99: frame <= 16 ms · input-to-render <= 50 ms · startup <= 150 ms.
+O runtime do bench é um fixture sintético exclusivo do subcomando; a TUI
+interativa não o usa.
+
 ## Cores e acessibilidade
 
 A paleta segue `docs/product/tui-direction.md`. O nível de cor é explícito:

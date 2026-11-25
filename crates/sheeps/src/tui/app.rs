@@ -854,13 +854,13 @@ impl App {
                 | HitTarget::Thread { .. }
                 | HitTarget::Section { .. },
             ) => {
-                let current = self.selected_row_id.as_ref().and_then(|id| {
-                    ui::sidebar_rows(self)
-                        .iter()
-                        .position(|row| &row.stable_id() == id)
-                });
+                // Uma única construção da árvore por gesto de roda.
+                let rows = ui::sidebar_rows(self);
+                let current = self
+                    .selected_row_id
+                    .as_ref()
+                    .and_then(|id| rows.iter().position(|row| &row.stable_id() == id));
                 if let Some(current) = current {
-                    let rows = ui::sidebar_rows(self);
                     let next = (current as i16 + delta)
                         .clamp(0, rows.len().saturating_sub(1) as i16)
                         as usize;
