@@ -10,7 +10,7 @@ fn schedule<'a>(automation: &'a str, overlap: Overlap) -> NewSchedule<'a> {
         timezone: "UTC",
         catch_up: CatchUp::Skip,
         overlap,
-        max_catch_up_age_ms: 12 * 3600_000,
+        max_catch_up_age_ms: 12 * 3_600_000,
     }
 }
 
