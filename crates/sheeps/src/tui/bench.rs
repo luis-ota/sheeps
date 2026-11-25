@@ -19,6 +19,7 @@ use super::state::{
 };
 use super::theme::ColorLevel;
 use super::ui;
+use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
 
 /// Metas de p99 acordadas (ms).
 const FRAME_P99_TARGET_MS: f64 = 16.0;
@@ -26,6 +27,12 @@ const INPUT_P99_TARGET_MS: f64 = 50.0;
 const STARTUP_P99_TARGET_MS: f64 = 150.0;
 
 const SIZES: [(u16, u16); 3] = [(80, 24), (120, 40), (200, 60)];
+
+/// Run ID sintético criado pela porta canônica de identidades.
+fn next_run_id() -> RunId {
+    let mut ids = UlidIdGenerator;
+    ids.run_id().expect("gerador de ULID")
+}
 
 #[derive(Debug, Clone)]
 pub struct BenchConfig {
@@ -222,7 +229,7 @@ impl RuntimePort for BenchRuntime {
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
         Ok(Some(TerminalBinding {
             terminal_id: format!("bench-{bot_id}"),
-            run_id: RunId::generate(),
+            run_id: next_run_id(),
             attempt: 1,
             provider: "bench".into(),
             workspace: "bench".into(),
@@ -289,7 +296,7 @@ fn synthetic_snapshot(bots: usize) -> Snapshot {
                 accessory: Accessory::None,
                 unread: matches!(status, BotStatus::Blocked | BotStatus::Done),
                 seen: false,
-                run_id: Some(RunId::generate()),
+                run_id: Some(next_run_id()),
                 cost_usd: 0.01 * (index % 90) as f64,
                 acceptance_criteria: vec!["critério sintético do bench".into()],
                 approval: (status == BotStatus::Blocked).then(|| Approval {
