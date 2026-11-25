@@ -183,6 +183,8 @@ O modelo nao deve receber `hc` irrestrito por padrao. Ele deve receber uma ferra
 - prazo;
 - politica de aprovacao herdada ou mais restrita.
 
+Um caso particular e o [capataz](capataz.md): uma ovelha com grants de gestao, que propoe planos e nunca aprova. Ele nao cria um segundo modelo de dominio; reusa bot, run, cerca, aprovacao e rastro, acrescentando intent, plano congelado e auditoria encadeada como evolucao pos-MVP. A liberacao e por fases F0–F3, com mutacoes amplas apenas apos o gate de seguranca/testes.
+
 ## 5. Isolamento e seguranca
 
 ### 5.1 Perfis de execucao

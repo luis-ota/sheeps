@@ -238,6 +238,7 @@ A animacao nunca deve ser a unica indicacao de estado. O texto do badge e obriga
 - lavanda para ociosidade;
 - bordas arredondadas e espacamento generoso;
 - tipografia monoespacada do terminal;
+- texto visivel, rotulos e nomes de exibicao em minusculas; ids e valores opacos preservados;
 - largura minima para nao quebrar arte ou tabelas;
 - fallback compacto para terminais estreitos;
 - suporte a `NO_COLOR` e terminals sem truecolor.

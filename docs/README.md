@@ -12,6 +12,8 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Arquitetura alvo](architecture/target.md) — proposta consolidada, aguardando validacao.
 - [Produto e MVP](product/mvp.md) — proposta consolidada, aguardando validacao.
 - [Direcao de TUI](product/tui-direction.md) — requisito definido; pesquisa consolidada, design detalhado pendente.
+- [Onboarding e capataz](product/onboarding-capataz.md) — proposta: primeira execucao, `bento`, permissoes e fases F0–F3.
+- [Arquitetura do capataz](architecture/capataz.md) — proposta: grants, intent, planos, auditoria, isolamento e testes.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
 - [Decisoes arquiteturais](decisions/) — processo e ADRs propostos.
@@ -23,6 +25,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - Nenhum documento de pesquisa trata uma escolha proposta como aprovada.
 - Decisoes estruturais duradouras entram como ADR, com contexto, alternativas e consequencias.
 - Documentos devem descrever o estado real do projeto; placeholders nao sao funcionalidades.
+- Todo texto visivel do produto e todo nome de exibicao de usuario, bot, canal ou pasto e minusculo; identificadores internos e valores opacos nao sao normalizados.
 
 ## Status do projeto
 
@@ -33,7 +36,9 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 | Uso do herdr-core | Direcao inicial, requer validacao tecnica |
 | Pesquisa de concorrentes | Concluida |
 | Pesquisa de TUI | Concluida; design detalhado pendente |
-| Arquitetura e produto | Recomendacoes consolidadas |
-| Stack | Recomendacao: Rust; requer spike e aprovacao |
+| Arquitetura e produto | Recomendacoes consolidadas; capataz com proposta propria |
+| Stack | Recomendacao: Rust; workspace criado, spike pendente |
+| Capataz | Proposta de produto e arquitetura; fases F0–F3 |
+| Texto e nomes na UI | Minusculos; `bento` como nome padrao |
 | Licenca | Nao decidida |
-| Codigo executavel | Ainda nao iniciado |
+| Codigo executavel | Esqueleto Rust sem produto funcional |

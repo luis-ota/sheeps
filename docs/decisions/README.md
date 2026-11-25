@@ -1,6 +1,6 @@
 # Decisoes arquiteturais
 
-Este diretorio guarda ADRs — Architecture Decision Records. Nesta fase, as decisoes abaixo sao **propostas**, nao registros aceitos.
+Este diretorio guarda ADRs — Architecture Decision Records. Nesta fase, as decisoes abaixo sao **propostas**, exceto os requisitos explicitos do usuario de 25/11/2026 (texto visivel em minusculas e nome padrao `bento`), que ja contam como direcao definida.
 
 ## Processo
 
@@ -35,6 +35,16 @@ Uma recomendacao vira `Accepted` somente depois de validacao e aprovacao explici
 | 011 | CI normal em `instabox-medium` | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
 | 012 | Excecao nativa para assinatura/smoke macOS/Windows | Proposed — requer aprovacao | [Fundacao de engenharia](../engineering/foundation.md#15-pipelines-e-comandos) |
 | 013 | Ratatui + Crossterm para a TUI interativa | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
+| 014 | Papel `steward`, privilegio por capabilities escopadas | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 015 | `ToolGateway` fora do sandbox; modelo sem `HerdrClient` | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 016 | Intent ticket + plano congelado por hash | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 017 | Auditoria append-only encadeada, atomica com outbox | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 018 | Classes `a0`–`a3`, `a3` com step-up local, nunca por canal | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 019 | Capataz em sandbox/Core dedicado | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 020 | `operations` idempotentes com estado `unknown` e reconciliacao | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
+| 021 | Capataz como ovelha de template oficial, nao entidade nova | Proposed | [Onboarding e capataz](../product/onboarding-capataz.md#2-o-que-o-capataz-e-e-o-que-nao-e) |
+| 022 | Texto visivel e nomes de exibicao em minusculas; `bento` como padrao | Accepted — requisito do usuario | [Onboarding e capataz](../product/onboarding-capataz.md#11-regra-de-minusculas) |
+| 023 | Liberacao do capataz em fases F0–F3; mutacoes amplas so apos seguranca/testes | Proposed | [Arquitetura do capataz](../architecture/capataz.md#13-fases-f0-f3-e-liberacao) |
 
 ## Decisoes de produto ainda nao transformadas em ADR
 
@@ -43,6 +53,11 @@ Uma recomendacao vira `Accepted` somente depois de validacao e aprovacao explici
 - escopo de providers no MVP;
 - plataformas suportadas no primeiro release;
 - perfil padrao de isolamento;
-- licenca do projeto.
+- licenca do projeto;
+- `workspace` como entidade separada (recomendacao: nao; usar `pasto`);
+- canal no MVP, com o recorte local de 5 canais;
+- quarentena de 7 dias no `purge`;
+- capataz em aba propria versus drawer;
+- segundo humano no `a3` em instalacao solo.
 
 Veja [questoes em aberto](../open-questions.md).

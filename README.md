@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-TBD-92A491?style=for-the-badge" alt="License: TBD">
 </p>
 
-> **Fase atual:** pesquisa e estrutura documental concluídas; decisões estruturais ainda pendentes. Ainda não existe código executável, release ou stack aprovada.
+> **Fase atual:** pesquisa e estrutura documental concluídas; esqueleto do workspace Rust criado, sem produto funcional. Decisões estruturais seguem pendentes. O capataz tem proposta de produto e arquitetura, com liberação recomendada em fases F0–F3.
 
 ---
 
@@ -82,6 +82,15 @@ Sandbox / VM / usuário dedicado / host remoto
 
 Nenhum item está aprovado como escopo final.
 
+### Primeiro incremento depois do MVP: `capataz`
+
+O `capataz` não é um tipo novo de entidade. É uma ovelha normal, criada pelo template oficial `capataz`, com slot fixo na TUI, ferramentas de administração e conversa própria. Ele executa ações de baixo risco e **propõe** o resto: nunca aprova portão, nunca amplia a própria cerca e nunca apaga dados sozinho. O nome padrão é `bento` e todo texto visível do sistema e nome de usuário, bot ou canal é minúsculo.
+
+A entrega recomendada é incremental: **F0** sombra (só leitura e planos), **F1** ciclo de vida, **F2** configuração e canais, **F3** grants e confirmação dupla. Mutações amplas (`purge`, remover pasto, conceder grant, criar ovelha com cerca `act`) só são liberadas depois do gate de segurança e testes.
+
+- [Onboarding e capataz](docs/product/onboarding-capataz.md)
+- [Arquitetura do capataz](docs/architecture/capataz.md)
+
 ## 🗺️ Direção de pesquisa
 
 | Etapa | Foco |
@@ -104,6 +113,8 @@ Nenhum item está aprovado como escopo final.
 | [Arquitetura alvo](docs/architecture/target.md) | Control plane, domínio e segurança | Proposta |
 | [Produto e MVP](docs/product/mvp.md) | Jornadas, comandos e critérios | Proposta |
 | [Direção da TUI](docs/product/tui-direction.md) | Visual, ovelhas, cores e animação | Requisito + estudo |
+| [Onboarding e capataz](docs/product/onboarding-capataz.md) | Primeira execução, `bento`, permissões e fases | Proposta |
+| [Arquitetura do capataz](docs/architecture/capataz.md) | Grants, intent, planos, auditoria e isolamento | Proposta |
 | [Fundação de engenharia](docs/engineering/foundation.md) | Stack, repositório e qualidade | Proposta |
 | [Questões em aberto](docs/open-questions.md) | Decisões que ainda dependem de validação | Em aberto |
 | [ADRs](docs/decisions/README.md) | Processo e decisões propostas | Proposta |
@@ -116,6 +127,7 @@ Nenhum item está aprovado como escopo final.
 4. **Missão reproduzível:** entradas, passos, checkpoints e artefatos.
 5. **Custo observável:** tokens, ferramentas, duração e resultado.
 6. **Responsabilidade humana:** decisões críticas continuam com pessoas.
+7. **Superfície em minúsculas:** todo texto visível e todo nome de usuário, bot ou canal é minúsculo; identificadores internos e valores opacos não mudam.
 
 ## 🚧 Fora de escopo nesta fase
 

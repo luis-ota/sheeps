@@ -308,6 +308,8 @@ Cada gate deve registrar: quem pediu, quem aprovou, acao exata, motivo, expiraca
 
 ## 10. Onboarding
 
+> **Atualizacao de 25/11/2026:** o fluxo com capataz descrito em [onboarding e capataz](onboarding-capataz.md) e o primeiro incremento pos-MVP (fase F0). O MVP pode usar `sheep init --no-capataz` e manter a primeira ovelha `reviewer`. Todo texto visivel e nome de exibicao de usuario, bot, canal e pasto e minusculo; o capataz padrao se chama `bento`. Mutacoes amplas so sao liberadas apos o gate de seguranca/testes da fase F3.
+
 Meta: **primeiro resultado util em ate 5 minutos**, sem conta cloud.
 
 1. **`sheep init` / `doctor`**
