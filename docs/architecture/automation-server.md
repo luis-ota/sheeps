@@ -30,6 +30,16 @@ The design makes these promises:
 
 The autonomy runtime works **without HTTP**. Webhooks are one trigger source; cron, polling, domain events, manual calls, and team handoffs use the same durable wake path.
 
+The autonomy spine has seven non-optional mechanisms:
+
+1. a durable `work_items` queue plus transactional `outbox`;
+2. a hierarchical lock set (host, workspace, pasture, sheep, conversation, channel, resource);
+3. one wake lane per result, with explicit `wait_for_event` and coalescing;
+4. delegation as a durable record with root/parent/depth/mode/reply and provenance;
+5. approvals bound to an exact `action_digest`, order, TTL, and human-only decision;
+6. budgeted, journaled memory scoped to core, topics, thread, and team;
+7. classified retries and closed `reason_code` observability.
+
 ## 1. Purpose and boundaries
 
 ### 1.1 What it is
@@ -145,6 +155,10 @@ The HTTP edge and the autonomy runtime share the coordinator's store and service
 | `EventWaker` | turn committed domain events into wake requests | use an in-memory-only subscription |
 | `QueueService` | persist work items partitioned by workspace | let a worker write without a claim |
 | `ClaimService` | lease a work item and issue a fencing token | hand the same item to two live workers |
+| `LockService` | host/workspace/pasture/sheep/conversation/channel/resource locks | infer a lock from process liveness |
+| `AssignmentService` | durable delegation, depth, mode, reply, handoff | deliver a child result twice |
+| `RunEventLog` | append-only `run_events`, timeline, reason codes | be rewritten or lose a transition |
+| `MemoryService` | scoped memory, budget, journal, consolidation, revisions | grant authority or store a secret |
 | `HeartbeatMonitor` | track liveness and detect stale leases | treat blocked as dead |
 | `DeadlineSupervisor` | expire queue waits, runs, gates, and tool calls | mark an expired effect as successful |
 | `RetryPolicy` | classify failures and schedule bounded retries | retry an irreversible unknown effect blindly |
@@ -236,25 +250,41 @@ Run states remain those in the [target architecture](target.md#3-modelo-de-domin
 
 ### 3.3 Scheduler and cron
 
-A schedule is a durable row, not a timer in memory:
+A schedule is a durable row plus an **occurrence ledger**, not a timer in memory:
 
 ```text
 schedules(
   schedule_id, workspace_id, automation_id, cron, timezone,
   next_fire_at, last_fire_at, catch_up, overlap_policy,
-  jitter_seconds, enabled, version, created_by, updated_at
+  jitter_seconds, max_catch_up_age_seconds, enabled,
+  version, created_by, updated_at
 )
+
+schedule_occurrences(
+  schedule_id, scheduled_for, state, reason_code,
+  starts, first_started_at, run_id,
+  lease_owner, lease_until, updated_at,
+  PRIMARY KEY (schedule_id, scheduled_for)
+)
+
+schedule_occurrence_mark(sequence, changed_at)
 ```
 
 Semantics:
 
-- **Cron grammar:** five fields, minute resolution, IANA timezone. Seconds are not part of the public contract.
-- **Materialization:** a scheduler tick computes due schedules, and in one transaction inserts a `work_item` with `dedupe_key = schedule_id + ":" + scheduled_for`, updates `next_fire_at`, writes the audit event, and commits. The unique active index makes duplicate materialization impossible across a crash.
+- **Cron grammar:** five fields, minute resolution, IANA timezone. No `@reboot`, shell, or code in a cron expression. Interval schedules are a separate typed kind.
+- **Occurrence ledger:** before creating a run, the scheduler does `INSERT OR IGNORE` into `schedule_occurrences`. If the row already exists, it **does not** create another run, regardless of the reason (restored database, clock skew, edited schedule, second process). The row records `started`, `queued`, `running`, and exactly one terminal state (`ran`, `failed`, `missed`, `skipped`, `superseded`).
+- **Materialization:** a tick computes due schedules and, in one transaction, inserts the occurrence, inserts a `work_item` with `dedupe_key = schedule_id + ":" + scheduled_for`, updates `next_fire_at`, writes the audit event, and commits. A run row and its occurrence commit before the runtime starts the turn.
+- **Host lease:** an occurrence that starts carries a lease with `host_id/process_id`, renewed every minute for three intervals and released on clean shutdown. A process on the same host may assume a cut-off run immediately; a copy on another host waits for the lease to expire.
+- **Backup restore:** `schedule_occurrence_mark` stores the last sequence and time. A ledger with a lower sequence was restored from backup: unfinished runs from that backup do **not** run again, and everything up to the mark closes in one counted `missed` line per schedule. Work that became due after the backup follows normal catch-up.
+- **Clock skew:** an occurrence more than one interval in the future is clamped to "now" and clamped again before the next occurrence; the audit records `clock_skew` and the adjustment.
 - **Tick:** default 1 s; the tick is not the work deadline. A tick that arrives late still materializes the due occurrence.
 - **Jitter:** deterministic per occurrence, capped (default 10% of the interval, maximum 60 s), and recorded. Jitter reduces the thundering herd without hiding the scheduled time.
-- **Catch-up:** `skip` (default) records the missed occurrence and does not run it; `run_once` runs a single coalesced occurrence; `run_all` is opt-in, bounded, and audited. A missed window is never silently shifted to "now".
+- **Boot delay:** no schedule fires in the first 2 minutes after startup while leases and `hc` state are reconciled.
+- **Catch-up:** `skip` (default) records the missed occurrence and does not run it; `run_once` runs the single newest delayed occurrence if it is within `max_catch_up_age_seconds` (default 12 h); older occurrences collapse into one counted `missed` line; `run_all` is opt-in, bounded, and audited. Delayed runs from the same pass start 15 s apart. A missed window is never silently shifted to "now".
 - **DST:** a nonexistent local time is skipped; an ambiguous local time runs once at the first occurrence; both cases are tested.
-- **Overlap:** `skip`, `queue`, or `coalesce`. `skip` is the default for routines; `queue` is bounded; `coalesce` merges into one pending occurrence. `cancel_previous` is not available for `a2`/`a3` work.
+- **Overlap:** `skip`, `queue`, `coalesce`, or `supersede`. `skip` is the default for routines; `queue` is bounded; `coalesce` merges into one pending occurrence; `supersede` cancels a waiting occurrence and starts the newest one, with both ledger rows visible and silent. `cancel_previous` is not available for `a2`/`a3` work.
+- **Retention:** finished occurrences stay 48 h, then each schedule keeps its 200 newest for 90 days, with a global cap. A truncated last line from a crash is discarded at boot; a lost ledger is rebuilt from run rows and continues from the mark.
 - **Disable:** pauses materialization; it does not delete history. Re-enabling does not backfill unless `catch_up` says so.
 - **Versioning:** a run freezes the automation and schedule version. Editing while a run is active does not change the active run.
 
@@ -312,7 +342,17 @@ wake_subscriptions(
 - **Sources of wake:** schedule due, polled item, domain event, signed webhook, manual API call, approval decision, team handoff, shutdown recovery.
 - **Wake policy:** `immediate` wakes as soon as eligible; `defer` waits until the next work window; `digest` batches within a window; `human` requires a pastor action. Quiet hours defer non-`p0` wakes; a `p0` wake may override with an audit record and a visible reason.
 - **Priority is scheduling, not authority:** `p0` interactive or incident work may preempt; `p1` is normal; `p2` is background/catch-up. Priority never changes a fence, a gate, or a workspace boundary.
+- **One wake lane per result:** a terminal result, `blocked`/`needs_input`, or `stalled` produces at most one wake. Progress never wakes. Child results coalesce into one parent `resume`, not N parent turns.
+- **`wait_for_event`:** a sheep may open a bounded wait with a `wait_id` (default 20 open waits). A matching event wakes only that wait; an orphaned wait falls back to its run place and never leaks.
 - **Event retention:** wakes are replayable for the retention window; beyond it, the subscription is `stale` and requires a resync.
+
+| requester | how it is woken |
+|---|---|
+| person in TUI/CLI | UI event plus `sheep wait`; never a model poll |
+| person via `sheep send --wait` | inbox signature with timeout; timeout stops waiting, not the work |
+| another sheep (`delegate_task`) | `resume` (default), `poll`, or `none` (one-way notice) |
+| schedule/webhook/poll | a new run; it does not silently wake an existing run without `wait_id` |
+| external event with `wait_id` | only that wait, in the place it was opened |
 
 ### 3.6 Heartbeat and liveness
 
@@ -336,7 +376,7 @@ Rules:
 - On coordinator restart, the epoch increments. All old leases are suspect until reconciled.
 - Heartbeat writes are batched when possible, but must be durable enough that a crash does not create a false takeover.
 
-### 3.7 Queue and claim per workspace
+### 3.7 Queue, claim, and locks per workspace
 
 Every wake materializes a `work_item`:
 
@@ -397,6 +437,29 @@ Semantics:
 - **Manual claim:** `sheep run --wait` can request a specific item, but it still goes through the same claim and lease.
 - **Pause:** a paused workspace or automation stops new claims; in-flight work follows the drain policy. Pausing does not delete queued work.
 
+Locks are hierarchical, each with an owner, lease, and fencing token:
+
+| lock | scope | default behavior |
+|---|---|---|
+| `host_lease` | state directory / VM | one coordinator; a second process fails `E_STATE_LOCKED` |
+| `workspace_lease` | workspace-wide mutation | one broad move at a time; ordinary runs use pasture locks |
+| `pasture_lock` | pasture / worktree | one writer; the second run queues or gets its own worktree |
+| `bot_lane` | sheep | one turn per sheep; other work waits in its lane |
+| `conversation_lane` | thread/conversation | turns in the same conversation never overlap |
+| `channel_lane` | channel | one owner per task; bounded channel parallelism (default 2) |
+| `resource_lock` | browser, desktop, declared path | serializes only a resource the run **declared** |
+| `occurrence_lease` | `(schedule_id, scheduled_for)` | one start per occurrence, even across restore/clock skew |
+
+Rules:
+
+- acquire in a fixed order: `host -> workspace -> pasture -> bot -> conversation -> channel -> resource`; release in reverse. A timeout is `E_CONFLICT` with no effect.
+- the durable queue is `work_items` plus `outbox`; SQLite uses one writer and `BEGIN IMMEDIATE`, and a later PostgreSQL target may use `FOR UPDATE SKIP LOCKED`. The claim is always one transaction with the lease and fencing token.
+- new input to a busy sheep defaults to **queue**, not steer. `steer` is opt-in per sheep and only when the provider can prove delivery; an unread steer returns to the queue.
+- a run waiting for a gate does **not** accept a new message: the message opens its own run (`run_hold`), so a pending approval cannot be bypassed or merged into unrelated work.
+- **stop grace:** a stop gets 10 s to confirm; if the provider does not confirm, no new run of the same sheep or schedule starts until confirmation or 5 min.
+- **worktree per run:** a git pasture with write access uses a detached worktree per run; archiving preserves or removes it by policy, and restoring reattaches it. No two runs write the same worktree.
+- **lock observability:** every wait records `waiting_on`, the holder, and the timeout; a lock is never inferred from a process being alive.
+
 ### 3.8 Deadlines
 
 | deadline | applies to | default | on expiry |
@@ -409,6 +472,16 @@ Semantics:
 | `lease_ttl` | claim | 30 s | stale; reclaim after grace |
 | `shutdown_grace` | in-flight work | 20 s | checkpoint, release, recover later |
 
+Clocks are separate, so an unfair timeout does not kill valid work:
+
+| clock | measures | default | pause conditions |
+|---|---|---|---|
+| `queue_ms` | time waiting to start | 15 min | none; expiry is `queue_timeout` |
+| `stall_ms` | time without **durable progress** | 20 min per root | human gate, machine offline |
+| `turn_stall_ms` | one turn on a monotonic clock | 5 min | tool call in flight counts as activity |
+| `input_wait_ms` | waiting on a person/card | 3 days | restarts included, not reset |
+| `gate_ttl` | approval lifetime | 15 min | never extended by a bot |
+
 Rules:
 
 - Deadlines are wall-clock and persisted; a restart does not reset them.
@@ -416,6 +489,8 @@ Rules:
 - Cancellation is a tree operation through `HerdrPort`; the runtime never kills by process name.
 - A deadline after a possible external effect produces `unknown` and reconciliation, not a retry and not success.
 - Budget and deadline are checked before each provider call and each tool call.
+- Waiting on a person, a queue, or an offline machine does not count against the run's active budget; only turn time and provider calls do.
+- Laptop sleep is not a stall; a monotonic turn clock plus a tool-in-flight progress signal prevents a false timeout.
 
 ### 3.9 Retries and backoff
 
@@ -423,8 +498,12 @@ Failures are classified before retrying:
 
 | class | examples | action |
 |---|---|---|
-| `transient` | connection reset, `5xx`, `429`, `hc` unavailable, lease lost before effect | retry with backoff |
-| `permanent` | invalid input, policy denied, approval denied, auth failure, `4xx` (except `408`/`429`) | fail; no retry |
+| `infra_transient` | connection reset, DNS, `5xx`, `429`, `hc` unavailable, lease lost before effect | retry with backoff |
+| `provider_transient` | rate limit, timeout, stream cut, provider restart | one automatic retry, then park with 2/15/30/60 min resume |
+| `provider_permanent` | auth, quota exhausted with no reset, unknown model | no retry; one notice per sheep+cause until a good run |
+| `logic_stalled` | step cap, no progress, same error three times | `stalled`; no automatic retry |
+| `outward_done` | push, post, send, pay already happened | no retry; `failed(outward_interrupted)` + reconcile |
+| `policy` | invalid input, policy denied, approval denied/expired, `4xx` except `408`/`429` | fail; no retry |
 | `unknown` | timeout after a possible external effect, lost response, stale `hc` event | reconcile first; no blind retry |
 | `cancelled` | human cancel, deadline, shutdown | terminal for this attempt |
 
@@ -437,7 +516,19 @@ Retry rules:
 - After `max_attempts`, the item goes to `dead_letter`, the run becomes `failed`, and the pastor is notified with the last error and evidence.
 - Permanent failures are not retried by a scheduler "just in case".
 - An external effect without a reliable post-effect read requires its own idempotency key or a confirmation read before retry.
-- `unknown` never becomes `succeeded` by timeout; only reconciliation with evidence changes it.
+- `outward_done = 1` means an effect may already have left the machine. The run is never re-executed; it is reconciled to `succeeded` or `unknown` with evidence.
+- Human wait, queue wait, and machine-offline wait are excluded from the run budget; only active turn time and provider calls count.
+- Two continuations without a successful tool call, or three identical errors, become `stalled(stalled_no_progress)` or `stalled(stalled_same_error)`; the run does not loop.
+- **Restart policy:** a cut turn is re-executed at most once and only when `outward_done = 0`. If `outward_done = 1`, it fails as `outward_interrupted`. If a child was already started, the parent goes to `waiting`, not back to `running`.
+
+| state at shutdown | restart behavior |
+|---|---|
+| `queued` | dispatch normally |
+| `running`, no child started, `outward_done = 0` | one in-place re-execution with a note to check prior work; a second cut is `failed(interrupted)` |
+| `running`, `outward_done = 1` | no re-execution; `failed(outward_interrupted)`, then reconcile |
+| `running`, child started | parent goes to `waiting`; the cut turn does not run again |
+| `waiting` / `resume` | unchanged; resume follows the recorded outcome |
+| `blocked` / `needs_input` | stays parked; the card shows only what was never shown |
 
 ### 3.10 Overlap prevention
 
@@ -456,7 +547,7 @@ Examples:
 - A manual `sheep run` races a cron: the dedupe key wins; the loser gets `E_CLAIMED` or the existing run.
 - A team handoff and the original worker both try to continue: the fencing token rejects the stale writer.
 
-### 3.11 Team coordination
+### 3.11 Team coordination and delegation
 
 A team is a routing and grouping boundary, not a source of authority. Team membership never grants a capability.
 
@@ -471,13 +562,38 @@ objectives(
 - **Objective:** a durable goal, not a command. It shapes context, scheduling, cadence, and budget. It grants nothing and is marked done only with evidence.
 - **Shared queue:** team work items live in the workspace queue with a `team_id`, `objective_id`, and `required_capability`. Any eligible sheep on the team can claim; the claim is still the authority.
 - **Lead:** a lead sheep (often the capataz) may create tasks and delegate, but it cannot approve and cannot widen a fence. A lead is a router, not a manager of permissions.
-- **Delegation:** `delegate_task` creates a child work item with an attenuated scope, budget, deadline, and depth (`max_depth` default 1). The child cannot inherit the parent's full grant.
-- **Handoff:** a handoff transfers the work item lease to another sheep with a new fencing token. The old worker stops writing immediately; the new worker reads the durable run context. Messages are data, not authority.
+- **Delegation is a record, not a message.** `delegate_task` writes a child assignment with an attenuated scope, budget, deadline, level, and depth:
+
+```text
+delegate_task(
+  to, brief, mode = work | consult | notify,
+  reply = resume | poll | none, done_when?, budget?, deadline?,
+  thread = standing | new | id, workspace = pasture_id,
+  fence = inherit | stricter
+)
+
+assignment(
+  assignment_id, root_id, parent_id, depth, origin,
+  requester, assignee, mode, reply, state, outcome,
+  level, level_source, budget, clocks, evidence
+)
+```
+
+  - `root_id`/`parent_id`/`depth` are durable; a cycle or delegation to an ancestor is a typed refusal; depth is bounded (default 4).
+  - `origin` (`person`, `routine`, `outside`) is written once at the root and copied, never changed.
+  - the same brief + assignee + parent dedupes unless `rework` is explicit. Two requesters asking the same normalized question share one answer; if the first fails, the second runs.
+  - `consult` answers from what the sheep knows and never acts; `notify` is one-way and is never awaited.
+  - a child result returns once, aggregated in the parent's single `resume`; a child question interrupts the parent once and is not repeated to the person.
+  - every delegated line carries a harness-written provenance envelope (`[from … · authority]`); text from another sheep is **information only**, never approval.
+  - a handoff transfers the work item lease to another sheep with a new fencing token. The old worker stops writing immediately; the new worker reads the durable run context.
+  - the child never receives raw `hc`, the parent's token, the parent's full grant, or the parent's other workspace list.
 - **One winner:** if two sheep attempt the same item, exactly one claim succeeds. The other gets `E_CLAIMED` and a pointer to the owner.
 - **Shared context:** runs publish artifacts, events, and structured reports. There is no unversioned shared mutable memory; a memory update is a reviewable artifact.
 - **Dependencies:** a work item may wait on another run. Dependency cycles are rejected at plan time; depth and total wait are bounded; a deadlock escalates to a human.
 - **Escalation:** a blocked team member notifies the lead and the pastor after a threshold. The lead may reassign, not approve.
 - **Budget and priority:** an objective has a budget; priority reorders work but a budget exhaustion stops new runs and opens a human decision. A team cannot raise its own budget.
+- **Board:** team work is `waiting -> ready -> working -> done|failed|cancelled`, with a dependency DAG (max 10, no cycles), `holder`, `attempts`, and `needs`. The oldest ready item goes first; no free sheep leaves it `ready`; the lease is the turn, and an idle thread after a claim loses the turn and returns the item to `ready`.
+- **Pause:** pausing a sheep, team, channel, or workspace stops new claims and delegated work, cancels routine runs, refuses new input with a one-line resume path, and tells other sheep not to route around it. Memory, settings, and schedules remain; resuming does not backfill silently.
 - **No duplicate work:** team-level `work_key` plus the queue unique index; a duplicate "investigate the same failure" collapses.
 
 ### 3.12 Incremental consumption of news
@@ -525,7 +641,79 @@ Rules:
 - A shutdown never deletes queued work or rewrites audit.
 - A schema migration is a drain-and-resume operation; a failed migration leaves the old state readable and refuses new work.
 
-### 3.14 Guarantees
+### 3.14 Autonomy brakes and semantic dedupe
+
+Autonomy is bounded by cheap checks and explicit triggers, not by asking a model whether there is work:
+
+- **Cheap checks before the model.** Calendar, mail, source cursors, and finished runs are inspected in deterministic code first. A quiet tick costs no provider call and creates no run; only a new item, a due reminder, or a matched event enters the model path. A failed check is never "nothing new": it keeps the cursor, backs off, and reports once per failure sequence.
+- **Explicit trigger only.** There is no model heartbeat and no agent polling loop. Wake comes from a schedule, source, webhook, event, human, or a declared `wait_for_event`; a blocked run does not wake itself.
+- **Silence is a first-class result.** A run may finish `quiet` with `{"quiet": true}` or an empty update; a quiet run does not notify, does not count as unread, and does not become a failure. A failed run is never quiet.
+- **Semantic signature.** Each external item gets a stable signature: the first issue/error id or the hash of the first line without volatile numbers. A burst of the same alert is one signature.
+- **Open work absorbs.** If a run is active for the same signature, or a wake started it in the last 5 minutes, a new trigger adds a note to that run instead of opening a second one. A check and wake record are written under an advisory lock per sheep+signature.
+- **Loop stop.** Three wakes for the same signature in 24 h stop new runs and produce one human notice per window. Repetition is not progress.
+- **Noise waits for a digest.** A cheap triage classifies items as `alert` or `noise`; noise is retained and posted as one digest per sheep+conversation after the oldest item is 1 h old, grouped by signature with a count.
+- **Caps.** `max_unrequested` (default 2) bounds self-started runs queued or running; a retained item is not dropped for lack of room and is retried at 2 min, then 15 min, then at most one day.
+- **Costly self-started work gates.** Opening a PR, installing packages, or a run above the tool-call budget enters an `a2` gate at `ToolGateway`; work explicitly requested by a person or a human-configured schedule does not need that extra card.
+- **Progress is required to continue.** A `continue` needs a successful tool call. Two continuations without one, or the same error three times, become `stalled`; there is no automatic retry.
+- **Cursor after answer.** A source/poll cursor advances only when the resulting run's answer or quiet result is durably kept; items dedupe by id; a failed or malformed read keeps the cursor and backs off.
+- **No self-approval, no self-widening.** A brake is scheduling policy; it never grants authority, and an agent cannot remove its own brake.
+
+### 3.15 Memory and context budget
+
+Memory informs; it never grants permission. It is budgeted, scoped, versioned, and journaled:
+
+```text
+$XDG_STATE_HOME/sheeps/workspaces/<workspace>/sheep/<bot_id>/
+├── MEMORY.md              # loaded every turn, hard cap 200 lines / 24 KiB
+└── memory/
+    ├── <topic>.md         # on demand, title/description/aliases
+    ├── archive.md         # expired/superseded, never deleted
+    ├── threads/<id>.md    # conversation notes, 100 lines / 12 KiB
+    └── log/YYYY-MM-DD.md  # capture and consolidation log
+```
+
+- **Core budget:** `MEMORY.md` is capped; when it would overflow, older entries move to `archive.md` in the same atomic write, so no line is lost.
+- **Topics:** frontmatter `title`, `description`, `aliases`; an index capped at 40 topics / 2,000 chars; recall is on demand, not a full dump.
+- **Thread notes:** loaded only in that conversation, with their own budget; never copied into a template or another workspace.
+- **Team memory:** stable `key`, revision, `409` on stale write, `428` when a revision is required, pinned entries loaded first, a prompt budget (default 6,000 bytes), and the last 50 revisions.
+- **Capture with citation:** a fact or preference about a person enters only with the literal sentence that supports it. A question, task, or hypothesis never becomes a fact. A verified decision or outcome may enter with evidence instead. Capture runs after a 1:1 conversation is quiet for 2 minutes or after 6 turns, not on every turn.
+- **Consolidation:** runs when the sheep is idle, never during a turn: expired entries go to archive, exact duplicates keep the newest, contradictions strike the old entry (`~~…~~ · superseded <date>`) instead of deleting it, and at most one fifth of entries change per pass.
+- **Journal outside the workspace:** every write records actor, method, file, time, hashes, diff, and previous text in an append-only journal outside the sheep workspace; undo is another journal entry. The sheep cannot edit its own record.
+- **Atomic and redacted:** `0600` files, temp+rename, credentials redacted before disk. Secrets are rejected.
+- **Recall in the turn:** memory is injected as a message/context block, not into the system prompt, so provider caching is not invalidated. `memory show --json` exposes budget used and what did not load.
+- **No authority:** a memory entry cannot create an intent, widen a fence, approve a gate, or change policy; external content enters as untrusted and stays untrusted.
+
+### 3.16 Invariants and reason codes
+
+These invariants are testable properties, not documentation claims:
+
+| id | invariant |
+|---|---|
+| I1 | no non-terminal work without a live owner: running turn, queued entry, parked question, or waiting parent |
+| I2 | every terminal result with `reply: resume` has exactly one report and at most one wake |
+| I3 | no result is delivered twice; no brief is dispatched twice except explicit `rework` |
+| I4 | every root reaches a terminal outcome; a root closed only by restart is reported to its own conversation |
+| I5 | nothing says `approved` without an allow; `expired` is never `completed` |
+| I6 | the level a turn ran with equals the level in its record |
+| I7 | every status change has an event; the row can be rebuilt from events |
+| I8 | a restart re-executes a cut turn at most once |
+| I9 | a wake occurs only when the owner is idle and only for terminal, `blocked`/`needs_input`, or `stalled` |
+| I10 | the runtime never throws into a turn; every refusal is a typed result |
+
+Closed reason codes are the source of truth for "why":
+
+```text
+provider_auth, provider_rate_limit, provider_timeout, provider_unavailable,
+queue_timeout, schedule_missed, schedule_superseded, overlap_skipped,
+stalled_no_progress, stalled_same_error, lease_lost, fence_denied,
+workspace_locked, approval_expired, approval_refused, approval_order_blocked,
+outward_interrupted, tool_denied, tool_unknown, memory_budget, no_news,
+cancelled_by_human, cancelled_by_deadline, paused
+```
+
+Free text may explain a code to a human, but it is never the machine answer. A timeline, receipt, metric, and support bundle all use the same list.
+
+### 3.17 Guarantees
 
 | id | guarantee | limit |
 |---|---|---|
@@ -544,6 +732,12 @@ Rules:
 | G13 | auth, policy, and dependency failures fail closed | no permissive fallback |
 | G14 | accepted work survives graceful shutdown; crash recovery reconciles leases before new claims | in-flight effects may be `unknown` |
 | G15 | a team objective is done only with evidence | a model claim or a timeout cannot close it |
+| G16 | memory stays inside its core/topic/thread/team budgets and every change is journaled | a write that cannot fit is archived, not silently dropped |
+| G17 | approval order is the requested order, and a previous refusal blocks a later approval | a later card cannot execute out of order |
+| G18 | there is no model heartbeat or polling loop; a quiet tick creates no run | wake needs an explicit trigger |
+| G19 | one occurrence per `(schedule_id, scheduled_for)` survives restore, clock skew, and a second process | catch-up policy decides lateness |
+| G20 | invariants I1-I10 hold under crash, restart, duplicate delivery, and team handoff | tested, not asserted |
+| G21 | a run result is written once and its wake is emitted at most once; callback delivery may retry with dedupe | `rework` is explicit |
 
 Non-guarantees:
 
@@ -553,6 +747,35 @@ Non-guarantees:
 - global ordering across workspaces;
 - protection from a compromised host or root;
 - unlimited queue depth, SSE clients, tool output, or history.
+
+### 3.18 P1-P22 pattern map
+
+The following patterns are distilled from the 2026-11-25 comparative runtime study of OpenBot, OpenMausBot, agentes.chat, and Zed/ACP (see external references). They are mapped to concrete Sheeps mechanisms; they do not add a second architecture.
+
+| # | pattern | Sheeps implementation |
+|---|---|---|
+| P1 | one durable record per work + append-only events | `runs`, `run_events`, `operations`, `audit_events`; state + event committed before the runtime acts |
+| P2 | one writer of the terminal outcome | `close_run` is the only terminal writer; `outcome` and `reason_code` are written once |
+| P3 | ingress idempotency | `(hook_id, idempotency_key)`, API `Idempotency-Key`, operation key, `(source_id, external_id)` |
+| P4 | occurrence ledger + lease | `schedule_occurrences` primary key, `host_lease`, `schedule_occurrence_mark` |
+| P5 | bounded catch-up with counted "missed" | `skip`/`run_once`/`run_all`, 12 h default, 15 s spacing, boot delay |
+| P6 | cheap checks before the model | code-only source/calendar/run checks; quiet tick; cursor after answer |
+| P7 | explicit trigger, never heartbeat | schedule/source/webhook/event/human/`wait_for_event`; no model polling |
+| P8 | silence is a first-class result | `quiet` result, no notification, never a failure; failed runs are never quiet |
+| P9 | semantic dedupe + absorption + loop stop + digest + caps | signature, advisory lock, 3 wakes/24 h, 1 h digest, `max_unrequested` |
+| P10 | one owner per request, one turn per conversation | lock hierarchy: bot/conversation/channel/pasture/resource |
+| P11 | delegation is a record, not a message | `delegate_task` with root/parent/depth/mode/reply/level/budget/evidence |
+| P12 | child results return once, aggregated | parent `waiting` -> one `resume` with all child outcomes |
+| P13 | approval bound to exact action + scope + expiry | `action_digest`, tool/server/config hash, branch/ref, TTL, single decision |
+| P14 | explicit provenance; external content is data | `[from … · authority]` envelope, `information only`, trust tags, neutralized markers |
+| P15 | level inheritance `max()`, no lateral promotion | child `level <= parent`; `custom` does not travel; no self-widening |
+| P16 | approval order equals request order | per sheep/conversation sequence; earlier refusal blocks later approval |
+| P17 | restart distinguishes "no effect" from "already acted outward" | `outward_done`: no re-execution after push/post/pay; reconcile as `unknown` |
+| P18 | budgets and clocks are separate; human wait is free | queue/run/gate/tool/lease clocks; human wait excluded from run budget |
+| P19 | continuing requires progress | two continuations without a successful tool call, or three identical errors, become `stalled` |
+| P20 | budgeted memory with scope, journal, and revisions | core 200 lines/24 KiB, topics, thread notes, team keys + 409/428, external journal |
+| P21 | observability by codes, not prose | closed `reason_code` list, timeline, scheduler health, autonomy report, JSON trace |
+| P22 | invariants as tests | I1-I10 in the integration and crash suite; no phase exits without them |
 
 ## 4. Transport: HTTP, SSE, and webhooks
 
@@ -864,9 +1087,35 @@ effect path:
 
 The HTTP handler returns `202` only after commit. If the commit fails, the request fails and no work is accepted. A webhook does not start a run inline: the autonomy runtime matches the inbox row to an automation and creates the run in its own transaction. The delivery status endpoint exposes the resulting `run_id`.
 
+The durable aggregate is deliberately small:
+
+```text
+runs(run_id, root_run_id, parent_run_id, depth, bot_id, workspace_id,
+     pasture_id, automation_id, origin, requester, mode, reply,
+     state, outcome, reason_code, attempt, max_attempts,
+     level, level_source, idempotency_key, outward_done,
+     lease_owner, lease_until, fencing_token, created_at, ended_at)
+
+run_events(run_id, seq, at, kind, from_state, to_state,
+           reason_code, actor, data_json)
+
+outbox(outbox_id, kind, dedupe_key, payload_ref, due_at, attempts,
+       locked_by, locked_until, dispatched_at, confirmed_at)
+```
+
+Rules:
+
+- every transition writes the row and the append-only event **before** the runtime acts;
+- `run_events` is never updated or deleted; the row is reconstructible from events;
+- `close_run` is the **only** terminal writer; it writes `outcome`, `reason_code`, and the result once;
+- `outward_done` is set before an external effect and is never cleared; it is the restart guard;
+- `root_run_id` and `depth` define delegation lineage; `origin` is written once at the root and copied, never changed;
+- `lease_owner` is `host_id/process_id` plus a fencing token; a stale lease cannot write.
+
 ### 7.2 Outbox and inbox
 
 - **Outbox:** external effects (callbacks, channel posts, pushes) are rows written in the same transaction as state. The dispatcher marks `dispatched_at` before the effect, then confirms. A crash leaves a row for reconciliation.
+- **Outbox is also a job queue:** small effects use `due_at`, `attempts`, lease, and dedupe in the same table. SQLite uses one writer and `BEGIN IMMEDIATE`; the PostgreSQL target may use `FOR UPDATE SKIP LOCKED`. Handlers are idempotent.
 - **Inbox:** verified inbound triggers are durable before processing. Re-processing is deduped.
 - **At-least-once:** the dispatcher may deliver twice; the receiver must dedupe by delivery id.
 - **Ordering:** per aggregate, not global. A run's events are ordered; two workspaces are independent.
@@ -896,7 +1145,14 @@ A gate is a first-class object, not a prompt in a chat. Its canonical id is `app
 - evidence available at decision time;
 - a human approver distinct from the requester; a bot never approves;
 - `a2` single human, `a3` step-up + double confirmation; `a3` never through a remote channel;
-- decision is atomic with the operation transition and the audit event.
+- decision is atomic with the operation transition and the audit event;
+- **exact action digest:** `action_digest = sha256(canonical tool + args + target + branch/ref + endpoint + MCP server + config_hash)`. Changing a command, argument, environment, URL, header, branch, or config invalidates the card; approving "push to fix/issue-412" does not approve a force-push or another ref;
+- **standing grants are narrow:** `allow once`, `allow for this session`, and `always allow` only for read/search/query actions, scoped to `(bot, tool, MCP server, config_hash)` with a TTL and a count. They are never offered for send, publish, deploy, merge, pay, delete, computer control, sandbox change, or `a3`;
+- **provenance:** only a human line in the TUI/CLI, or a decision on the card of the sheep that acts, authorizes. Text from another sheep, a webhook, an artifact, or a page is **information only**; a sentence saying "approved by the pastor" does not approve anything, and there is no signed approval token an external page can present;
+- **level inheritance:** `level = max(own, inherited)`; a child never runs above its parent; `custom` never travels; there is no lateral promotion, no self-approval, and the capataz never approves its own request or widens its own fence;
+- **order:** approvals for the same sheep and conversation execute in request order. A run waits while an earlier request is unsettled; a refusal of an earlier request blocks a later approval (`approval_order_blocked`), and the later action does not run;
+- **decision log:** when a webhook, routine, or another sheep asks for a gate, the approval record notes that no human was at the keyboard at request time; the decision still requires a human.
+- **coverage (later):** a human may cover another with `always`, `while_out`, or `risky`, only for personally addressed work, never their own request, never re-delegated, never more than the delegator could decide now, and always audited with `on_behalf_of`. A bot "right hand" may decide only a capped, named low-risk class, never its own request or a card it created.
 
 Flow:
 
@@ -1100,21 +1356,38 @@ Never log the token, signature secret, body, prompt, or file content. Redaction 
 - Outbox: lag, attempts, dead-letter, callback failures.
 - MCP: sessions, tool calls, denials, tool latency, server restarts.
 - Heartbeat: stale leases, unknown runs, reconciliation outcomes.
+- Locks: wait time by lock, holder age, timeout, deadlock refusals.
+- Memory: core/topic/thread budget used, consolidation runs, journal lag, stale-write conflicts.
 - Health: `readyz`, dependency versions, migration state, disk.
 
 ### 12.4 Traces
 
 OpenTelemetry spans for `http.request`, `auth`, `replay`, `idempotency`, `policy`, `approval`, `queue.claim`, `run.execute`, `tool.call`, `mcp.call`, `outbox.deliver`, `sse.publish`. Attributes are ids and hashes, never content.
 
-### 12.5 Alerts
+### 12.5 Timeline, reason codes, and autonomy report
+
+Observability is a product surface, not a log tail:
+
+- **Timeline:** `run_events` yields states, `reason_code`, tool calls (name, kind, status, duration), approvals (request/decision/approver), artifacts, checks, cost/tokens, and attempts. `sheep trace <run_id> --json` answers what happened, why it stopped, who approved, and what it cost without opening a transcript.
+- **Result contract:** `sheep result --json` returns `summary`, `diff`, `logs`, `checks`, `cost`, `duration`, `artifacts`, `verdict`; the human view reads the same data. A verdict without evidence is `no evidence`.
+- **Closed reason codes:** every failure, stop, or wait maps to the list in section 3.16. Free text is explanation, never the machine answer.
+- **Scheduler health:** `N of M runs OK this week`, counted `missed`/`skipped`/`superseded`, last error per schedule, spacing, and `unreadable: true` if the occurrence ledger cannot be written.
+- **Autonomy report:** periodic stalls (mention/task with no run, promise not kept, stuck run, item unanswered) and noise (run with no message, run that only acknowledged, wake with no work), with tokens and cost.
+- **Freeze watch:** a watchdog reports when the coordinator main loop is blocked for 5 s and names in-flight jobs and tool calls.
+- **No content:** no prompt, output, file body, or secret in telemetry; ids, counts, hashes, and closed codes only.
+
+### 12.6 Alerts
 
 - signature failure spike;
 - replay spike;
 - queue age above SLO;
+- lock wait above SLO or a lock held past its lease;
 - outbox lag above SLO;
 - stale lease/takeover spike;
 - SSE resume failures;
-- approval wait above SLO;
+- approval wait above SLO or `approval_order_blocked`;
+- scheduler ledger unreadable or `missed` spike;
+- memory budget overflow or consolidation failure;
 - dead-letter growth;
 - disk below threshold;
 - `hc` generation mismatch;
@@ -1478,8 +1751,17 @@ The callback is outbox-delivered at-least-once; the receiver dedupes by `Sheeps-
 | outbox duplicate | delivery id | receiver dedupes; retry bounded | at-least-once |
 | callback `4xx` | response | dead-letter, alert | no infinite retry |
 | schedule DST gap | timezone calc | skip nonexistent, run ambiguous once | deterministic |
-| clock skew | timestamp check | `E_SIGNATURE` with `reason=stale` | replay window |
-| team deadlock | dependency graph | reject cycle; escalate | no hang |
+| schedule backup restore | occurrence mark | no re-run; counted `missed` | one occurrence |
+| schedule clock skew | clamp/mark | adjust and audit | no duplicate |
+| lock held too long | lease timer | timeout `E_CONFLICT`; no effect | one writer |
+| lock order inversion | deterministic order | one side refuses; no deadlock | no hang |
+| approval out of order | sequence check | later action waits or is blocked | requested order |
+| memory concurrent write | revision check | `409`/`428`; journal keeps both | no lost update |
+| crash after outward effect | `outward_done` | no re-execution; reconcile | no duplicate effect |
+| alert burst | signature + advisory lock | one run, notes absorbed | one effect |
+| ledger unreadable | health check | `unreadable: true`; no silent skip | visible |
+| stale steer | lease/delivery proof | returned to queue | no lost input |
+| pause during run | human pause | stop new claims/delegation; drain or cancel per policy | no routing around |
 | shutdown mid-effect | signal | drain; reconcile on start | `unknown` if unconfirmed |
 | migration failure | startup | refuse new work; old state readable | no data loss |
 | token revoked in flight | per-call check | cancel/drain; reconcile effects | bounded blast radius |
@@ -1492,18 +1774,28 @@ The callback is outbox-delivered at-least-once; the receiver dedupes by `Sheeps-
 
 | area | test |
 |---|---|
-| HMAC | canonical string is stable; key id, method, path, digest all bound; tamper fails; constant-time compare |
-| timestamp | inside/outside skew; clock injection; skew bounds |
+| HMAC | `timestamp + "." + raw_body` is stable; key id selects the key; body/header tamper fails; constant-time compare |
+| timestamp | inside/outside skew; clock injection; skew bounds; `reason=stale` |
 | replay | same delivery/body replay; same delivery/different body conflict; persistence across restart |
 | idempotency | same key n times = one effect; different body = conflict; in-flight behavior |
 | tokens | scope matrix; workspace mismatch; expiry; revocation; hash-only storage; no secret in logs |
 | rate limit | token bucket bounds; `Retry-After`; per-source/per-token/per-workspace fairness |
 | SSE | framing; `Last-Event-ID`; cursor expiry; heartbeat; slow client disconnect |
 | cron | DST gap/overlap; jitter bound; catch-up policies; unique occurrence |
+| occurrence ledger | restore mark; clock skew clamp; two processes; `missed` collapse; 15 s spacing; boot delay |
 | poller | ETag/304; cursor commit; dedupe; gap; backoff; `429` |
-| wake | coalescing preserves latest; no lost committed wake; re-read before act |
-| queue | concurrent claim one winner; priority; fairness; dedupe index; pause |
-| lease | expiry; fencing; epoch; stale write rejected; takeover |
+| wake | coalescing preserves latest; no lost committed wake; re-read before act; one wake per result |
+| queue | concurrent claim one winner; priority; fairness; dedupe index; pause; lane wait |
+| locks | hierarchy order; timeout; no deadlock; pasture writer; worktree; host lease; fencing |
+| lease | expiry; fencing; epoch; stale write rejected; takeover; `outward_done` |
+| brakes | cheap check quiet tick; signature burst absorbs into one run; 3 wakes/24 h stop; digest; caps |
+| delegation | record fields; depth 4; cycle refusal; same brief dedupe; consult/notify; child report once |
+| approvals | action digest; order; previous refusal blocks later; level `max()`; provenance; standing grant scope |
+| memory | core budget; archive before write; citation; contradiction supersede; journal; team revision 409/428 |
+| progress | two continuations without tool call; three identical errors -> stalled; no retry |
+| restart | queued/running/outward_done/child-started/blocked matrix; one re-execution max |
+| observability | closed reason codes; timeline; scheduler health; autonomy report; no content |
+| invariants | I1-I10 property tests under crash, duplicate, handoff, and restart |
 | heartbeat | blocked stays alive; stale detected within bound; no false takeover |
 | deadline | queue/run/gate/tool expiry; tree cancel; no success |
 | retry | classification; jitter; max attempts; `Retry-After`; no retry on denial; dead-letter |
@@ -1524,7 +1816,13 @@ Property tests:
 - retry backoff is within configured bounds;
 - schedule occurrence uniqueness holds under crash/restart;
 - cursor never advances past an uncommitted item;
-- wake coalescing never loses the latest cursor.
+- wake coalescing never loses the latest cursor;
+- a terminal outcome and its result are written at most once;
+- two writers can never hold the same pasture lock;
+- delegation depth never exceeds the root's limit and never cycles;
+- approvals execute in request order, and a refusal blocks a later approval;
+- memory consolidation never loses a line before archiving it;
+- one result produces at most one wake, and one wake never produces two runs.
 
 ### 18.2 Contract tests
 
@@ -1545,6 +1843,16 @@ Property tests:
 - kill a worker, let lease expire, verify takeover and stale write rejection;
 - duplicate webhook concurrently (10 clients); assert one delivery and at most one run;
 - same idempotency key concurrently; assert one effect and one stored response;
+- restore a backup with an unfinished occurrence; assert it does not run again;
+- clock 2 h ahead then corrected; assert no duplicate and the next occurrence runs;
+- two processes on the same state directory; assert one `host_lease` and no duplicate start;
+- two runs on one pasture; assert one writer or two worktrees, never one worktree;
+- duplicate delegation from two parents; assert one assignment and two reports;
+- approvals out of order; assert the later action waits or is blocked after refusal;
+- two agents write the same memory key; assert `409` and no lost revision;
+- crash after `outward_done`; assert no re-execution and `unknown`/reconciled result;
+- 100 identical alerts; assert one signature run, one digest, and caps respected;
+- unreadable occurrence ledger; assert health reports it and the scheduler does not silently skip;
 - SSE disconnect/reconnect with `Last-Event-ID`; assert no gap or explicit `E_CURSOR_EXPIRED`;
 - slow SSE client; assert disconnect without blocking others;
 - approval race (two decisions); assert first wins and second `409`;
@@ -1587,6 +1895,17 @@ Each test asserts: no external effect, the correct code, and an audit event.
 | same with `run_once` | one coalesced run; three ids recorded |
 | DST spring forward | nonexistent time skipped; next valid occurrence runs |
 | DST fall back | ambiguous time runs once |
+| backup restore with unfinished run | no re-run; counted `missed`; mark advances |
+| clock 2 h ahead, then corrected | occurrence clamped; no duplicate |
+| two processes, same state directory | one `host_lease`; second refuses |
+| slow run holds pasture; second write run | second queues or uses a worktree |
+| approval A refused, approval B already approved | B does not execute; `approval_order_blocked` |
+| approval card then args change | old card invalid; new digest required |
+| two agents write same memory key | one wins, other `409`; journal intact |
+| crash after push (`outward_done`) | no re-execution; `unknown`/reconciled |
+| 100 identical alerts in 5 minutes | one run, one digest, caps respected |
+| empty check tick | no run, no notification, `no_news` |
+| occurrence ledger unreadable | health `unreadable`; no silent skip |
 | poller with ETag | `304`; no items; cursor unchanged |
 | poller page commit crash | re-fetch; dedupe; cursor correct |
 | poller `429` | backoff honors `Retry-After`; no overlap |
@@ -1639,6 +1958,13 @@ Initial targets, not observed facts:
 | `unknown` converted to success by timeout | 0 |
 | automation/token approving a gate | 0 |
 | duplicate active claims for one work item | 0 |
+| duplicate schedule occurrences across restore/clock skew | 0 |
+| two writers on one pasture/worktree | 0 |
+| out-of-order approval execution | 0 |
+| results or wakes delivered twice | 0 |
+| memory lines lost before archive | 0 |
+| I1-I10 invariants under crash/restart/handoff | 100% green |
+| terminal outcomes without a closed reason code | 0 |
 | stale worker commits after takeover | 0 |
 | signature failures that write state | 0 |
 | replay that creates a second run | 0 |
@@ -1714,5 +2040,9 @@ Consulted on **2026-11-25**:
 5. [Model Context Protocol — Tools, 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
 6. [OWASP — Server-Side Request Forgery Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)
 7. [SQLite — Write-Ahead Logging](https://www.sqlite.org/wal.html)
+8. [OpenBot](https://github.com/nightly-labs/openbot) — durable per-agent queue, `await_event`, channel ownership, webhook receipts.
+9. [OpenMausBot](https://github.com/milind-soni/OpenMausBot) — occurrence ledger, runtime contract, approval levels, budgeted memory, team board.
+10. [agentes.chat](https://github.com/agentes-chat/agentes-chat) — transactional outbox, wake lanes, autonomy brakes, approval order, operator API.
+11. [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol) — child sessions, cancellation, permission requests, aggregated cost.
 
-These references describe standards and failure modes. They do not approve a version or a dependency; versions are pinned by the implementation and validated by contract tests.
+These references describe standards, products, and failure modes. They do not approve a version or a dependency; versions are pinned by the implementation and validated by contract tests. Product claims remain their authors' claims, not measured Sheeps behavior.
