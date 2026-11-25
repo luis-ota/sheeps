@@ -19,12 +19,16 @@
 - **Retries are for transient infrastructure only.** External effects always carry an idempotency key; a repeated webhook never produces a second run.
 - `sheep automation test --dry-run` shows the filter result, rendered prompt, target and expected gates without creating anything. `--live` is a deliberate, gated action.
 - The **sheeps server** hosts the HTTP ingress, the JSON API, the MCP endpoint and the connector broker. Hosted tools are catalog-only, scoped by token and grant; a tool that is not granted does not appear and is denied if called directly.
+- **Teams** add scoped autonomy on top of automations: polled sources, objectives, wake policies, heartbeats, stage dependencies, priorities and budgets. Sleeping is a scheduling state, never evidence of success.
+- **Priority reorders work; budget stops work.** Neither bypasses a fence, a gate or a workspace boundary.
+- The TUI renders `sleeping`, `working`, `blocked` and `unknown` with text plus glyph, and a stalled heartbeat is shown as `unknown`, never as done.
 - Defaults are conservative: server **off**, loopback only, no public ingress, no wildcard scope, no "approve always".
 
 ## 1. objects and flow
 
 ```text
 github / sentry / ci ── signed POST ──┐
+polled sources (interval) ────────────┤
 schedule (routine) ───────────────────┤
 sheeps event (run.succeeded, ...) ────┼─► trigger ─► delivery ─► verify ─► filter
 manual / replay ──────────────────────┤                                      │
@@ -39,12 +43,15 @@ external agent (MCP task.assign) ─────┘                             
 | object | definition | notes |
 |---|---|---|
 | **automation** | named binding of one trigger, zero or more filters, one to five actions and a policy, inside one workspace | stable id `auto_...`; versioned; pausable |
-| **trigger** | what starts a delivery: `webhook`, `schedule`, `event`, `manual`, `mcp` | one trigger per automation |
+| **trigger** | what starts a delivery: `webhook`, `poll`, `schedule`, `event`, `manual`, `mcp` | one trigger per automation |
 | **webhook** | the HTTP endpoint of a `webhook` trigger | id `hk_...`; own secret and key id |
+| **source** | registered external system that is polled, with cursor, interval, auth reference and egress allowlist | id `src_...`; read-only by default; emits into the same pipeline |
 | **delivery** | one received occurrence, from `received` to a terminal state | id `dlv_...`; idempotency key; retained log |
 | **event** | the normalized envelope built from the delivery | id `evt_...`; immutable; hashed |
 | **filter** | declarative boolean expression evaluated on the envelope | no code, no I/O, no regex backtracking |
 | **action** | `run`, `notify`, `forward` or `tool` | ordered; each has its own class and retry policy |
+| **objective** | durable goal for a team or sheep: statement, success criteria, horizon, cadence, budget and priority | id `obj_...`; shapes context and scheduling, never authority |
+| **heartbeat** | signed liveness signal from a sheep or the team scheduler | a state signal only; stale means `unknown` |
 | **hosted tool** | typed operation served by the sheeps server or a registered connector | one class `a0`..`a3`; always workspace-scoped |
 | **mcp endpoint** | MCP server that exposes the granted subset of hosted tools | stdio locally, HTTP for remote clients |
 | **token** | scoped, expiring credential for API/MCP/CLI callers | opaque; one workspace; revocable |
@@ -69,6 +76,7 @@ A delivery, its event, its runs, its gates and its artifacts share the same `del
 | trigger | when it fires | dedupe | creation class |
 |---|---|---|---|
 | `webhook` | signed HTTP `POST` to `/v1/hooks/<hook_id>` | `Idempotency-Key` or body hash, 24 h window | p1; p2 if `fence_max=act` |
+| `poll` | a source interval finds new or changed items | source cursor plus item id; conditional requests | p1; new host is p2; `fence_max=act` is p2 |
 | `schedule` | cron with explicit timezone; a missed window is recorded, never silently replayed | occurrence key `automation_id + scheduled_at` | p1; p2 if write or act |
 | `event` | internal domain event such as `run.succeeded`, `gate.approved`, `artifact.ready` | source event id | p1; loop limits apply |
 | `manual` | `sheep automation run <id>` or the TUI `r` key | optional `--idempotency-key` | a1 for read, p1 otherwise |
@@ -77,6 +85,8 @@ A delivery, its event, its runs, its gates and its artifacts share the same `del
 Rules:
 
 - one trigger per automation; fan-out is expressed as multiple `run` actions, not multiple triggers;
+- webhook, poll, schedule and internal events converge into the same durable delivery pipeline, so filters, dedupe, retries, gates and logs behave identically;
+- a poll never overlaps itself: a slow cycle records `missed` and waits for the next tick instead of stacking;
 - a `schedule` automation is the same object as today's `routine`; `sheep routine add` remains a shortcut that creates one, and `sheep routine ls` lists the same records;
 - a trigger is inert while the automation is `paused` or `archived`; deliveries are rejected with `403` and audited;
 - a trigger created from a template arrives `paused` and requires one human activation;
@@ -317,7 +327,7 @@ Header matching is for routing only. A header can select a stricter filter, neve
 
 Rules:
 
-- actions execute in order; all `run` actions start concurrently and are capped at **3 per automation**;
+- actions execute in order; `run` actions without a dependency start concurrently, up to **3 per automation**; `depends_on` edges serialize stages into a graph (section 18.7);
 - `run` and `tool` cannot be combined in the same automation; a run uses the sheep's tools, not a second authority path;
 - `notify` and `forward` may use `when: accepted`, `succeeded`, `failed` or `always`; `run` is always `accepted`;
 - a failing later action never rewrites the run result; it is recorded as a separate action failure;
@@ -363,6 +373,11 @@ Automation introduces no new approval authority. It reuses the gate classes: `a0
 | merge, deploy, rollback, payment, purge | human-only | no automation executes it, with or without approval |
 | rotate a webhook secret | p2 | key id, overlap window, affected senders |
 | replay a delivery | p1 | original delivery, reason, new idempotency key |
+| wake a sleeping sheep in quiet hours | p1 | wake reason, objective, remaining budget, what will run |
+| raise a sheep or team to `urgent` | p1 | current queue, run that may be preempted, expiry |
+| increase an objective or daily budget | p2 | current burn, cap, projection and the exact delta |
+| skip a failed dependency stage | p2 | missing artifact, downstream impact, what remains blocked |
+| mark an objective done | p1 | success criteria, evidence, artifact and remaining budget |
 
 Rules:
 
@@ -373,6 +388,7 @@ Rules:
 - denial returns the reason to the delivery log and to the sheep as context; the delivery ends `denied`, and nothing retries it;
 - an expired gate ends `expired`; the sender already received `202`, so there is no sender-driven retry loop;
 - a standing grant for repeated low-risk actions is possible only for a named automation, with a TTL, a counter and a hard cap; it is never created by an automation;
+- approvals are never batched: one card is one action; "approve all", "approve for the day" and "always" are absent from every team surface;
 - the capataz can propose an automation change, but cannot approve it or create a p2 one by itself.
 
 Gate card:
@@ -739,7 +755,7 @@ The server does not expose a generic shell or raw `hc`. It exposes typed tools f
 | group | examples | class | MCP scope |
 |---|---|---|---|
 | read | `flock.list`, `sheep.inspect`, `run.timeline`, `run.result`, `artifact.fetch`, `gate.list`, `budget.report`, `automation.list` | a0 | `read` |
-| work | `task.assign`, `sheep.tell`, `run.cancel`, `approval.request` | a1; `run.cancel` a2 | `run:create`, `run:control`, `gate:request` |
+| work | `task.assign`, `sheep.tell`, `run.cancel`, `approval.request`, `automation.dispatch` | a1; `run.cancel` a2 | `run:create`, `run:control`, `gate:request` |
 | config | `automation.draft`, `routine.draft`, `template.draft` | a1/a2 | `config:draft` |
 | connector | `github.pull_request.read`, `sentry.issue.read`, `linear.issue.comment` | per tool; writes a2 | `tool:<name>` |
 | human-only | `approval.grant`, `approval.deny`, `share.accept`, `share.widen`, `grant.apply`, `policy.write`, `audit.write`, `sheep.purge`, `secret.read`, `shell`, `exec` | a3 / forbidden | never exposed |
@@ -870,7 +886,7 @@ The automation layer does not make the host safer. A sheep still runs with the a
 
 ## 17. defaults and limits
 
-| item | default | hard max |
+| item | default | hard max or note |
 |---|---|---|
 | automations | 20 per workspace | 50 per flock |
 | actions | 1 | 5, with at most 3 `run` |
@@ -888,12 +904,516 @@ The automation layer does not make the host safer. A sheep still runs with the a
 | audit retention | 1 year | 1 year |
 | signature tolerance | 300 s | 300 s |
 | endpoint bind | loopback | private network with TLS |
+| source poll interval | 5 min | floor 60 s, ceiling 1 h |
+| poll backfill | none (`since now`) | 24 h, p2 |
+| heartbeat | 10 s working, 5 min idle or sleeping | floor 5 s |
+| wake minimum interval | 60 s per sheep | 1 h |
+| stages per automation | 3 | 3, depth 3, acyclic |
+| objective budget | 20% of the workspace cap | 50% |
+| priorities | `normal` | `urgent` requires a p1 gate; human input is `interrupt` |
+| team digest | 15 min | 1 h |
 
 All numbers are calibration hypotheses, not observed benchmarks.
 
-## 18. journeys
+## 18. autonomous teams
 
-### 18.1 pull request review
+A team is a routing group inside one workspace; membership grants no capability. Autonomy is granted to an **objective plus a set of automations**, bounded by fences, budgets, priorities and gates. There is no new agent type and no separate scheduler: a team is a composition of the objects already defined here.
+
+```text
+objective ──► wake policy ──► automation(s) ──► stages (sheep) ──► channel
+    ▲              ▲               │
+    │              │               ├─► gates (human)
+  budget ◄─────────┴── heartbeat ◄─┘
+```
+
+| piece | lives in | owns |
+|---|---|---|
+| objective | control plane | goal, success criteria, horizon, cadence, budget envelope |
+| source | sheeps server / broker | polling cursor, interval, egress allowlist, auth reference |
+| automation | control plane | trigger, filters, actions, stage graph, wake policy |
+| wake policy | automation | when a sleeping sheep is woken, deferred or queued |
+| heartbeat | coordinator | liveness and stall detection, never progress |
+| priority | run and queue | ordering and safe preemption |
+| budget | workspace, team, objective, sheep, run | spend ceiling and stop conditions |
+| channel | workspace | results, questions and state, never authority |
+
+### 18.1 what "sleeping" means
+
+- **sleeping** is a scheduling state: the sheep has no active run and nothing eligible to start. Deliveries may exist held by wake policy, quiet hours or budget; they are not a run. The process may stay alive with its terminal and durable thread, or be recreated on wake; the product promise is the same.
+- **queued** means accepted work waiting for a slot, a dependency or a wake. It is not working and consumes no provider budget.
+- **working** means an active run with a live heartbeat. It does not mean progress, and it does not mean success.
+- **blocked** is classified as `gate`, `input`, `auth` or `dependency`. Only `gate` offers an approve action; `input` and `auth` need the human at the terminal.
+- **done** means a run finished and produced its contract (runtime `done`; the run contract stays `ready` until accepted); it is not accepted until the human or a check accepts it.
+- **paused** means a human disabled the sheep or automation; it is not sleep, and resuming does not backfill missed work.
+- **unknown** means the state cannot be trusted: missing heartbeat, unreconciled event, unparsable status. `unknown` is never rendered as success.
+- **lost** is reserved for a confirmed disappearance: reconciliation established that the terminal or process is gone. A slow heartbeat alone never marks `lost`; it marks `unknown` first.
+- waking a sheep starts a **run**, not a shell; the run inherits the effective fence and the objective context.
+
+### 18.2 sources and polling
+
+A source is a registered external system that the server polls. It emits the same envelope as a webhook, so filters, dedupe, actions and logs do not change.
+
+| field | meaning | default |
+|---|---|---|
+| `kind` | `github`, `sentry`, `linear`, `rss`, `http-json`, `git` | required |
+| `target` | repository, project, query, feed or path | required |
+| `events` | event families to normalize, such as `push,pull_request` | all read-only families |
+| `interval` | time between cycles, with ±10% jitter capped at 60 s | 5 min |
+| `auth` | `secret://NAME` reference; read-only scope | required when the host is private |
+| `cursor` | ETag, `since`, page token or commit id | server-managed |
+| `since` | start point for the first poll | `now` |
+| `backfill` | optional historical window | none; 24 h max, p2 |
+| `egress` | host allowlist resolved from the source kind | no arbitrary host |
+| `state` | `active`, `paused`, `backoff`, `error` | `active` |
+
+Rules:
+
+- the poller runs in the **broker/server**, never inside a sheep sandbox; it has no sheep token and no pasture access;
+- cycles never overlap: if one is still running at the next tick, the tick is recorded as `missed` and skipped;
+- conditional requests are mandatory when the host supports them (`ETag`/`If-None-Match`, `If-Modified-Since`); an unchanged page produces no delivery;
+- dedupe uses the source item id (commit sha, issue id, event id), independent of the idempotency key;
+- `429` honors `Retry-After`; `5xx` and network errors enter exponential backoff at 1 m, 5 m, 15 m, then 1 h; five consecutive failures pause the source and notify `#flock`; `401`/`403` enters `auth_required` and waits for a human;
+- a first poll defaults to `since=now`; a backfill is a deliberate p2 action because it can wake a flock with a hundred old items;
+- only allowlisted hosts are reachable; private, link-local and metadata addresses are denied unless the host is explicitly allowlisted;
+- the source log stores status, counts, cursor hash and latency, never item content;
+- polling and webhooks can coexist for the same system; dedupe by item id prevents a double run.
+
+```bash
+sheep source add github-repo \
+  --kind github \
+  --workspace sheeps \
+  --repo luis-ota/sheeps \
+  --events push,pull_request \
+  --interval 2m \
+  --secret-ref secret://GITHUB_READ_TOKEN \
+  --since now
+```
+
+```text
+$ sheep source show github-repo
+source    github-repo · src_01j8z2...
+kind      github · luis-ota/sheeps · push, pull_request
+auth      secret://GITHUB_READ_TOKEN · read-only
+interval  2m ±10% · next 12:06:40
+cursor    etag "9f1c…" · since 2026-11-25T09:00:00Z
+last      ✓ 12:04:38 · 2 new · 0 duplicates · 412 ms
+failures  0 · backoff none · state active
+```
+
+```text
+$ sheep source ls
+source        kind     interval  last              next      state
+github-repo   github   2m        ✓ 12:04 · 2 new   12:06     active
+linear-ops    linear   5m        ✓ 12:00 · 0 new   12:05     active
+sentry-ops    sentry   1m        ! 11:58 · 429     12:03     backoff
+```
+
+The TUI shows the same table under `5 automations > sources`, with `p` poll now, `s` pause and `enter` for the cursor and failure detail.
+
+### 18.3 schedules, quiet hours and wake-up events
+
+Schedules use explicit timezones and the same missed-window rule as routines: a missed occurrence is `missed`, never silently replayed. Interval and window schedules are allowed, but a cron expression is the default.
+
+An event does not automatically start a run. The automation's wake policy decides:
+
+| disposition | sheep sleeping | sheep working | gate pending |
+|---|---|---|---|
+| `notify` | bell only | bell only | bell only |
+| `queue` (default) | delivery `queued` until a wake or a human | delivery waits behind the active run | waits |
+| `wake` | run starts if interval, quiet hours and budget allow | behaves as `queue` | waits |
+| `steer` | n/a | message into the active run, if `allow_steer` | n/a |
+
+```toml
+name = "triage-assigned-issues"
+workspace = "ops"
+objective = "reduce-open-p1"
+priority = "high"
+trigger = { type = "poll", source = "linear-ops" }
+fence_max = "read"
+
+[[filter]]
+expr = 'data.assignee == "sheep:incident" and data.state == "open"'
+
+[wake]
+mode = "wake"
+min_interval = "5m"
+quiet_hours = "22:00-07:00"   # workspace timezone; DST handled
+max_per_hour = 6
+```
+
+Rules:
+
+- `queue` is the default for `write` and `act`; `read` templates may opt into `wake`;
+- a wake is rate-limited per sheep (`min_interval`) and per automation (`max_per_hour`); excess deliveries are `deferred`, not dropped;
+- quiet hours defer **wake** and **notify**; gates and `urgent` incidents are still shown, and a wake inside quiet hours needs a p1 gate;
+- a deferred delivery wakes when the window opens if it is still inside its freshness window; otherwise it ends `expired`;
+- a wake runs a pre-flight check: fence, target, budget and objective; if any fails, the delivery is `deferred` with a reason and no run starts;
+- `steer` is allowed only on a sheep with an inbox, at most twice per run, and never while a gate is pending;
+- a channel mention `@sheep` is a human wake: a1 outside quiet hours, p1 inside them, and only from a participant channel;
+- an external payload cannot mention or wake a sheep directly; it must pass a filter and the wake policy;
+- `--allow-self` is off: a run result cannot wake the same automation, and the origin chain is capped at depth 3.
+
+```bash
+sheep automation add triage-open-issues \
+  --workspace ops \
+  --trigger poll --source linear-ops \
+  --objective reduce-open-p1 \
+  --priority high \
+  --sheep incident \
+  --wake \
+  --wake-min-interval 5m \
+  --quiet-hours "22:00-07:00" \
+  --prompt-file .sheeps/prompts/triage-issue.md \
+  --fence-max read
+```
+
+### 18.4 heartbeats and liveness
+
+| signal | interval | meaning |
+|---|---|---|
+| working heartbeat | 10 s | the run is alive; carries `progress_seq`, budget burn and queue depth |
+| idle/sleeping heartbeat | 5 min | the process is reachable but has no active run |
+| team digest | 15 min | roster counts, queue, gates, burn and stalls, silent when `nothing_new` |
+
+Rules:
+
+- a heartbeat is signed by the coordinator and contains ids, counters and timestamps, never prompt text or file content;
+- two missed intervals mark the sheep `unknown`; `lost` requires reconciliation to confirm the terminal or process is gone, and notifies `#flock`; neither is ever `succeeded`;
+- a heartbeat does not prove progress: `working` with no progress event for 15 min becomes `stalled`, with a bell and an optional p1 stop;
+- automatic restart after `lost` is opt-in (`--restart-on-lost`), happens once, and never resumes an external effect; the new attempt says `context=rebuilt` when the provider session is gone;
+- a suspended laptop loses heartbeat; on resume, the coordinator reconciles before showing state, and shows `unknown` until the first beat;
+- a run blocked at a gate keeps its heartbeat but consumes no budget while waiting;
+- a missed heartbeat never triggers a retry of the work itself; retry is a separate, recorded decision.
+
+```bash
+sheep team status --team incident
+```
+
+```text
+team incident · objective reduce-open-p1 · 5 sheep
+working 1 · sleeping 1 · blocked 1 · queued 1 · unknown 1
+heartbeats  fixer 12s · test 3s · reviewer 4m (sleeping) · scout 28s · incident unknown 1m
+stall       none
+budget      $18.40 / $40.00 today · burn $2.30/h
+next wake   reviewer on test.succeeded · 09:12
+```
+
+### 18.5 objectives
+
+An objective is a durable goal for a team. It shapes prompts, wake decisions, priority and budget; it never grants permission.
+
+| field | meaning | example |
+|---|---|---|
+| `statement` | one line the human owns | `cut open p1 incidents by half` |
+| `done` | checkable criteria, not prose | `open_p1 <= 5 for 3 consecutive days` |
+| `horizon` | review date or duration | `30d` |
+| `cadence` | `daily`, `weekly` or `event` | `daily` |
+| `team` | exactly one team, in one workspace | `incident` |
+| `budget` | daily or total envelope, inside the workspace cap | `$20/day` |
+| `priority` | default priority for runs under it | `high` |
+| `channels` | where results and questions go | `#incidents` |
+| `owner` | the pastor in v1; a sheep may propose | `pastor` |
+
+Lifecycle: `draft -> active -> paused -> done` or `abandoned`. The capataz may draft, a sheep may propose `done`, but only a human activates or accepts completion. At most one active objective per team and three per workspace in this design.
+
+Rules:
+
+- progress is computed from artifacts, checks and counts, never from a sheep's sentence; a sheep claiming progress without evidence changes nothing;
+- `done` requires the criteria and at least one artifact or check; otherwise the card says `not verifiable`;
+- no progress for 7 days marks the objective `stale` and requests a p1 revision or abandonment;
+- an objective cannot widen a fence, create a grant, change a policy or approve a gate;
+- a run maps to exactly one objective; the link is recorded as `objective_id` in the run and in the trace;
+- re-planning is capped at once per day or on an `urgent` event, and a new plan is a p1 proposal.
+
+```bash
+sheep objective add reduce-open-p1 \
+  --workspace ops \
+  --team incident \
+  --statement "cut open p1 incidents by half" \
+  --done "open_p1 <= 5 for 3 consecutive days" \
+  --horizon 30d \
+  --cadence daily \
+  --budget 20/day \
+  --priority high
+```
+
+```text
+$ sheep objective show reduce-open-p1
+objective   reduce-open-p1 · obj_01j8z4...
+team        incident · workspace ops
+statement   cut open p1 incidents by half
+done        open_p1 <= 5 for 3 consecutive days
+horizon     30d · cadence daily · priority high
+budget      $20/day · spent $11.20 today
+progress    12/24 · 50% · last evidence 11:20 · artifact report_44
+status      active · next review 2026-11-26 09:00
+```
+
+### 18.6 channels
+
+- every team has one default channel; `#flock` remains the system channel and carries short state and gate events;
+- a sheep posts only `result`, `state` and a directed `question`; no social conversation, reactions or edits;
+- an automation `notify` action must name a channel where the team participates; it never invents a destination;
+- a channel is not a wake trigger by default: only an explicit `@sheep` mention from a human, or a bound routing rule, can wake;
+- untrusted external text quoted into a channel stays tagged `untrusted` and cannot become a wake reason or a task by itself;
+- quiet hours mute `notify` and non-urgent state; gates always reach `3 gates` and the bell, regardless of the channel;
+- a `question` from a sheep is a `blocked: input` state and stays pinned until answered; it is not a gate and has no approve button.
+
+```bash
+sheep channel post '#incidents' \
+  --from incident \
+  --kind result \
+  --delivery dlv_01j8y7b2k9 \
+  --artifact review.md \
+  --objective reduce-open-p1
+```
+
+The TUI shows one lane per team channel, with unread markers, pinned questions and the delivery/run ids behind every message.
+
+### 18.7 dependencies between sheep
+
+Dependencies are stage edges inside one automation. They are not a general workflow engine: no loops, no arbitrary branches, no cross-workspace edges.
+
+| field | meaning |
+|---|---|
+| `stage` | unique name inside the automation |
+| `depends_on` | one or more earlier stages |
+| `when` | `succeeded` (default), `failed` or `always` |
+| `join` | `all` (default) or `any` |
+| `pass` | artifact selectors forwarded to the downstream prompt |
+| `timeout` | per stage, capped by the run timeout |
+
+```toml
+[[action]]
+type = "run"
+stage = "fix"
+sheep = "fixer"
+prompt_file = ".sheeps/prompts/fix-ci.md"
+fence_max = "write"
+
+[[action]]
+type = "run"
+stage = "test"
+sheep = "test-runner"
+depends_on = ["fix"]
+when = "succeeded"
+pass = ["artifact:fix/diff.patch"]
+fence_max = "read"
+
+[[action]]
+type = "run"
+stage = "review"
+sheep = "reviewer"
+depends_on = ["fix", "test"]
+when = "succeeded"
+join = "all"
+pass = ["artifact:fix/diff.patch", "artifact:test/tests.log"]
+fence_max = "read"
+
+[[action]]
+type = "notify"
+channel = "#reviews"
+when = "always"
+```
+
+Rules:
+
+- at most **3 run stages**, depth 3, acyclic, all in the same workspace; a cycle is refused at save time;
+- independent stages may run concurrently; a stage with `join=all` waits for every dependency, `join=any` for the first successful one;
+- a downstream prompt receives artifact **references** (id, hash, trust tag) within its quota, not an unbounded dump of upstream content;
+- with `join=all`, a failed dependency skips the stage as `upstream_failed`; with `join=any`, one successful dependency is enough; `waiting_gate` keeps it waiting; `denied`, `expired` or `canceled` cancel it unless the stage declares `when=always`;
+- `when=failed` overrides the skip for a failed upstream and is meant for diagnosis or cleanup; `when=always` runs after any terminal state; both still obey the fence and gates;
+- two stages cannot target the same sheep, because one sheep still has one active run at a time;
+- a stage may name a sheep or a team `required_capability`; the queue claim, not the config, decides which eligible sheep runs it;
+- cancellation propagates **downstream only**; an upstream run is never canceled by a downstream failure;
+- a missing declared artifact blocks the stage as `missing_artifact`; it never passes an empty file;
+- each stage keeps its own fence, approval class and budget; a downstream `act` needs its own p2, regardless of upstream approvals;
+- cross-team or cross-workspace dependencies are not supported; use an explicit share plus a separate automation.
+
+```text
+$ sheep automation graph incident-fix
+fix       fixer        write  ─┐
+test      test-runner  read   ─┼─► review (join all)
+review    reviewer     read   ─┘
+edges 3 · depth 3 · acyclic · workspace ops · gates: push (fix)
+```
+
+The TUI draws the same graph under `g`, with each node colored by state and labelled with text (`fix · working`, `test · queued`, `review · sleeping`); the graph is also navigable by keyboard.
+
+### 18.8 priorities and preemption
+
+| class | use | ordering |
+|---|---|---|
+| `interrupt` | human message, gate response, security stop | before everything; never queued behind a routine |
+| `urgent` | incident, data loss risk, security | after `interrupt`; assigning it requires a p1 gate |
+| `high` | customer-visible bug, blocked objective | high |
+| `normal` | default work | normal |
+| `low` | maintenance, cleanup | low |
+| `background` | digests, indexing, retention | first to pause under budget or load |
+
+Rules:
+
+- the queue orders by class, then age (FIFO inside a class); a global weighted-fair scheduler prevents one team from starving another;
+- aging promotes a waiting delivery after 30 min, but never above `high` without a human;
+- preemption happens only at safe checkpoints: after a tool call, before a new turn, and never during a write commit or an external effect;
+- a preempted run is `paused`, keeps its attempt and artifacts, and resumes at the next slot; at most one preemption per sheep every 10 min;
+- priority never bypasses a gate, a fence, a budget cap or a workspace boundary;
+- `sheep send --priority urgent` opens a p1 gate; bulk priority changes are p2;
+- under budget pressure the scheduler pauses `background` first, then `low`, then `normal`; `urgent` may exceed the soft cap only with a p2 gate.
+- the runtime maps these labels to its scheduling lanes; the words above are the product surface and the queue contract, not a second permission model.
+
+```bash
+sheep send fixer --priority high --wait "fix the failing auth test"
+sheep queue --team incident --sort priority
+```
+
+### 18.9 budget
+
+Budget is enforced at five levels: workspace, team, objective, sheep and run. The effective cap is the narrowest of the chain; a run reserves before it starts and releases what it does not use.
+
+| threshold | behavior |
+|---|---|
+| 70% | warn in the TUI, the run card and the team digest |
+| 90% | pause new `normal` and below for that scope; `urgent`/`high` still run if reserve allows |
+| 100% | stop dispatching; existing runs finish or stop at the next checkpoint; a p2 increase is required |
+| estimate > remaining | the delivery is `deferred` with `reason=budget`, or p1 to continue |
+
+Rules:
+
+- budgets reset daily at the workspace timezone and monthly at the first day of the month;
+- money never moves between workspaces; a team cannot borrow from another team without a p2 transfer;
+- cost sources are provider tokens, hosted tool calls and runtime minutes; an unknown cost is marked `estimated`, never zero;
+- a run that exceeds its estimate by 20% pauses at the next checkpoint and asks, instead of silently continuing;
+- an automation, sheep or capataz can lower a budget, never raise it; increases are human p2;
+- `deferred` deliveries expire after 24 h unless a window or approval reopens them;
+- external effects already in flight are not canceled to save budget; the next action is blocked instead.
+
+```text
+$ sheep budget show --team incident --today
+team incident        $18.40 / $40.00   46%   burn $2.30/h
+objective reduce-p1  $11.20 / $20.00   56%
+fixer                $6.10  / $8.00    76%   warning
+test-runner          $0.00  / $4.00     0%
+reviewer             $0.00  / $3.00     0%
+reserve              $1.10
+```
+
+### 18.10 approvals for a team
+
+Section 9 owns the classes; the team surface adds only the moments that are specific to autonomy:
+
+- **wake** in quiet hours: p1, with reason, objective and remaining budget;
+- **priority override** to `urgent`: p1, with the run that may be preempted;
+- **budget increase** or transfer: p2, with burn, cap and projection;
+- **skip a failed stage**: p2, with the missing artifact and downstream impact;
+- **objective done or abandoned**: p1, with evidence;
+- **external effect** inside any stage: the normal gate, scoped to the exact command or tool call;
+- **merge, deploy, rollback, payment, purge**: human-only, never executed by a team automation.
+
+Approvals are one card per action and are never batched. A team cannot approve, delegate approval to a sheep, or convert a denial into a retry. Expired wake approvals leave the delivery `deferred`, not running.
+
+### 18.11 TUI: sleeping, working, blocked
+
+```text
+┌─ sheeps · team incident ──────────── objective reduce-open-p1 ───┐
+│ state     sheep        stage      hb     budget      next         │
+│ ~ working fixer        fix        12s    $2.10/8    test          │
+│ · queued  test-runner  test       —      $0.00/4    after fix     │
+│ z sleeping reviewer    review     4m     $0.00/3    wake on test  │
+│ ! blocked scout        triage     28s    $0.44/6    needs input   │
+│ ? unknown incident     diagnose   —      $1.20/5    hb missing 1m │
+│                                                                   │
+│ graph    fix ─► test ─► review                                    │
+│ queue    2 · priority normal · gates 0 · digest in 9m             │
+└───────────────────────────────────────────────────────────────────┘
+  1-5 tabs · w wake · s sleep · b budget · g graph · enter detail
+```
+
+| glyph | text | meaning |
+|---|---|---|
+| `~` | working | active run with a live heartbeat |
+| `z` | sleeping | no active run and nothing eligible to start |
+| `!` | blocked | classified as gate, input, auth or dependency |
+| `·` | queued | delivery accepted, waiting for a slot |
+| `?` | unknown | state not trusted or heartbeat missing |
+| `×` | lost | reconciliation confirmed the process is gone |
+| `✓` | done | run finished; not necessarily accepted |
+| `⌛` | gate | waiting for a human decision |
+
+Rules:
+
+- state is always glyph **and** word; color is secondary and `NO_COLOR` loses nothing;
+- sorting puts gates and blocked first, then working, queued, sleeping and done; `unknown` and `lost` group with blocked at the top; grouping by objective is optional;
+- `blocked` opens one reason line (`gate 12: push`, `needs input`, `cli login expired`, `waiting on fix`);
+- `w` wakes a sleeping sheep (a1 outside quiet hours, p1 inside); `s` sets it to sleep **after** the current run, holds queued deliveries and does not cancel; `stop` is a separate, gated action;
+- `b` opens the budget panel, `g` the dependency graph, `enter` the run timeline with `run_id`, `gate_id` and artifact ids;
+- the roster refreshes on events, never on a timer that steals input; a resize preserves selection and scroll;
+- `sheep watch --team incident` is the read-only terminal view of the same state; `sheep team status --team incident --json` returns the same fields for scripts.
+
+```json
+{
+  "team": "incident",
+  "objective": "reduce-open-p1",
+  "counts": { "working": 1, "sleeping": 1, "blocked": 1, "queued": 1, "unknown": 1 },
+  "gates": 0,
+  "queue": 2,
+  "budget": { "spent": 18.4, "cap": 40, "currency": "usd" },
+  "sheep": [
+    { "name": "fixer", "state": "working", "stage": "fix", "heartbeat_age_s": 12 }
+  ]
+}
+```
+
+### 18.12 worked examples
+
+**A. polled issue triage with an objective**
+
+1. `sheep source add linear-ops` registers a read-only Linear source with a 5 min interval.
+2. `sheep objective add reduce-open-p1` sets the goal, the checkable `done` and a `$20/day` envelope.
+3. `triage-open-issues` filters assigned p1 issues and uses `wake` with a 5 min minimum.
+4. a new issue passes the filter; the wake pre-flight finds budget and a `read` fence; `incident` starts a run with the objective id.
+5. the result and a question, if any, post to `#incidents`; the objective progress moves only when the artifact exists.
+6. a duplicate item from the poll and from a webhook produces one run.
+
+**B. CI failure chain across sheep**
+
+1. a `github.workflow_run` event passes the filter and starts the `incident-fix` automation at `high`.
+2. `fix` runs on `fixer` with `write`; it produces `diff.patch`.
+3. `test` depends on `fix` and receives the patch reference; it produces `tests.log`.
+4. `review` depends on `fix` and `test` and receives both references; it is read-only.
+5. the push remains a gate; the chain never approves it. A denial cancels `review` and leaves the artifacts intact.
+6. if `test` fails, `review` is skipped as `upstream_failed`; a `when=failed` cleanup stage could run instead.
+
+**C. weekly objective review**
+
+```bash
+sheep routine add objective-review \
+  --from watchdog \
+  --cron "0 9 * * 1" \
+  --timezone America/Sao_Paulo \
+  --objective reduce-open-p1 \
+  --priority low \
+  --notify '#incidents'
+```
+
+With no change, the delivery ends `nothing_new` and stays silent. With progress or a stall, one digest lists evidence, burn and the next three wake windows; re-planning is a p1 proposal.
+
+**D. heartbeat stall**
+
+`incident` stops beating during a provider outage. After two intervals it shows `unknown`; if reconciliation confirms the process is gone, it shows `lost` and `#flock` gets one bell. The delivery stays `queued`, not failed. A human may `r` restart once, or wait for the provider; the run is never reported as done.
+
+### 18.13 what autonomy does not mean
+
+- it is **not** self-approval: no team, objective or automation grants a gate;
+- it is **not** unbounded self-direction: objectives, success criteria and budgets are human-owned;
+- it is **not** a workflow engine: no loops, arbitrary branches or cross-workspace graphs;
+- it is **not** a reason to skip a fence, a share or a workspace boundary;
+- it is **not** silence: every wake, defer, stall and stop has a reason in the log;
+- sleeping, idle and `nothing_new` are **not** success; only an artifact and its checks are.
+
+## 19. journeys
+
+### 19.1 pull request review
 
 1. the pastor creates `review-on-push` for `reviewer`, fence `read`, filter on `main`.
 2. GitHub sends a signed push; the server verifies and returns `202` in 18 ms.
@@ -901,7 +1421,7 @@ All numbers are calibration hypotheses, not observed benchmarks.
 4. a `notify` action posts `#reviews` with the delivery id and the artifact link.
 5. no gate, because the run is read-only; the artifact is the proof.
 
-### 18.2 incident alert
+### 19.2 incident alert
 
 1. Sentry sends an issue event to `triage-incident`.
 2. the automation targets `incident`, fence `read`, `--approval always`.
@@ -909,14 +1429,14 @@ All numbers are calibration hypotheses, not observed benchmarks.
 4. the human approves once; the sheep collects logs and proposes a plan.
 5. a rollback is a separate gate, human-only; the automation cannot execute it.
 
-### 18.3 nightly digest
+### 19.3 nightly digest
 
 1. `sheep routine add morning --from watchdog --cron "0 9 * * 1-5"` creates a schedule automation.
 2. with nothing new, the delivery ends `succeeded` with `nothing_new` and no notification;
 3. with news, one `run` produces the digest and `notify` posts it;
 4. a missed window is recorded as `missed`, never replayed late without a human.
 
-### 18.4 external agent delegation
+### 19.4 external agent delegation
 
 1. an agent connects over MCP with a token scoped to `run:create` on `reviewer`.
 2. it calls `task.assign` with a review request and a caller idempotency key.
@@ -924,7 +1444,7 @@ All numbers are calibration hypotheses, not observed benchmarks.
 4. the human approves in the TUI; the agent polls `run.timeline` and fetches the artifact.
 5. the agent cannot approve, widen or create a second token.
 
-### 18.5 CI gate
+### 19.5 CI gate
 
 1. a CI job calls `sheep send fixer --wait --json` with a run idempotency key.
 2. the fixer edits the pasture, runs tests and tries to push.
@@ -932,7 +1452,7 @@ All numbers are calibration hypotheses, not observed benchmarks.
 4. the pastor approves the exact push; the job resumes with exit `0` and a `diff.patch`.
 5. a denied gate returns exit `4` with the reason as context.
 
-## 19. open questions
+## 20. open questions
 
 | # | question | proposal | why it matters |
 |---|---|---|---|
@@ -950,8 +1470,17 @@ All numbers are calibration hypotheses, not observed benchmarks.
 | 12 | rate limits | start conservative and publish them | avoid denial-of-wallet in the first release |
 | 13 | replay semantics | new key by default, p1 | a replay is a new decision, not a retry |
 | 14 | schedule migration | `sheep routine` becomes an alias of schedule automation | no two schedulers, no double execution |
+| 15 | poll backfill | none by default; 24 h maximum, p2 | a first poll must not flood the flock with old items |
+| 16 | sleep implementation | keep the terminal and thread when possible; recreate explicitly otherwise | the promise is durable context, not a frozen process |
+| 17 | objective ownership | human-owned in v1; sheep propose, capataz drafts | autonomy without ownership becomes drift |
+| 18 | dependency graph | stage edges only, max 3 stages and depth 3 | a general DAG engine is a different product |
+| 19 | preemption checkpoints | between turns and tool calls; never mid external effect | avoids duplicated or partial effects |
+| 20 | heartbeat intervals | 10 s working, 5 min idle; calibrate on real laptops | too tight creates false `unknown`, too loose delays detection |
+| 21 | channel mentions as wake | human mentions only, a1, p1 in quiet hours | external text must never wake a sheep directly |
+| 22 | budget reset timezone | workspace timezone, daily at local midnight | accounting must match the human's day |
+| 23 | team digest cadence | 15 min, silent when nothing changed | enough signal without becoming noise |
 
-## 20. acceptance criteria
+## 21. acceptance criteria
 
 1. A webhook can be created by CLI and TUI in one workspace, with the secret shown once and never present in config, logs or JSON output.
 2. A valid signature is accepted and acknowledged with `202` at p95 <= 300 ms; an invalid one returns `401` and creates no delivery.
@@ -968,3 +1497,10 @@ All numbers are calibration hypotheses, not observed benchmarks.
 13. Loop protection holds: no self-trigger without opt-in, chain depth <= 3, rate caps enforced.
 14. No automation, external agent or CI token can approve a gate, accept a share, apply a grant or change policy.
 15. The whole flow passes the signature, replay, injection, SSRF, tenant-crossing and redaction suites described in section 12.
+16. Polling never overlaps, uses conditional requests when available, stores a cursor, backs off on `429`/`5xx`, and runs outside every sheep sandbox with an egress allowlist.
+17. A missed heartbeat marks `unknown` after two intervals; `lost` appears only after reconciliation confirms the process is gone; no silence path turns into success.
+18. A wake respects the minimum interval, quiet hours and the budget pre-flight; deferred deliveries are recorded and are not silently dropped or run early.
+19. A dependency graph is acyclic, bounded to 3 stages, forwards artifact references, and propagates failure, gates and cancellation only downstream.
+20. Budget stops dispatch at the cap, pauses non-urgent work at 90%, and cannot be raised by an automation, sheep or capataz without p2.
+21. The TUI distinguishes `sleeping`, `working`, `blocked`, `queued` and `unknown` by glyph and text, shows the blocked reason, and requires the right class for `w` and `s`.
+22. Objective progress and completion are evidence-based; `done` without a checkable criterion and an artifact is refused, and a stale objective is surfaced.
