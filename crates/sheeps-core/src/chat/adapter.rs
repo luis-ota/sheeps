@@ -1,109 +1,111 @@
-//! Porta do adaptador de chat.
+//! Chat adapter port.
 //!
-//! O adaptador transporta bytes e devolve observações tipadas com evidência.
-//! Ele não decide sucesso, não lê a tela como transcrição e não inventa
-//! conclusão: silêncio vira `unknown` no prazo, nunca `done`.
+//! The adapter carries bytes and returns typed observations with evidence. It
+//! does not decide success, does not read the screen as a transcript and does
+//! not invent a conclusion: silence becomes `unknown` at the deadline, never
+//! `done`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::chat::gate::{ActionCommand, ActionKind, RiskClass};
 use crate::chat::ids::{QueueItemId, SessionId, TurnId};
 use crate::chat::queue::AckEvidence;
+use crate::chat::turn::TurnState;
 
-/// Como o texto chega ao sheep.
+/// How text reaches the sheep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamMode {
-    /// Sem streaming; mensagens chegam inteiras.
+    /// No streaming; messages arrive whole.
     None,
-    /// Chunks declarados.
+    /// Declared chunks.
     Chunked,
-    /// Protocolo próprio do adaptador.
+    /// Adapter-specific protocol.
     Protocol,
 }
 
-/// Como o adaptador reconhece o fim de um turno.
+/// How the adapter recognizes the end of a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnEndMode {
-    /// Mensagens `turn_started`/`turn_finished` com nonce.
+    /// `turn_started`/`turn_finished` messages with a nonce.
     Protocol,
-    /// Transição observada de working para done/idle.
+    /// Observed transition from working to done/idle.
     Status,
-    /// Saída do processo.
+    /// Process exit.
     Exit,
-    /// Nada observável; prazo vira `unknown`.
+    /// Nothing observable; the deadline becomes `unknown`.
     Timeout,
 }
 
-/// Mecanismo de interrupção disponível.
+/// Available interrupt mechanism.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterruptMode {
-    /// Sinal de interrupção.
+    /// Interrupt signal.
     Signal,
-    /// Encerramento da árvore.
+    /// Tree termination.
     Kill,
-    /// Protocolo do adaptador.
+    /// Adapter protocol.
     Protocol,
 }
 
-/// Quem hospeda os gates.
+/// Who hosts the gates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
-    /// Ações mediadas passam pela política do Sheeps.
+    /// Mediated actions go through Sheeps policy.
     Sheeps,
-    /// O CLI pergunta no próprio terminal; o chat só mostra.
+    /// The CLI asks in its own terminal; chat only displays it.
     Bot,
-    /// Nenhum gate é possível; a sessão é `ungated`.
+    /// No gate is possible; the session is `ungated`.
     None,
 }
 
-/// Manifesto de capacidades, validado antes do primeiro dispatch.
+/// Capability manifest, validated before the first dispatch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    /// Versão do schema (somente 1).
+    /// Schema version (only 1).
     pub schema_version: u32,
-    /// Adaptador.
+    /// Adapter.
     pub adapter_id: String,
-    /// Versão do pacote.
+    /// Package version.
     pub adapter_version: String,
-    /// Geração do protocolo do core.
+    /// Core protocol generation.
     pub core_generation: u32,
-    /// Capacidades.
+    /// Capabilities.
     pub capabilities: Capabilities,
 }
 
-/// Capacidades declaradas; ausentes nunca habilitam comportamento.
+/// Declared capabilities; an absent one never enables behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     /// Streaming.
     pub stream: StreamMode,
-    /// Detecção de fim de turno.
+    /// End-of-turn detection.
     pub turn_end: TurnEndMode,
-    /// Steering é opt-in e exige protocolo documentado.
+    /// Steering is opt-in and requires a documented protocol.
     pub steer: bool,
-    /// Protocolo de steering, obrigatório quando `steer`.
+    /// Steering protocol, required when `steer` is set.
     pub steer_protocol: String,
-    /// Interrupção.
+    /// Interrupt.
     pub interrupt: InterruptMode,
-    /// Tokens reportados?
+    /// Are tokens reported?
     pub tokens: bool,
-    /// Custo reportado?
+    /// Is cost reported?
     pub cost: bool,
-    /// Contexto reportado?
+    /// Is context reported?
     pub context: bool,
     /// Gates.
     pub approvals: ApprovalMode,
-    /// Artefatos disponíveis.
+    /// Available artifacts.
     pub artifacts: Vec<String>,
-    /// Ações estruturadas que podem gerar gate.
+    /// Structured actions that may create a gate.
     pub actions: Vec<ActionKind>,
 }
 
 impl Manifest {
-    /// Perfil mínimo para adaptador sem manifesto.
+    /// Minimal profile for an adapter without a manifest.
     pub fn minimal(adapter_id: impl Into<String>) -> Self {
         Self {
             schema_version: 1,
@@ -126,12 +128,17 @@ impl Manifest {
         }
     }
 
-    /// O adaptador declara ações mediadas?
+    /// The adapter declares mediated actions?
     pub fn mediates_actions(&self) -> bool {
         self.capabilities.approvals == ApprovalMode::Sheeps && !self.capabilities.actions.is_empty()
     }
 
-    /// Valida schema, steering e nomes de artefato.
+    /// Whether the manifest declares support for one action family.
+    pub fn declares(&self, kind: ActionKind) -> bool {
+        self.mediates_actions() && self.capabilities.actions.contains(&kind)
+    }
+
+    /// Validates schema, steering and artifact names.
     pub fn validate(&self) -> Result<(), ManifestError> {
         if self.schema_version != 1 {
             return Err(ManifestError::Schema);
@@ -148,22 +155,22 @@ impl Manifest {
         Ok(())
     }
 
-    /// Hash do manifesto, estável para auditoria.
+    /// Manifest hash, stable for audit.
     pub fn hash(&self) -> Option<crate::hash::ContentHash> {
         crate::hash::ContentHash::compute_json(self).ok()
     }
 }
 
-/// Erros de validação de manifesto.
+/// Manifest validation errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestError {
-    /// Versão de schema não suportada.
+    /// Unsupported schema version.
     Schema,
-    /// Identidade vazia.
+    /// Empty identity.
     Identity,
-    /// Geração inválida.
+    /// Invalid generation.
     Generation,
-    /// Steering sem protocolo.
+    /// Steering without a protocol.
     Steering,
 }
 
@@ -180,21 +187,21 @@ impl std::fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
-/// Vínculo de uma sessão com um terminal do core.
+/// Binding between a session and a core terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalBinding {
-    /// Id estável da instância do core.
+    /// Stable id of the core instance.
     pub core_id: String,
-    /// Máquina, quando remota.
+    /// Machine, when remote.
     pub machine_id: Option<String>,
-    /// Terminal no core.
+    /// Terminal in the core.
     pub terminal_id: String,
-    /// Incrementa a cada recriação.
+    /// Increments on every recreation.
     pub generation: u32,
 }
 
 impl TerminalBinding {
-    /// Cria e valida o vínculo.
+    /// Creates and validates the binding.
     pub fn new(
         core_id: impl Into<String>,
         machine_id: Option<String>,
@@ -215,130 +222,106 @@ impl TerminalBinding {
     }
 }
 
-/// Pedido para obter ou recriar o terminal da sessão.
+/// Request to obtain or recreate the session terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnsureTerminalRequest {
-    /// Sessão dona.
+    /// Owning session.
     pub session_id: SessionId,
-    /// Bot dono.
+    /// Owning bot.
     pub bot_id: String,
     /// Flock.
     pub flock_id: String,
-    /// Geração esperada; o adaptador devolve a efetiva.
+    /// Expected generation; the adapter returns the effective one.
     pub generation: u32,
-    /// Programa e argumentos.
+    /// Program and arguments.
     pub argv: Vec<String>,
-    /// Diretório de trabalho.
+    /// Working directory.
     pub cwd: String,
 }
 
-/// Envelope interno de uma entrega. Nunca é digitado pelo humano.
+/// Internal delivery envelope. Never typed by the human.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryEnvelope {
-    /// Item da fila.
+    /// Queue item.
     pub queue_item_id: QueueItemId,
-    /// Nonce correlacionado.
+    /// Correlated nonce.
     pub nonce: String,
-    /// Texto humano.
+    /// Human text.
     pub text: String,
-    /// Turno aberto.
+    /// Open turn.
     pub turn_id: TurnId,
-    /// Sessão.
+    /// Session.
     pub session_id: SessionId,
 }
 
-/// Resultado de uma tentativa de escrita.
+/// Result of one write attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryReceipt {
-    /// O adaptador confirmou o início com evidência.
+    /// The adapter confirmed the start with evidence.
     Accepted {
-        /// Evidência gravável.
+        /// Persistable evidence.
         evidence: AckEvidence,
     },
-    /// A escrita pode ter acontecido; o resultado não é conhecível.
+    /// The write may have happened; the result is not knowable.
     Ambiguous {
-        /// Classe sanitizada.
+        /// Sanitized class.
         class: AdapterErrorClass,
     },
-    /// Falha definitiva antes de qualquer aceitação.
+    /// Definitive failure before any acceptance.
     Rejected {
-        /// Classe sanitizada.
+        /// Sanitized class.
         class: AdapterErrorClass,
     },
 }
 
-/// Observação de um turno.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnObservation {
-    /// Ainda trabalhando.
-    Running,
-    /// O adaptador declarou sucesso.
-    Succeeded,
-    /// O adaptador declarou falha.
-    Failed,
-    /// Cancelado com evidência.
-    Cancelled,
-    /// O processo saiu; a conclusão continua não provada.
-    Exited {
-        /// Código, quando reportado.
-        code: Option<i32>,
-    },
-    /// O sheep espera um humano no próprio terminal.
-    WaitingHuman,
-    /// Terminal ou adaptador perdido.
-    Lost,
-    /// Não observável.
-    Unknown,
-}
-
-/// Saúde do adaptador.
+/// Adapter health.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdapterHealth {
-    /// Pronto, com id do core.
+    /// Ready, with the core id.
     Ready {
-        /// Id estável do core.
+        /// Stable core id.
         core_id: String,
     },
-    /// Indisponível; a sessão fica `disconnected`.
+    /// Unavailable; the session becomes `disconnected`.
     Unavailable {
-        /// Classe estável.
+        /// Stable class.
         class: AdapterErrorClass,
-        /// Mensagem sanitizada.
+        /// Sanitized message.
         message: String,
     },
 }
 
-/// Classe de erro do adaptador.
+/// Adapter error class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdapterErrorClass {
-    /// Socket/pipe fechado.
+    /// Closed socket/pipe.
     Transport,
-    /// Adaptador quebrou ou protocolo divergiu.
+    /// Adapter crashed or protocol diverged.
     Adapter,
-    /// Geração de protocolo incompatível.
+    /// Incompatible protocol generation.
     Incompatible,
-    /// Método ausente.
+    /// Missing method.
     CapabilityMissing,
-    /// Terminal sumiu.
+    /// Terminal disappeared.
     TerminalLost,
-    /// Evento perdido.
+    /// Lost event.
     EventGap,
-    /// Entrada inválida.
+    /// Invalid input.
     Invalid,
 }
 
-/// Erro sanitizado do adaptador.
+/// Sanitized adapter error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdapterError {
-    /// Classe estável.
+    /// Stable class.
     pub class: AdapterErrorClass,
-    /// Descrição sem conteúdo de terminal.
+    /// Description without terminal content.
     pub message: String,
 }
 
 impl AdapterError {
-    /// Erro curto.
+    /// Short error.
     pub fn new(class: AdapterErrorClass, message: impl Into<String>) -> Self {
         Self {
             class,
@@ -359,44 +342,45 @@ impl std::fmt::Display for AdapterError {
 
 impl std::error::Error for AdapterError {}
 
-/// Ação estruturada pedida pelo adaptador; passa pela política antes de rodar.
+/// Structured action requested by the adapter; policy runs before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestedAction {
-    /// Comando exato.
+    /// Exact command.
     pub command: ActionCommand,
-    /// Risco declarado.
+    /// Declared risk.
     pub risk: RiskClass,
-    /// Motivo do sheep.
+    /// Sheep's reason.
     pub reason: Option<String>,
 }
 
-/// Porta do adaptador de chat usada pelo coordenador.
+/// Chat adapter port used by the coordinator.
 pub trait ChatAdapter: Send {
-    /// Manifesto validado.
+    /// Validated manifest.
     fn manifest(&self) -> &Manifest;
 
-    /// Saúde atual; não inventa estado.
+    /// Current health; never invents state.
     fn health(&mut self) -> AdapterHealth;
 
-    /// Obtém ou cria o terminal da sessão.
+    /// Obtains or creates the session terminal.
     fn ensure_terminal(
         &mut self,
         request: EnsureTerminalRequest,
     ) -> Result<TerminalBinding, AdapterError>;
 
-    /// Escreve a entrega e devolve recibo com evidência.
+    /// Writes the delivery and returns a receipt with evidence.
     fn send(&mut self, binding: &TerminalBinding, envelope: &DeliveryEnvelope) -> DeliveryReceipt;
 
-    /// Observa o turno sem interpretar tela.
-    fn observe(&mut self, binding: &TerminalBinding, nonce: &str) -> TurnObservation;
+    /// Observes the turn without interpreting the screen. The returned state
+    /// is the single turn vocabulary; an exit code is never mapped to success.
+    fn observe(&mut self, binding: &TerminalBinding, nonce: &str) -> TurnState;
 
-    /// Lê a cauda para o log do turno; não é transcrição autoritativa.
+    /// Reads the tail for the turn log; not an authoritative transcript.
     fn read_tail(&mut self, binding: &TerminalBinding, lines: u64) -> Result<String, AdapterError>;
 
-    /// Interrompe o turno atual.
+    /// Interrupts the current turn.
     fn interrupt(&mut self, binding: &TerminalBinding) -> Result<(), AdapterError>;
 
-    /// Ações mediadas acumuladas desde a última chamada.
+    /// Mediated actions accumulated since the last call.
     fn take_requested_actions(&mut self) -> Vec<RequestedAction> {
         Vec::new()
     }

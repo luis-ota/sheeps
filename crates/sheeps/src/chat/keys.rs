@@ -1,11 +1,11 @@
-//! Mapeamento de teclas do chat. Puro, testável e independente do terminal.
+//! Chat key mapping. Pure, testable and independent of the terminal.
 //!
-//! `enter` só envia no composer. Dentro de um gate ele não decide nada; a
-//! decisão exige `a`, `t`, `f` ou `d` depois do comando exato visível.
+//! `enter` only sends in the composer. Inside a gate it decides nothing; the
+//! decision requires `a`, `t`, `f` or `d` after the exact visible command.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// Região ativa da tela.
+/// Active screen region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Composer,
@@ -16,7 +16,7 @@ pub enum Mode {
     Diag,
 }
 
-/// Ação de interface resolvida. Não carrega payload de domínio.
+/// Resolved UI action. It carries no domain payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
     Send,
@@ -37,7 +37,7 @@ pub enum UiAction {
     Ignore,
 }
 
-/// Ação exposta ao coordenador e ao palette.
+/// Action exposed to the coordinator and the palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerAction {
     Send,
@@ -64,7 +64,7 @@ fn shift(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::SHIFT)
 }
 
-/// Traduz uma tecla na região atual.
+/// Translates one key in the current region.
 pub fn map_key(mode: Mode, key: KeyEvent) -> UiAction {
     match mode {
         Mode::Palette | Mode::Help | Mode::Queue | Mode::Diag => match key.code {
@@ -97,7 +97,7 @@ pub fn map_key(mode: Mode, key: KeyEvent) -> UiAction {
     }
 }
 
-/// Aplica uma edição de texto. Retorna `true` quando o buffer mudou.
+/// Applies a text edit. Returns `true` when the buffer changed.
 pub fn edit_composer(key: KeyEvent, text: &mut String, cursor: &mut usize) -> bool {
     if control(&key) {
         return match key.code {

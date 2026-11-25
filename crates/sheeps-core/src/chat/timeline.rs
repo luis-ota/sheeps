@@ -1,34 +1,33 @@
-//! Timeline tipada: autoria obrigatória, partes por tipo e cartões de ação.
+//! Typed timeline: mandatory authorship, typed parts and action cards.
 //!
-//! Nada aqui deriva sucesso de silêncio, bytes ou código de saída. `unknown` é
-//! um estado de primeira classe e tem palavra e estilo próprios.
+//! Nothing here infers success from silence, bytes or an exit code. `unknown`
+//! is a first-class state with its own word and style.
 
 use serde::{Deserialize, Serialize};
 
-use crate::chat::ids::{MessageId, TurnId};
 use crate::time::Timestamp;
 
-/// Quem escreveu a mensagem. Confundir isso é um bug de produto.
+/// Who wrote the message. Confusing this is a product bug.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "origin", content = "data")]
 pub enum Origin {
-    /// O humano local.
+    /// The local human.
     Human,
-    /// Um sheep do flock.
+    /// A sheep of the flock.
     Sheep,
-    /// O próprio Sheeps.
+    /// Sheeps itself.
     System,
-    /// Um sheep falando com outro; nunca conta como fala humana.
+    /// One sheep talking to another; never counts as human speech.
     SheepToSheep {
-        /// Sheep remetente.
+        /// Sender sheep.
         from: String,
-        /// Sheep destinatário.
+        /// Receiver sheep.
         to: String,
     },
 }
 
 impl Origin {
-    /// Rótulo textual do autor, sem depender de cor.
+    /// Textual author label, never relying on color.
     pub fn label(&self, author_id: Option<&str>) -> String {
         match self {
             Self::Human => "you".to_owned(),
@@ -38,12 +37,12 @@ impl Origin {
         }
     }
 
-    /// Um sheep nunca responde um gate nem aprova nada.
+    /// A sheep never answers a gate nor approves anything.
     pub const fn is_human(&self) -> bool {
         matches!(self, Self::Human)
     }
 
-    /// Palavra persistida na coluna `origin`.
+    /// Canonical word stored in the `origin` column.
     pub const fn word(&self) -> &'static str {
         match self {
             Self::Human => "human",
@@ -54,24 +53,24 @@ impl Origin {
     }
 }
 
-/// Estado de um cartão de ação.
+/// State of an action card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
-    /// Ainda em execução.
+    /// Still running.
     Running,
-    /// Terminou com sucesso declarado pelo adaptador.
+    /// Finished with success declared by the adapter.
     Ok,
-    /// Terminou com falha declarada.
+    /// Finished with declared failure.
     Failed,
-    /// Cancelada.
+    /// Cancelled.
     Cancelled,
-    /// O adaptador não confirma o resultado.
+    /// The adapter cannot confirm the result.
     Unknown,
 }
 
 impl ActionStatus {
-    /// Palavra do cartão; `unknown` nunca usa o estilo de sucesso.
+    /// Canonical stored word; also the serde representation.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Running => "running",
@@ -82,37 +81,49 @@ impl ActionStatus {
         }
     }
 
-    /// Se a ação terminou.
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "running" => Some(Self::Running),
+            "ok" => Some(Self::Ok),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    /// Whether the action finished.
     pub const fn is_terminal(self) -> bool {
         !matches!(self, Self::Running)
     }
 }
 
-/// Cartão de ação: comando, diretório, status, duração e saída truncada.
+/// Action card: command, directory, status, duration and truncated output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionCard {
-    /// Família declarada pelo adaptador (`exec`, `push`, ...).
+    /// Family declared by the adapter (`exec`, `push`, ...).
     pub kind: String,
-    /// Comando exato como foi solicitado.
+    /// Exact command as requested.
     pub command: String,
-    /// Diretório de trabalho, quando declarado.
+    /// Working directory, when declared.
     pub cwd: Option<String>,
-    /// Status atual.
+    /// Current status.
     pub status: ActionStatus,
-    /// Início observado.
+    /// Observed start.
     pub started_at: Option<Timestamp>,
-    /// Fim observado.
+    /// Observed end.
     pub ended_at: Option<Timestamp>,
-    /// Código de saída, quando o adaptador reportou.
+    /// Exit code, when the adapter reported it.
     pub exit_code: Option<i32>,
-    /// Saída capturada, já truncada pelo adaptador.
+    /// Captured output, already truncated by the adapter.
     pub output: Option<String>,
-    /// Quantas linhas foram omitidas da captura.
+    /// How many lines were omitted from the capture.
     pub omitted_lines: u32,
 }
 
 impl ActionCard {
-    /// Cria um cartão mínimo.
+    /// Creates a minimal card.
     pub fn new(kind: impl Into<String>, command: impl Into<String>, status: ActionStatus) -> Self {
         Self {
             kind: kind.into(),
@@ -127,7 +138,7 @@ impl ActionCard {
         }
     }
 
-    /// Duração só existe quando início e fim foram observados.
+    /// Duration only exists when both ends were observed.
     pub fn duration_ms(&self) -> Option<u64> {
         let (Some(start), Some(end)) = (self.started_at, self.ended_at) else {
             return None;
@@ -135,7 +146,7 @@ impl ActionCard {
         end.duration_since(start)
     }
 
-    /// Primeira linha do cartão: o que rodou e como terminou.
+    /// First line of the card: what ran and how it ended.
     pub fn headline(&self) -> String {
         let mut line = format!("{}  {}", self.command, self.status.word());
         if let Some(duration) = self.duration_ms() {
@@ -144,7 +155,7 @@ impl ActionCard {
         line
     }
 
-    /// Saída resumida, no máximo `lines` linhas, com aviso de truncamento.
+    /// Output excerpt, at most `lines` lines, with a truncation notice.
     pub fn output_excerpt(&self, lines: usize) -> Vec<String> {
         let Some(output) = &self.output else {
             return Vec::new();
@@ -158,48 +169,48 @@ impl ActionCard {
     }
 }
 
-/// Referência a um artefato revisável.
+/// Reviewable artifact reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRef {
     /// `diff_turn`, `diff_working`, `diff_branch`, `log`, `checks`, `export`.
     pub kind: String,
-    /// Rótulo curto exibido no chip.
+    /// Short label shown in the chip.
     pub label: String,
-    /// Caminho relativo, quando existe.
+    /// Relative path, when it exists.
     pub path: Option<String>,
 }
 
-/// Parte de uma mensagem.
+/// Part of a message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Part {
-    /// Texto, opcionalmente markdown.
+    /// Text, optionally markdown.
     Text {
-        /// Conteúdo.
+        /// Content.
         text: String,
-        /// Se o adaptador declara markdown.
+        /// Whether the adapter declares markdown.
         markdown: bool,
     },
-    /// Cartão de ação.
+    /// Action card.
     Action(ActionCard),
-    /// Chip de artefato.
+    /// Artifact chip.
     Artifact(ArtifactRef),
-    /// Linha de estado do sistema.
+    /// System state line.
     System {
-        /// Texto curto.
+        /// Short text.
         text: String,
     },
-    /// Raciocínio, apenas quando o adaptador expõe.
+    /// Reasoning, only when the adapter exposes it.
     Reasoning {
-        /// Conteúdo colapsável.
+        /// Collapsible content.
         text: String,
-        /// Se está expandido na visão atual.
+        /// Whether it is expanded in the current view.
         expanded: bool,
     },
 }
 
 impl Part {
-    /// Palavra persistida na coluna `kind`.
+    /// Canonical word stored in the `kind` column.
     pub const fn kind_word(&self) -> &'static str {
         match self {
             Self::Text { .. } => "text",
@@ -211,102 +222,15 @@ impl Part {
     }
 }
 
-/// Uma mensagem completa da timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TimelineMessage {
-    /// Id durável.
-    pub id: MessageId,
-    /// Sequência monotônica por sessão.
-    pub seq: u64,
-    /// Turno ao qual pertence, quando aplicável.
-    pub turn_id: Option<TurnId>,
-    /// Autoria.
-    pub origin: Origin,
-    /// Id do autor (sheep ou humano), quando existe.
-    pub author_id: Option<String>,
-    /// Mensagem respondida.
-    pub reply_to: Option<MessageId>,
-    /// Momento de criação.
-    pub created_at: Timestamp,
-    /// Partes em ordem.
-    pub parts: Vec<Part>,
-}
-
-impl TimelineMessage {
-    /// Autor textual, sem cor.
-    pub fn author_label(&self) -> String {
-        self.origin.label(self.author_id.as_deref())
-    }
-    /// Texto concatenado das partes textuais.
-    pub fn text(&self) -> String {
-        self.parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-/// Separador de turno mostrado entre mensagens.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnSeparator {
-    /// Turno iniciado.
-    pub turn_id: TurnId,
-    /// Número visível do turno.
-    pub number: u32,
-    /// Itens atrás deste turno.
-    pub queued: u32,
-}
-
-/// Página de timeline; a UI nunca carrega a sessão inteira.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct TimelinePage {
-    /// Mensagens da página, em ordem crescente de `seq`.
-    pub messages: Vec<TimelineMessage>,
-    /// Há mais mensagens depois desta página.
-    pub has_more: bool,
-    /// Maior `seq` desta página, para paginar.
-    pub last_seq: u64,
-}
-
-/// Uma party só é renderizada se tiver conteúdo útil.
-pub fn renderable(part: &Part) -> bool {
-    match part {
-        Part::Text { text, .. } | Part::System { text } | Part::Reasoning { text, .. } => {
-            !text.trim().is_empty()
-        }
-        Part::Action(_) | Part::Artifact(_) => true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ulid::Ulid;
-
-    fn message(origin: Origin, text: &str) -> TimelineMessage {
-        TimelineMessage {
-            id: MessageId::from_ulid(Ulid::new()),
-            seq: 1,
-            turn_id: None,
-            origin,
-            author_id: Some("mimosa".into()),
-            reply_to: None,
-            created_at: Timestamp::from_millis(1),
-            parts: vec![Part::Text {
-                text: text.into(),
-                markdown: false,
-            }],
-        }
-    }
 
     #[test]
     fn authorship_is_textual_even_without_color() {
-        assert_eq!(message(Origin::Human, "hi").author_label(), "you");
-        assert_eq!(message(Origin::System, "hi").author_label(), "system");
+        assert_eq!(Origin::Human.label(Some("luis")), "you");
+        assert_eq!(Origin::System.label(None), "system");
+        assert_eq!(Origin::Sheep.label(Some("mimosa")), "mimosa");
         assert_eq!(
             Origin::SheepToSheep {
                 from: "mimosa".into(),

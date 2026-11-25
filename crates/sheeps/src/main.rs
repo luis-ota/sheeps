@@ -85,15 +85,20 @@ async fn main() -> ExitCode {
                 },
             };
             let flock_id = match flock {
-                Some(id) => id,
-                None => cwd
-                    .canonicalize()
-                    .ok()
-                    .and_then(|path| {
-                        path.file_name()
-                            .map(|name| name.to_string_lossy().into_owned())
-                    })
-                    .unwrap_or_else(|| "local".to_owned()),
+                Some(id) => {
+                    if let Err(error) = sheeps_core::chat::validate_flock_id(&id) {
+                        eprintln!("🐑 flock id: {error}");
+                        return ExitCode::from(2);
+                    }
+                    id
+                }
+                None => match sheeps_core::chat::flock_id_for_path(&cwd) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        eprintln!("🐑 flock from working directory: {error}");
+                        return ExitCode::from(2);
+                    }
+                },
             };
             let command = if command.is_empty() {
                 vec!["opencode".to_owned()]

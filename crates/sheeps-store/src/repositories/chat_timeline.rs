@@ -11,7 +11,7 @@ use super::chat_support::{
 use crate::StoreError;
 use crate::chat_model::{
     ChatEventRecord, ChatMessageRecord, ChatPartRecord, ChatTimelinePage, NewChatMessage,
-    NewChatPart, QueueItemRecord, SubmitChatMessage, SubmitChatOutcome,
+    NewChatPart, SubmitChatMessage, SubmitChatOutcome,
 };
 use crate::validation::{json_text, parse_json, validate_text};
 use crate::writer::Store;
@@ -154,7 +154,7 @@ pub(crate) fn get_message(
 }
 
 impl Store {
-    /// Submete uma mensagem e, atomicamente, seu item de fila durável.
+    /// Submits a message and, atomically, its durable queue item.
     pub fn submit_chat_message(
         &mut self,
         submission: SubmitChatMessage,
@@ -239,7 +239,7 @@ impl Store {
         })
     }
 
-    /// Acrescenta uma mensagem do sheep ou do sistema, sem fila.
+    /// Appends a sheep or system message, without a queue item.
     pub fn append_chat_message(
         &mut self,
         session: SessionId,
@@ -318,7 +318,7 @@ impl Store {
         })
     }
 
-    /// Última página da timeline. A UI não carrega a sessão inteira.
+    /// Latest timeline page. The UI does not load the whole session.
     pub fn chat_timeline_latest(
         &mut self,
         session: SessionId,
@@ -356,41 +356,7 @@ impl Store {
         })
     }
 
-    /// Full queue of a session, in sequence order.
-    pub fn chat_queue(&mut self, session: SessionId) -> Result<Vec<QueueItemRecord>, StoreError> {
-        let sql =
-            format!("SELECT {QUEUE_COLUMNS} FROM queue_items WHERE session_id = ?1 ORDER BY seq");
-        let mut statement = self
-            .connection()
-            .prepare(&sql)
-            .map_err(StoreError::from_sqlite)?;
-        let rows = statement
-            .query_map([session.to_string()], map_queue_item)
-            .map_err(StoreError::from_sqlite)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(StoreError::from_sqlite)
-    }
-
-    /// Itens ainda não terminais, para a visão da fila.
-    pub fn chat_open_queue(
-        &mut self,
-        session: SessionId,
-    ) -> Result<Vec<QueueItemRecord>, StoreError> {
-        self.chat_queue(session).map(|items| {
-            items
-                .into_iter()
-                .filter(|item| {
-                    !matches!(
-                        item.state,
-                        sheeps_core::chat::QueueState::Acked
-                            | sheeps_core::chat::QueueState::Cancelled
-                    )
-                })
-                .collect()
-        })
-    }
-
-    /// Eventos de replay depois de uma sequência.
+    /// Replay events after a sequence.
     pub fn chat_events(
         &mut self,
         session: SessionId,
@@ -437,7 +403,7 @@ impl Store {
         Ok(events)
     }
 
-    /// Trilha de auditoria em ordem cronológica.
+    /// Audit trail in chronological order.
     pub fn chat_audit(
         &mut self,
         limit: u32,

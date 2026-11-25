@@ -1,11 +1,9 @@
-//! Sessões de chat, vínculo com terminal, pausa e rascunho espelhado.
+//! Chat sessions, terminal binding, pause and mirrored draft.
 
 use sheeps_core::chat::{SessionId, TerminalBinding};
 use sheeps_core::time::Timestamp;
 
-use super::chat_support::{
-    SESSION_COLUMNS, map_session, ms, parse_connection, parse_session, refresh_session_state,
-};
+use super::chat_support::{SESSION_COLUMNS, map_session, ms, parse_session, refresh_session_state};
 use super::find_optional;
 use crate::StoreError;
 use crate::chat_model::{ChatConnection, ChatDraftRecord, ChatSessionRecord, NewChatSession};
@@ -30,7 +28,7 @@ pub(crate) fn get_session(
 }
 
 impl Store {
-    /// Cria uma sessão ociosa. O terminal só é criado no primeiro dispatch.
+    /// Creates an idle session. The terminal is only created on first dispatch.
     pub fn create_chat_session(
         &mut self,
         new: NewChatSession,
@@ -56,7 +54,7 @@ impl Store {
         self.get_chat_session(new.id)
     }
 
-    /// Lê uma sessão por id.
+    /// Reads one session by id.
     pub fn get_chat_session(
         &mut self,
         session: SessionId,
@@ -64,7 +62,7 @@ impl Store {
         get_session(self.connection(), session)
     }
 
-    /// Lista sessões de um flock, mais recentes primeiro.
+    /// Lists the sessions of a flock, newest first.
     pub fn list_chat_sessions(
         &mut self,
         flock_id: &str,
@@ -85,7 +83,7 @@ impl Store {
             .map_err(StoreError::from_sqlite)
     }
 
-    /// Registra o vínculo atual (ou a ausência dele) e o estado da conexão.
+    /// Records the current binding (or its absence) and the connection state.
     pub fn set_chat_binding(
         &mut self,
         session: SessionId,
@@ -118,7 +116,7 @@ impl Store {
         self.get_chat_session(session)
     }
 
-    /// Marca conexão perdida ou não confirmável. A fila segura.
+    /// Marks the connection lost or unconfirmable. The queue holds.
     pub fn set_chat_connection(
         &mut self,
         session: SessionId,
@@ -135,7 +133,7 @@ impl Store {
         self.get_chat_session(session)
     }
 
-    /// Pausa ou retoma uma sessão; a fila não é descartada.
+    /// Pauses or resumes a session; the queue is not discarded.
     pub fn set_chat_paused(
         &mut self,
         session: SessionId,
@@ -152,7 +150,7 @@ impl Store {
         self.get_chat_session(session)
     }
 
-    /// Arquiva sem apagar nada.
+    /// Archives without deleting anything.
     pub fn archive_chat_session(
         &mut self,
         session: SessionId,
@@ -169,7 +167,7 @@ impl Store {
         self.get_chat_session(session)
     }
 
-    /// Espelha o rascunho do composer, com a posição do cursor.
+    /// Mirrors the composer draft with the cursor position.
     pub fn save_chat_draft(
         &mut self,
         session: SessionId,
@@ -202,7 +200,7 @@ impl Store {
         Ok(())
     }
 
-    /// Recupera o rascunho de uma sessão, se existir.
+    /// Loads a session draft, when it exists.
     pub fn chat_draft(
         &mut self,
         session: SessionId,
@@ -239,7 +237,7 @@ impl Store {
         .transpose()
     }
 
-    /// Estado explícito da conexão de uma sessão.
+    /// Explicit connection state of a session.
     pub fn chat_connection(&mut self, session: SessionId) -> Result<ChatConnection, StoreError> {
         let raw: String = self
             .connection()
@@ -252,6 +250,6 @@ impl Store {
                 rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound("chat session"),
                 other => StoreError::from_sqlite(other),
             })?;
-        parse_connection(&raw)
+        ChatConnection::from_word(&raw).ok_or(StoreError::Corrupt)
     }
 }

@@ -24,10 +24,27 @@ following decisions where the schema could have been read two ways.
 - **dispatch.** One in-flight item per session is enforced by a partial unique index and by `dispatch_guard`;
   the flock limit is four. Boot calls `reconcile_chat`, which turns every `dispatching`/`dispatched` item into
   `unknown` and never re-dispatches it. Deadline expiry is a separate sweep.
-- **gates.** Decision keys are `a`, `t`, `f` and `d` only. `enter` has no decision path in the keymap and the store
-  requires `command_visible = true`; a grant is inserted in the same transaction as the approval. Commands are
-  canonicalized as `ActionCommand` and hashed, so changing argv, cwd or paths invalidates the grant.
-- **policy.** The MVP policy has no allowlist entries and no persistent configuration yet. A destructive action or
-  an always-gated family produces a gate; denied actions are audited with `policy.denied` and a system line.
+- **gates.** Decision keys are `a`, `t`, `f` and `d` only. `enter` has no decision path in the keymap. A decision
+  requires a typed `CommandEvidence` carrying the approval id and the whole `ActionCommand` (argv, cwd, paths and
+  env refs); the store compares it with the persisted approval, so changing any field invalidates it. The
+  decision maker is identified by the real uid (`/proc/self/status`), not by `$USER`.
+- **grants.** A grant is inserted in the same transaction as the approval and is single-use: `used_at` and
+  `used_turn_id` are written by an atomic conditional update before the action is allowed. Reusing it is a replay
+  and fails; `active_grants` only returns unused, unrevoked and unexpired rows.
+- **queue barrier.** A pending gate holds the queue and blocks the composer: `gate` outranks `working` in
+  `derive_state`, so `claim` and `submit` both stop. After `approve`/`deny` the next tick recomputes the state
+  and resumes dispatch of the already queued items. `fail` or `unknown` is written on every post-claim path, so
+  an item never stays stuck in `dispatching`.
+- **policy.** The MVP policy has no allowlist entries and no persistent configuration yet. Risk and action family
+  are derived from argv, with the adapter's declared values acting as a floor. Rules must use explicit argv
+  prefixes (no shell indirection and a subcommand for multi-verb programs). A destructive action or an
+  always-gated family produces a gate; denied actions are audited with `policy.denied` and a system line.
+- **flock identity.** `--flock` is optional; the default id is `flock_<16 hex>` derived from the canonical working
+  directory hash. Explicit ids are validated as `[A-Za-z0-9._-]{1,128}` so a name is never confused with a
+  different checkout that happens to share its directory name.
+- **spawn hardening.** The terminal protocol has no `env_clear` flag, so the adapter prefixes the sheep argv with
+  `env -i` and re-injects only an allowlist (`PATH`, `HOME`, locale, XDG, Cargo/Rustup homes, ...). The spawn
+  carries a `sheeps.sandbox = env-i/v1` label so pre-hardening terminals are never reused. Observation is only
+  trusted when the Herdr turn number matches the one returned by the accepted send for that nonce.
 - **out of scope here.** Attachments, `/diff`, `/log`, `/checks`, export, notifications, session pickers and
   grant management UI remain in M4/M5. The palette and the diagnostics overlay are present with contextual reasons.

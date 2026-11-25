@@ -1,14 +1,17 @@
-//! Repositórios internos. Nenhum tipo SQLite atravessa a API pública.
+//! Internal repositories. No SQLite type crosses the public API.
 
 mod approvals;
 mod artifacts;
 mod attempts;
 mod bots;
+mod chat_delivery;
 mod chat_gates;
 mod chat_queue;
+mod chat_reconcile;
 mod chat_sessions;
 mod chat_support;
 mod chat_timeline;
+mod chat_turn;
 mod events;
 mod leases;
 mod runs;

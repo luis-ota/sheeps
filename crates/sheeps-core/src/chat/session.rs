@@ -30,7 +30,7 @@ pub enum SessionState {
 }
 
 impl SessionState {
-    /// Displayed word, always lowercase.
+    /// Displayed word, always lowercase. Also the canonical stored word.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Ready => "ready",
@@ -41,6 +41,21 @@ impl SessionState {
             Self::Disconnected => "disconnected",
             Self::Unknown => "unknown",
             Self::Archived => "archived",
+        }
+    }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "ready" => Some(Self::Ready),
+            "working" => Some(Self::Working),
+            "gate" => Some(Self::Gate),
+            "queued" => Some(Self::Queued),
+            "paused" => Some(Self::Paused),
+            "disconnected" => Some(Self::Disconnected),
+            "unknown" => Some(Self::Unknown),
+            "archived" => Some(Self::Archived),
+            _ => None,
         }
     }
 

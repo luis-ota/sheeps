@@ -1,10 +1,13 @@
-//! Gates e grants: pedido, decisão humana, expiração e revogação.
+//! Gates and grants: request, human decision, expiry, consumption and
+//! revocation.
 //!
-//! A decisão reutiliza a máquina de estados do domínio. `enter` não tem
-//! caminho aqui: só `approve`/`deny` com comando visível e ator humano.
+//! The decision reuses the domain state machine. `enter` has no path here: only
+//! `approve`/`deny` with the proof that the exact command was fully shown and a
+//! human actor. A grant is single-use, so approving is a real barrier.
 
 use sheeps_core::chat::{
-    ChatApproval, ChatApprovalId, GateState, Grant, GrantId, HumanActor, SessionId,
+    ActionCommand, ChatApproval, ChatApprovalId, GateState, Grant, GrantId, HumanActor, SessionId,
+    TurnId,
 };
 use sheeps_core::time::Timestamp;
 use ulid::Ulid;
@@ -55,8 +58,24 @@ fn persist_decision(
     Ok(())
 }
 
+/// Fails unless the approval's session belongs to the flock the caller is
+/// acting in. A decision is never accepted across flocks.
+fn ensure_same_flock(
+    connection: &rusqlite::Connection,
+    approval: &ChatApproval,
+    flock_id: &str,
+) -> Result<(), StoreError> {
+    let session = get_session(connection, approval.session_id)?;
+    if session.flock_id != flock_id {
+        return Err(StoreError::InvalidValue(
+            "approval flock differs from caller flock".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
-    /// Registra um pedido de gate pendente.
+    /// Records a pending gate request.
     pub fn request_chat_approval(
         &mut self,
         request: NewChatApproval,
@@ -87,7 +106,7 @@ impl Store {
                 approval.id.to_string(),
                 approval.session_id.to_string(),
                 approval.turn_id.map(|turn| turn.to_string()),
-                approval.command.kind.as_str(),
+                approval.command.kind.word(),
                 json_text(&approval.command)?,
                 approval.command_hash.to_string(),
                 approval.risk_class.word(),
@@ -121,7 +140,7 @@ impl Store {
             &serde_json::json!({
                 "session_id": approval.session_id.to_string(),
                 "approval_id": approval.id.to_string(),
-                "action_kind": approval.command.kind.as_str(),
+                "action_kind": approval.command.kind.word(),
                 "command_hash": approval.command_hash.to_string(),
                 "risk_class": approval.risk_class.word(),
                 "policy_version": &approval.policy_version,
@@ -133,7 +152,8 @@ impl Store {
         load_approval(self.connection(), approval.id)
     }
 
-    /// Aprova e emite um grant dentro da mesma transação.
+    /// Approves and issues exactly one single-use grant in the same
+    /// transaction. The flock check happens before the decision mutates state.
     pub fn approve_chat_gate(
         &mut self,
         decision: DecideChatApproval,
@@ -143,6 +163,7 @@ impl Store {
         validate_text(flock_id, "flock_id", 128)?;
         let transaction = self.transaction()?;
         let mut approval = load_approval(&transaction, decision.approval_id)?;
+        ensure_same_flock(&transaction, &approval, flock_id)?;
         let grant_id = GrantId::from_ulid(Ulid::new());
         let actor = HumanActor::new(decision.decided_by.clone());
         let grant = approval
@@ -150,15 +171,16 @@ impl Store {
                 grant_id,
                 decision.scope,
                 &actor,
-                decision.command_visible,
+                &decision.evidence,
                 decision.decided_at,
             )
             .map_err(gate_error)?;
         persist_decision(&transaction, &approval)?;
         transaction.execute(
             "INSERT INTO grants(id, flock_id, session_id, approval_id, scope, command_hash,
-                 paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)",
+                 paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms,
+                 used_at_ms, used_turn_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, NULL)",
             rusqlite::params![
                 grant.id.to_string(),
                 flock_id,
@@ -212,12 +234,14 @@ impl Store {
         })
     }
 
-    /// Nega com motivo opcional. Nenhum grant é emitido.
+    /// Denies with an optional reason. No grant is issued.
     pub fn deny_chat_gate(
         &mut self,
         decision: DenyChatApproval,
+        flock_id: &str,
     ) -> Result<ChatDecisionOutcome, StoreError> {
         validate_text(&decision.decided_by, "decided_by", 200)?;
+        validate_text(flock_id, "flock_id", 128)?;
         if decision
             .note
             .as_deref()
@@ -229,12 +253,13 @@ impl Store {
         }
         let transaction = self.transaction()?;
         let mut approval = load_approval(&transaction, decision.approval_id)?;
+        ensure_same_flock(&transaction, &approval, flock_id)?;
         let actor = HumanActor::new(decision.decided_by.clone());
         approval
             .deny(
                 &actor,
                 decision.note.clone(),
-                decision.command_visible,
+                &decision.evidence,
                 decision.decided_at,
             )
             .map_err(gate_error)?;
@@ -275,12 +300,12 @@ impl Store {
         })
     }
 
-    /// Lê um gate por id.
+    /// Reads one gate by id.
     pub fn chat_approval(&mut self, approval: ChatApprovalId) -> Result<ChatApproval, StoreError> {
         load_approval(self.connection(), approval)
     }
 
-    /// Gates pendentes de uma sessão, em ordem de pedido.
+    /// Pending gates of a session, in request order.
     pub fn pending_chat_approvals(
         &mut self,
         session: SessionId,
@@ -300,7 +325,7 @@ impl Store {
             .map_err(StoreError::from_sqlite)
     }
 
-    /// Grants ativos de uma sessão ou flock.
+    /// Active (unused, unrevoked, unexpired) grants of a session or flock.
     pub fn active_grants(
         &mut self,
         flock_id: &str,
@@ -310,7 +335,8 @@ impl Store {
         validate_text(flock_id, "flock_id", 128)?;
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND revoked_at_ms IS NULL
-             AND expires_at_ms > ?2 AND (?3 IS NULL OR session_id = ?3 OR scope = 'flock')
+             AND used_at_ms IS NULL AND expires_at_ms > ?2
+             AND (?3 IS NULL OR session_id = ?3 OR scope = 'flock')
              ORDER BY issued_at_ms"
         );
         let session_raw = session.map(|session| session.to_string());
@@ -325,7 +351,72 @@ impl Store {
             .map_err(StoreError::from_sqlite)
     }
 
-    /// Expira gates pendentes cujo prazo venceu. Idempotente.
+    /// Consumes the first active grant that matches the exact command for one
+    /// turn. Returns `None` when there is no match; the atomic update makes a
+    /// concurrent double-spend impossible.
+    pub fn consume_grant_for(
+        &mut self,
+        flock_id: &str,
+        session: SessionId,
+        command: &ActionCommand,
+        turn: TurnId,
+        now: Timestamp,
+    ) -> Result<Option<Grant>, StoreError> {
+        validate_text(flock_id, "flock_id", 128)?;
+        let hash = command
+            .hash()
+            .map_err(|_| StoreError::InvalidValue("command hash".to_owned()))?;
+        let transaction = self.transaction()?;
+        let sql = format!(
+            "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND command_hash = ?2
+             AND revoked_at_ms IS NULL AND used_at_ms IS NULL AND expires_at_ms > ?3
+             AND (session_id = ?4 OR scope = 'flock')
+             ORDER BY issued_at_ms LIMIT 1"
+        );
+        let Some(mut record) = super::find_optional(
+            &transaction,
+            &sql,
+            &[
+                &flock_id.to_string(),
+                &hash.to_string(),
+                &ms(now),
+                &session.to_string(),
+            ],
+            map_grant,
+        )?
+        else {
+            return Ok(None);
+        };
+        record.consume(turn, now).map_err(gate_error)?;
+        let changed = transaction.execute(
+            "UPDATE grants SET used_at_ms = ?2, used_turn_id = ?3
+             WHERE id = ?1 AND used_at_ms IS NULL AND revoked_at_ms IS NULL
+             AND expires_at_ms > ?2",
+            rusqlite::params![record.id.to_string(), ms(now), turn.to_string()],
+        )?;
+        if changed != 1 {
+            return Ok(None);
+        }
+        append_audit(
+            &transaction,
+            format!("aud_{}", Ulid::new()),
+            now,
+            "system",
+            None,
+            "grant.consumed",
+            &serde_json::json!({
+                "session_id": session.to_string(),
+                "grant_id": record.id.to_string(),
+                "approval_id": record.approval_id.to_string(),
+                "turn_id": turn.to_string(),
+                "command_hash": hash.to_string(),
+            }),
+        )?;
+        transaction.commit()?;
+        Ok(Some(record))
+    }
+
+    /// Expires pending gates whose deadline passed. Idempotent.
     pub fn expire_chat_approvals(&mut self, now: Timestamp) -> Result<u32, StoreError> {
         let transaction = self.transaction()?;
         let mut expired: Vec<(String, String)> = Vec::new();
@@ -385,7 +476,7 @@ impl Store {
         Ok(count)
     }
 
-    /// Revoga um grant para ações futuras.
+    /// Revokes a grant for future actions.
     pub fn revoke_grant(
         &mut self,
         grant: GrantId,
@@ -418,7 +509,7 @@ impl Store {
         Ok(record)
     }
 
-    /// Supersede gates pendentes após mudança de política.
+    /// Supersedes pending gates after a policy change.
     pub fn supersede_chat_approvals(
         &mut self,
         session: SessionId,
@@ -452,7 +543,7 @@ impl Store {
         Ok(changed as u32)
     }
 
-    /// Gate visível no topo da sessão: o primeiro pendente por prazo.
+    /// First pending gate of the session, by deadline.
     pub fn visible_chat_gate(
         &mut self,
         session: SessionId,
@@ -470,11 +561,11 @@ impl Store {
         )
     }
 
-    /// Registra uma negação da política sem criar gate.
+    /// Records a policy denial without creating a gate.
     pub fn record_chat_policy_denial(
         &mut self,
         session: SessionId,
-        command: &sheeps_core::chat::ActionCommand,
+        command: &ActionCommand,
         risk: sheeps_core::chat::RiskClass,
         reason: &str,
         policy_version: &str,
@@ -494,7 +585,7 @@ impl Store {
             "policy.denied",
             &serde_json::json!({
                 "session_id": session.to_string(),
-                "action_kind": command.kind.as_str(),
+                "action_kind": command.kind.word(),
                 "command_hash": hash.to_string(),
                 "risk_class": risk.word(),
                 "policy_version": policy_version,

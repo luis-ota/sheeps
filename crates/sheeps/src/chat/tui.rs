@@ -1,4 +1,4 @@
-//! TUI do chat: sidebar do flock, timeline, composer/gate, overlays e palette.
+//! Chat TUI: flock sidebar, timeline, composer/gate, overlays and palette.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -7,7 +7,7 @@ use base64::Engine;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use sheeps_core::chat::{DecisionKey, SessionId};
+use sheeps_core::chat::{CommandEvidence, DecisionKey, SessionId};
 
 use super::coordinator::{ChatCoordinator, SubmitResult};
 use super::keys::{ComposerAction, Mode, UiAction, edit_composer, map_key};
@@ -33,7 +33,7 @@ pub struct App {
     draft_dirty: bool,
     last_tick: Instant,
     last_draft: Instant,
-    visible_gate: Option<String>,
+    visible_gate: Option<CommandEvidence>,
 }
 
 impl App {
@@ -441,7 +441,7 @@ fn filter_palette(
         .collect()
 }
 
-/// Executa a TUI até `ctrl+q` ou erro de I/O.
+/// Runs the TUI until `ctrl+q` or an I/O error.
 pub fn run(coordinator: ChatCoordinator, plain: bool) -> Result<(), String> {
     let guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());

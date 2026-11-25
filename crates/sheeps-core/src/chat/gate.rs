@@ -1,8 +1,9 @@
-//! Gates: a decisão humana sobre uma ação com efeito externo.
+//! Gates: the human decision over an action with an external effect.
 //!
-//! O gate protege ações *estruturadas e mediadas*; não é sandbox. `enter`
-//! sozinho nunca decide: a decisão exige a tecla de escopo, depois de o
-//! comando exato estar visível.
+//! A gate protects structured, mediated actions; it is not a sandbox. `enter`
+//! alone never decides: a decision needs a scope key, and only after the exact
+//! command was fully shown to the human. That fact is a typed proof
+//! ([`CommandEvidence`]), not a boolean anyone can pass.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,29 +12,29 @@ use crate::error::{DomainError, DomainResult};
 use crate::hash::ContentHash;
 use crate::time::Timestamp;
 
-/// Família da ação pedida.
+/// Family of the requested action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
-    /// `git push` e equivalentes.
+    /// `git push` and equivalents.
     Push,
-    /// Execução de comando fora da allowlist.
+    /// Command execution outside the allowlist.
     Exec,
-    /// Publicação de pacote ou release.
+    /// Package or release publication.
     Publish,
-    /// Deploy em ambiente.
+    /// Deployment to an environment.
     Deploy,
-    /// Remoção destrutiva.
+    /// Destructive removal.
     Delete,
-    /// Mudança de permissões.
+    /// Permission change.
     Grant,
-    /// Outra ação declarada pelo adaptador.
+    /// Another action declared by the adapter.
     Other,
 }
 
 impl ActionKind {
-    /// Texto canônico usado em policy, hash e auditoria.
-    pub const fn as_str(self) -> &'static str {
+    /// Canonical stored word; also the serde representation.
+    pub const fn word(self) -> &'static str {
         match self {
             Self::Push => "push",
             Self::Exec => "exec",
@@ -45,7 +46,21 @@ impl ActionKind {
         }
     }
 
-    /// Ações destrutivas nunca ganham regra reutilizável.
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "push" => Some(Self::Push),
+            "exec" => Some(Self::Exec),
+            "publish" => Some(Self::Publish),
+            "deploy" => Some(Self::Deploy),
+            "delete" => Some(Self::Delete),
+            "grant" => Some(Self::Grant),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    /// Destructive actions never receive a reusable rule.
     pub const fn is_always_gated(self) -> bool {
         matches!(
             self,
@@ -54,24 +69,24 @@ impl ActionKind {
     }
 }
 
-/// Classe de risco avaliada pela política.
+/// Risk class evaluated by the policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskClass {
-    /// Leitura dentro do pasto.
+    /// Read inside the pasture.
     Read,
-    /// Escrita dentro do escopo declarado.
+    /// Write inside the declared scope.
     Write,
-    /// Rede.
+    /// Network.
     Network,
-    /// Execução de comando não allowlisted.
+    /// Execution of a non-allowlisted command.
     Execute,
-    /// Destrutivo, sem reuso.
+    /// Destructive, never reusable.
     Destructive,
 }
 
 impl RiskClass {
-    /// Palavra exibida no gate.
+    /// Canonical stored word; also the serde representation.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -81,25 +96,37 @@ impl RiskClass {
             Self::Destructive => "destructive",
         }
     }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            "network" => Some(Self::Network),
+            "execute" => Some(Self::Execute),
+            "destructive" => Some(Self::Destructive),
+            _ => None,
+        }
+    }
 }
 
-/// Comando canônico: qualquer mudança invalida um grant.
+/// Canonical command: any change invalidates a grant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionCommand {
-    /// Família declarada.
+    /// Declared family.
     pub kind: ActionKind,
-    /// argv exato, sem shell string.
+    /// Exact argv, never a shell string.
     pub argv: Vec<String>,
-    /// Diretório de trabalho.
+    /// Working directory.
     pub cwd: String,
-    /// Caminhos afetados.
+    /// Affected paths.
     pub paths: Vec<String>,
-    /// Referências a ambiente, nunca valores.
+    /// Environment references, never values.
     pub env_refs: Vec<String>,
 }
 
 impl ActionCommand {
-    /// Valida e cria. `argv` nunca vazio, sem NUL.
+    /// Validates and creates. `argv` is never empty and never contains NUL.
     pub fn new(
         kind: ActionKind,
         argv: Vec<String>,
@@ -128,31 +155,31 @@ impl ActionCommand {
         })
     }
 
-    /// Display exact argument boundaries as JSON, with `cwd` shown separately.
+    /// Displays the exact argument boundaries as JSON; `cwd` is shown apart.
     pub fn display(&self) -> String {
         serde_json::to_string(&self.argv).expect("string arguments serialize as JSON")
     }
 
-    /// Hash canônico do comando, cwd e caminhos.
+    /// Canonical hash of the command, cwd and paths.
     pub fn hash(&self) -> DomainResult<ContentHash> {
         ContentHash::compute_json(self)
     }
 }
 
-/// Escopo de uma decisão.
+/// Scope of a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionScope {
-    /// Esta ação exata, esta tentativa.
+    /// This exact action, this attempt.
     Once,
-    /// Esta família pelo turno atual.
+    /// This family for the current turn.
     Turn,
-    /// Esta família pelo flock, no máximo uma hora.
+    /// This family for the flock, at most one hour.
     Flock,
 }
 
 impl DecisionScope {
-    /// Validade máxima do grant emitido.
+    /// Maximum validity of the issued grant.
     pub const fn max_validity_ms(self) -> u64 {
         match self {
             Self::Once => 10 * 60 * 1000,
@@ -161,7 +188,7 @@ impl DecisionScope {
         }
     }
 
-    /// Palavra da decisão.
+    /// Canonical stored word; also the serde representation.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Once => "once",
@@ -169,28 +196,38 @@ impl DecisionScope {
             Self::Flock => "flock",
         }
     }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "once" => Some(Self::Once),
+            "turn" => Some(Self::Turn),
+            "flock" => Some(Self::Flock),
+            _ => None,
+        }
+    }
 }
 
-/// Estado do gate.
+/// Gate state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateState {
-    /// Esperando decisão.
+    /// Waiting for a decision.
     Pending,
-    /// Aprovado com escopo e grant.
+    /// Approved with scope and grant.
     Approved,
-    /// Negado com motivo opcional.
+    /// Denied with an optional reason.
     Denied,
-    /// Expirou sem decisão.
+    /// Expired without a decision.
     Expired,
-    /// Uma mudança de política invalidou o pedido.
+    /// A policy change invalidated the request.
     Superseded,
-    /// O turno terminou antes da decisão.
+    /// The turn ended before a decision.
     Cancelled,
 }
 
 impl GateState {
-    /// Palavra exibida.
+    /// Canonical stored word; also the serde representation.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Pending => "pending",
@@ -201,45 +238,95 @@ impl GateState {
             Self::Cancelled => "cancelled",
         }
     }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(Self::Pending),
+            "approved" => Some(Self::Approved),
+            "denied" => Some(Self::Denied),
+            "expired" => Some(Self::Expired),
+            "superseded" => Some(Self::Superseded),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
 }
 
-/// Pedido de decisão. Um gate por sessão é visível; os outros esperam.
+/// Proof that the exact command of one approval was fully rendered to the
+/// human. It carries the approval identity and the whole [`ActionCommand`]
+/// (argv, cwd, paths and env refs); the store cross-checks it against the
+/// stored approval before deciding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandEvidence {
+    approval_id: ChatApprovalId,
+    command: ActionCommand,
+}
+
+impl CommandEvidence {
+    /// Built by the view after the whole command was rendered on screen.
+    pub fn shown(approval_id: ChatApprovalId, command: ActionCommand) -> Self {
+        Self {
+            approval_id,
+            command,
+        }
+    }
+
+    /// For trusted callers that already hold the approval (engine replay,
+    /// tests); the store still verifies identity and command.
+    pub fn from_approval(approval: &ChatApproval) -> Self {
+        Self::shown(approval.id, approval.command.clone())
+    }
+
+    /// Whether this proof is about exactly this approval and command.
+    pub fn matches(&self, approval: &ChatApproval) -> bool {
+        self.approval_id == approval.id && self.command == approval.command
+    }
+
+    /// The exact command the human saw.
+    pub fn command(&self) -> &ActionCommand {
+        &self.command
+    }
+}
+
+/// Human decision request. One gate per session is visible; the others wait.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatApproval {
-    /// Identidade.
+    /// Identity.
     pub id: ChatApprovalId,
-    /// Sessão que pediu.
+    /// Session that asked.
     pub session_id: SessionId,
-    /// Turno que pediu.
+    /// Turn that asked.
     pub turn_id: Option<TurnId>,
-    /// Comando exato.
+    /// Exact command.
     pub command: ActionCommand,
-    /// Hash do comando.
+    /// Command hash.
     pub command_hash: ContentHash,
-    /// Risco avaliado.
+    /// Evaluated risk.
     pub risk_class: RiskClass,
-    /// Motivo declarado pelo sheep.
+    /// Reason declared by the sheep.
     pub reason: Option<String>,
-    /// Versão da política congelada no pedido.
+    /// Policy version frozen in the request.
     pub policy_version: String,
-    /// Estado.
+    /// State.
     pub state: GateState,
-    /// Escopo decidido.
+    /// Decided scope.
     pub scope: Option<DecisionScope>,
-    /// Pedido em.
+    /// Requested at.
     pub requested_at: Timestamp,
-    /// Expira em.
+    /// Expires at.
     pub expires_at: Timestamp,
-    /// Decidido em.
+    /// Decided at.
     pub decided_at: Option<Timestamp>,
-    /// Quem decidiu (humano).
+    /// Who decided (a human).
     pub decided_by: Option<String>,
-    /// Nota da decisão, obrigatória em deny.
+    /// Decision note, mandatory on deny.
     pub decision_note: Option<String>,
 }
 
 impl ChatApproval {
-    /// Cria um pedido validado. O hash é sempre recalculado do comando.
+    /// Creates a validated request. The hash is always recomputed from the
+    /// command.
     #[allow(clippy::too_many_arguments)]
     pub fn request(
         id: ChatApprovalId,
@@ -278,21 +365,22 @@ impl ChatApproval {
         })
     }
 
-    /// Se ainda pode receber decisão.
+    /// Whether it can still receive a decision.
     pub fn is_decidable(&self, now: Timestamp) -> bool {
         self.state == GateState::Pending && now < self.expires_at
     }
 
-    /// Decide com escopo. Requer humano, comando visível e pedido pendente.
+    /// Decides with scope. Requires a human, visible command and pending
+    /// request.
     pub fn approve(
         &mut self,
         grant_id: GrantId,
         scope: DecisionScope,
         actor: &HumanActor,
-        command_visible: bool,
+        evidence: &CommandEvidence,
         now: Timestamp,
     ) -> Result<Grant, GateError> {
-        self.require_decidable(command_visible, actor, now)?;
+        self.require_decidable(evidence, actor, now)?;
         if scope != DecisionScope::Once
             && (self.risk_class == RiskClass::Destructive || self.command.kind.is_always_gated())
         {
@@ -315,18 +403,20 @@ impl ChatApproval {
             issued_at: now,
             expires_at: expires_at.min(self.expires_at),
             revoked_at: None,
+            used_at: None,
+            used_turn_id: None,
         })
     }
 
-    /// Nega com motivo; nunca deixa a ação executável.
+    /// Denies with a reason; never leaves the action executable.
     pub fn deny(
         &mut self,
         actor: &HumanActor,
         reason: Option<String>,
-        command_visible: bool,
+        evidence: &CommandEvidence,
         now: Timestamp,
     ) -> Result<(), GateError> {
-        self.require_decidable(command_visible, actor, now)?;
+        self.require_decidable(evidence, actor, now)?;
         self.state = GateState::Denied;
         self.decided_at = Some(now);
         self.decided_by = Some(actor.id.clone());
@@ -334,7 +424,7 @@ impl ChatApproval {
         Ok(())
     }
 
-    /// Expira se o prazo venceu. Idempotente.
+    /// Expires if the deadline passed. Idempotent.
     pub fn expire(&mut self, now: Timestamp) -> bool {
         if self.state == GateState::Pending && now >= self.expires_at {
             self.state = GateState::Expired;
@@ -345,7 +435,7 @@ impl ChatApproval {
         false
     }
 
-    /// Supersede por mudança de política.
+    /// Supersedes because the policy changed.
     pub fn supersede(&mut self, now: Timestamp) -> bool {
         if self.state == GateState::Pending {
             self.state = GateState::Superseded;
@@ -357,11 +447,11 @@ impl ChatApproval {
 
     fn require_decidable(
         &self,
-        command_visible: bool,
+        evidence: &CommandEvidence,
         actor: &HumanActor,
         now: Timestamp,
     ) -> Result<(), GateError> {
-        if !command_visible {
+        if !evidence.matches(self) {
             return Err(GateError::CommandNotVisible);
         }
         if actor.id.trim().is_empty() {
@@ -377,55 +467,81 @@ impl ChatApproval {
     }
 }
 
-/// Ator humano autenticado pelo cliente local, não por um nome digitado.
+/// Human actor authenticated by the local client, not by a typed name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HumanActor {
-    /// Identidade do usuário do SO/cliente.
+    /// OS/client user identity.
     pub id: String,
 }
 
 impl HumanActor {
-    /// Cria um ator humano; vazio é rejeitado na decisão.
+    /// Creates a human actor; empty is rejected at decision time.
     pub fn new(id: impl Into<String>) -> Self {
         Self { id: id.into() }
     }
 }
 
-/// Grant emitido por uma decisão.
+/// Grant issued by a decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
-    /// Identidade.
+    /// Identity.
     pub id: GrantId,
-    /// Aprovação que originou.
+    /// Approval that originated it.
     pub approval_id: ChatApprovalId,
-    /// Sessão do pedido.
+    /// Request session.
     pub session_id: SessionId,
-    /// Escopo.
+    /// Scope.
     pub scope: DecisionScope,
-    /// Hash exato do comando aprovado.
+    /// Exact hash of the approved command.
     pub command_hash: ContentHash,
-    /// Caminhos aprovados.
+    /// Approved paths.
     pub paths: Vec<String>,
-    /// Humano que emitiu.
+    /// Human who issued it.
     pub issued_by: String,
-    /// Emissão.
+    /// Issued at.
     pub issued_at: Timestamp,
-    /// Expiração.
+    /// Expiry.
     pub expires_at: Timestamp,
-    /// Revogação.
+    /// Revocation.
     pub revoked_at: Option<Timestamp>,
+    /// Single consumption instant; a used grant authorizes nothing else.
+    pub used_at: Option<Timestamp>,
+    /// Turn that consumed the grant, for audit and correlation.
+    pub used_turn_id: Option<TurnId>,
 }
 
 impl Grant {
-    /// Um grant só vale para o mesmo hash e antes de expirar.
+    /// A grant only matches the same hash, only before expiry and only while it
+    /// has not been consumed.
     pub fn matches(&self, command: &ActionCommand, now: Timestamp) -> bool {
-        if self.revoked_at.is_some() || now >= self.expires_at {
+        if self.revoked_at.is_some() || self.used_at.is_some() || now >= self.expires_at {
             return false;
         }
         command.hash().is_ok_and(|hash| hash == self.command_hash)
     }
 
-    /// Revogação imediata para ações futuras.
+    /// Whether the grant can still authorize one execution.
+    pub fn is_available(&self, now: Timestamp) -> bool {
+        self.revoked_at.is_none() && self.used_at.is_none() && now < self.expires_at
+    }
+
+    /// Consumes the grant for exactly one turn. Reuse is a replay and fails.
+    pub fn consume(&mut self, turn_id: TurnId, now: Timestamp) -> Result<(), GateError> {
+        if self.used_at.is_some() {
+            return Err(GateError::AlreadyUsed);
+        }
+        if self.revoked_at.is_some() {
+            return Err(GateError::Revoked);
+        }
+        if now >= self.expires_at {
+            return Err(GateError::Expired);
+        }
+        self.used_at = Some(now);
+        self.used_turn_id = Some(turn_id);
+        Ok(())
+    }
+
+    /// Immediate revocation for future actions.
     pub fn revoke(&mut self, now: Timestamp) -> bool {
         if self.revoked_at.is_some() {
             return false;
@@ -435,19 +551,23 @@ impl Grant {
     }
 }
 
-/// Erros de decisão de gate.
+/// Gate decision errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateError {
-    /// O comando exato ainda não foi mostrado.
+    /// The exact command was not proven visible.
     CommandNotVisible,
-    /// Um sheep não decide.
+    /// A sheep does not decide.
     NotHuman,
-    /// Já existe decisão.
+    /// A decision already exists.
     AlreadyDecided,
-    /// O prazo venceu.
+    /// The deadline passed.
     Expired,
     /// This action can only be approved for one attempt.
     ReusableScopeForbidden,
+    /// The grant was already consumed by another turn.
+    AlreadyUsed,
+    /// The grant was revoked.
+    Revoked,
 }
 
 impl std::fmt::Display for GateError {
@@ -458,26 +578,28 @@ impl std::fmt::Display for GateError {
             Self::AlreadyDecided => "the gate already has a decision",
             Self::Expired => "the gate expired",
             Self::ReusableScopeForbidden => "this action can only be approved once",
+            Self::AlreadyUsed => "the grant was already consumed",
+            Self::Revoked => "the grant was revoked",
         })
     }
 }
 
 impl std::error::Error for GateError {}
 
-/// Teclas que decidem um gate. `enter` deliberadamente não está aqui.
+/// Keys that decide a gate. `enter` is deliberately absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionKey {
-    /// Aprovar uma vez.
+    /// Approve once.
     ApproveOnce,
-    /// Aprovar pelo turno.
+    /// Approve for the turn.
     ApproveTurn,
-    /// Aprovar pelo flock.
+    /// Approve for the flock.
     ApproveFlock,
-    /// Negar.
+    /// Deny.
     Deny,
 }
 
-/// Mapeia apenas `a`, `t`, `f` e `d`; nada mais decide.
+/// Maps only `a`, `t`, `f` and `d`; nothing else decides.
 pub const fn decision_key(character: char) -> Option<DecisionKey> {
     match character {
         'a' => Some(DecisionKey::ApproveOnce),
@@ -489,7 +611,7 @@ pub const fn decision_key(character: char) -> Option<DecisionKey> {
 }
 
 impl DecisionKey {
-    /// Escopo correspondente, quando a tecla aprova.
+    /// Corresponding scope, when the key approves.
     pub const fn scope(self) -> Option<DecisionScope> {
         match self {
             Self::ApproveOnce => Some(DecisionScope::Once),
@@ -535,6 +657,10 @@ mod tests {
         .unwrap()
     }
 
+    fn evidence(gate: &ChatApproval) -> CommandEvidence {
+        CommandEvidence::from_approval(gate)
+    }
+
     #[test]
     fn enter_never_decides() {
         assert_eq!(decision_key('\n'), None);
@@ -547,29 +673,41 @@ mod tests {
     }
 
     #[test]
-    fn decision_requires_visible_command_and_human() {
+    fn decision_requires_proven_visibility_and_human() {
         let human = HumanActor::new("luis");
         let mut gate = approval();
+        let mut changed = command();
+        changed.argv.push("--force".into());
+        let wrong_command = CommandEvidence::shown(gate.id, changed);
         assert_eq!(
             gate.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                false,
-                Timestamp::from_millis(2_000)
+                &wrong_command,
+                Timestamp::from_millis(2_000),
             ),
             Err(GateError::CommandNotVisible)
         );
-        let mut gate = approval();
         assert_eq!(
             gate.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &HumanActor::new(""),
-                true,
-                Timestamp::from_millis(2_000)
+                &evidence(&gate),
+                Timestamp::from_millis(2_000),
             ),
             Err(GateError::NotHuman)
+        );
+        assert!(
+            gate.approve(
+                GrantId::from_ulid(Ulid::new()),
+                DecisionScope::Once,
+                &human,
+                &evidence(&gate),
+                Timestamp::from_millis(2_000),
+            )
+            .is_ok()
         );
     }
 
@@ -581,7 +719,7 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Flock,
                 &HumanActor::new("tester"),
-                true,
+                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             ),
             Err(GateError::ReusableScopeForbidden)
@@ -598,7 +736,7 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                true,
+                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .unwrap();
@@ -612,13 +750,43 @@ mod tests {
     }
 
     #[test]
+    fn grant_is_single_use() {
+        let human = HumanActor::new("luis");
+        let mut gate = approval();
+        let mut grant = gate
+            .approve(
+                GrantId::from_ulid(Ulid::new()),
+                DecisionScope::Once,
+                &human,
+                &evidence(&gate),
+                Timestamp::from_millis(2_000),
+            )
+            .unwrap();
+        let turn = TurnId::from_ulid(Ulid::new());
+        let now = Timestamp::from_millis(3_000);
+        assert!(grant.is_available(now));
+        grant.consume(turn, now).unwrap();
+        assert_eq!(grant.used_turn_id, Some(turn));
+        assert!(!grant.is_available(now));
+        assert!(
+            !grant.matches(&command(), now),
+            "a consumed grant authorizes nothing"
+        );
+        assert_eq!(
+            grant.consume(TurnId::from_ulid(Ulid::new()), now),
+            Err(GateError::AlreadyUsed)
+        );
+    }
+
+    #[test]
     fn deny_records_reason_and_is_not_cancel() {
         let human = HumanActor::new("luis");
         let mut gate = approval();
+        let proof = evidence(&gate);
         gate.deny(
             &human,
             Some("not this branch".into()),
-            true,
+            &proof,
             Timestamp::from_millis(2_000),
         )
         .unwrap();
@@ -626,7 +794,7 @@ mod tests {
         assert_eq!(gate.state.word(), "denied");
         assert_eq!(gate.decision_note.as_deref(), Some("not this branch"));
         assert_eq!(
-            gate.deny(&human, None, true, Timestamp::from_millis(3_000)),
+            gate.deny(&human, None, &proof, Timestamp::from_millis(3_000)),
             Err(GateError::AlreadyDecided)
         );
     }

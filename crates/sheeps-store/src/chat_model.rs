@@ -1,17 +1,17 @@
-//! DTOs da fronteira do store para o chat.
+//! Store boundary DTOs for chat.
 //!
-//! Os enums e estruturas de valor vêm do domínio (`sheeps_core::chat`), então
-//! o store não reimplementa a máquina de estados nem a canonicalização do
-//! comando. O que muda é apenas o formato persistido.
+//! Value types and enums come from the domain (`sheeps_core::chat`), so the
+//! store never re-implements the queue machine, the turn lifecycle or the
+//! canonical command. Only the persisted shape differs.
 
+use serde::{Deserialize, Serialize};
 use sheeps_core::chat::{
-    AckEvidence, ActionCommand, ChatApproval, ChatApprovalId, ChatEventId, DecisionScope, Grant,
-    MessageId, Origin, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId, SessionState,
-    TurnId,
+    AckEvidence, ChatApproval, ChatApprovalId, ChatEventId, CommandEvidence, DecisionScope, Grant,
+    MessageId, Origin, Part, PartId, QueueItemId, QueueState, SessionId, SessionState,
 };
 use sheeps_core::time::Timestamp;
 
-/// Sessão nova de chat.
+/// New chat session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChatSession {
     pub id: SessionId,
@@ -22,7 +22,7 @@ pub struct NewChatSession {
     pub created_at: Timestamp,
 }
 
-/// Sessão persistida.
+/// Persisted session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatSessionRecord {
     pub id: SessionId,
@@ -41,8 +41,9 @@ pub struct ChatSessionRecord {
     pub archived_at: Option<Timestamp>,
 }
 
-/// Estado explícito do vínculo com o adaptador. Não é inferido da tela.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Explicit state of the adapter binding. Never inferred from the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatConnection {
     Ok,
     Disconnected,
@@ -50,6 +51,7 @@ pub enum ChatConnection {
 }
 
 impl ChatConnection {
+    /// Canonical stored word; also the serde representation.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -57,9 +59,19 @@ impl ChatConnection {
             Self::Unknown => "unknown",
         }
     }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "ok" => Some(Self::Ok),
+            "disconnected" => Some(Self::Disconnected),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
 }
 
-/// Parte nova de uma mensagem.
+/// New part of a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChatPart {
     pub id: PartId,
@@ -67,7 +79,7 @@ pub struct NewChatPart {
     pub part: Part,
 }
 
-/// Parte persistida.
+/// Persisted part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatPartRecord {
     pub id: PartId,
@@ -75,11 +87,11 @@ pub struct ChatPartRecord {
     pub part: Part,
 }
 
-/// Mensagem nova, ainda sem sequência.
+/// New message, still without a sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChatMessage {
     pub id: MessageId,
-    pub turn_id: Option<TurnId>,
+    pub turn_id: Option<sheeps_core::chat::TurnId>,
     pub origin: Origin,
     pub author_id: Option<String>,
     pub reply_to: Option<MessageId>,
@@ -87,13 +99,13 @@ pub struct NewChatMessage {
     pub created_at: Timestamp,
 }
 
-/// Mensagem persistida com partes.
+/// Persisted message with parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessageRecord {
     pub id: MessageId,
     pub session_id: SessionId,
     pub seq: u64,
-    pub turn_id: Option<TurnId>,
+    pub turn_id: Option<sheeps_core::chat::TurnId>,
     pub origin: Origin,
     pub author_id: Option<String>,
     pub reply_to: Option<MessageId>,
@@ -101,7 +113,7 @@ pub struct ChatMessageRecord {
     pub parts: Vec<ChatPartRecord>,
 }
 
-/// Item novo de entrega; a sequência vem do mesmo contador da mensagem.
+/// New delivery item; the sequence comes from the message counter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewQueueItem {
     pub id: QueueItemId,
@@ -110,7 +122,7 @@ pub struct NewQueueItem {
     pub retry_of: Option<QueueItemId>,
 }
 
-/// Item de entrega persistido.
+/// Persisted delivery item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueItemRecord {
     pub id: QueueItemId,
@@ -130,109 +142,30 @@ pub struct QueueItemRecord {
     pub ack_evidence: Option<AckEvidence>,
 }
 
-/// Pedido de submissão de mensagem humana.
+/// Submission of a human message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitChatMessage {
     pub session_id: SessionId,
     pub message: NewChatMessage,
-    /// Presente para mensagens humanas; ausente para sheep/system.
+    /// Present for human messages; absent for sheep/system.
     pub queue: Option<NewQueueItem>,
 }
 
-/// Resultado da submissão transacional.
+/// Result of the transactional submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitChatOutcome {
     pub message: ChatMessageRecord,
     pub queue_item: Option<QueueItemRecord>,
 }
 
-/// Turno novo, criado quando a escrita é aceita.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewChatTurn {
-    pub id: TurnId,
-    pub session_id: SessionId,
-    pub request_message_id: MessageId,
-    pub queue_item_id: QueueItemId,
-    pub attempt: u32,
-    pub nonce: String,
-    pub created_at: Timestamp,
-}
-
-/// Estado do turno.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnState {
-    Pending,
-    Running,
-    Completed,
-    Failed,
-    Cancelled,
-    Unknown,
-}
-
-impl TurnState {
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub const fn is_open(self) -> bool {
-        matches!(self, Self::Pending | Self::Running)
-    }
-}
-
-/// Desfecho declarado de um turno.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnOutcome {
-    Succeeded,
-    Failed,
-    Cancelled,
-    Unknown,
-}
-
-impl TurnOutcome {
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// Turno persistido.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatTurnRecord {
-    pub id: TurnId,
-    pub session_id: SessionId,
-    pub request_message_id: MessageId,
-    pub queue_item_id: QueueItemId,
-    pub attempt: u32,
-    pub state: TurnState,
-    pub outcome: Option<TurnOutcome>,
-    pub nonce: String,
-    pub started_at: Option<Timestamp>,
-    pub ended_at: Option<Timestamp>,
-    pub exit_code: Option<i32>,
-    pub error_class: Option<String>,
-    pub ack_evidence: Option<AckEvidence>,
-    pub created_at: Timestamp,
-}
-
-/// Resultado de uma decisão de gate.
+/// Result of a gate decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatDecisionOutcome {
     pub approval: ChatApproval,
     pub grant: Option<Grant>,
 }
 
-/// Página de timeline.
+/// Timeline page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatTimelinePage {
     pub messages: Vec<ChatMessageRecord>,
@@ -240,7 +173,7 @@ pub struct ChatTimelinePage {
     pub last_seq: u64,
 }
 
-/// Rascunho espelhado do composer.
+/// Mirrored composer draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatDraftRecord {
     pub session_id: SessionId,
@@ -249,7 +182,7 @@ pub struct ChatDraftRecord {
     pub updated_at: Timestamp,
 }
 
-/// Evento de replay da UI.
+/// UI replay event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatEventRecord {
     pub id: ChatEventId,
@@ -260,7 +193,7 @@ pub struct ChatEventRecord {
     pub created_at: Timestamp,
 }
 
-/// Linha da trilha de auditoria do chat.
+/// Row of the chat audit trail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatAuditRecord {
     pub id: String,
@@ -273,7 +206,7 @@ pub struct ChatAuditRecord {
     pub hash: String,
 }
 
-/// Relatório da varredura de reconciliação.
+/// Report of a reconciliation sweep.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatReconcileReport {
     pub items_unknown: u32,
@@ -282,42 +215,35 @@ pub struct ChatReconcileReport {
     pub sessions_touched: u32,
 }
 
-/// Dados para uma aprovação nova.
+/// Data for a new approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChatApproval {
     pub approval: ChatApproval,
     pub flock_id: String,
 }
 
-/// Comando de decisão de gate.
+/// Gate approval command. The proof replaces the old `command_visible` flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecideChatApproval {
     pub approval_id: ChatApprovalId,
     pub scope: DecisionScope,
     pub decided_by: String,
-    pub command_visible: bool,
+    pub evidence: CommandEvidence,
     pub note: Option<String>,
     pub decided_at: Timestamp,
 }
 
-/// Comando de negação.
+/// Gate denial command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenyChatApproval {
     pub approval_id: ChatApprovalId,
     pub decided_by: String,
-    pub command_visible: bool,
+    pub evidence: CommandEvidence,
     pub note: Option<String>,
     pub decided_at: Timestamp,
 }
 
-/// Risco e comando para pedir um gate.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GateRequestRecord {
-    pub command: ActionCommand,
-    pub risk: RiskClass,
-}
-
-/// Reenvio humano de um item `unknown` ou `failed`.
+/// Human resend of an `unknown` or `failed` item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResendChatItem {
     pub old_id: QueueItemId,

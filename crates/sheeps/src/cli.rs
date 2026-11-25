@@ -44,30 +44,30 @@ pub enum Command {
         #[arg(long)]
         plain: bool,
     },
-    /// Abre o chat do flock sobre o store durável e o herdr-core real.
+    /// Opens the flock chat over the durable store and the real herdr-core.
     Chat {
-        /// Sheep desta sessão.
+        /// Sheep of this session.
         #[arg(long, default_value = "mimosa")]
         bot: String,
-        /// Papel exibido no header (não altera o comportamento).
+        /// Role shown in the header (it does not change behavior).
         #[arg(long, default_value = "implementer")]
         role: String,
-        /// Diretório de trabalho do sheep; padrão é o diretório atual.
+        /// Sheep working directory; defaults to the current directory.
         #[arg(long, value_name = "PATH")]
         cwd: Option<PathBuf>,
-        /// Retoma uma sessão existente (`sess_<ULID>`).
+        /// Resumes an existing session (`sess_<ULID>`).
         #[arg(long, value_name = "ID")]
         session: Option<String>,
-        /// Id do flock; padrão é o nome do diretório de trabalho.
+        /// Flock id; defaults to a hash of the canonical working directory.
         #[arg(long, value_name = "ID")]
         flock: Option<String>,
-        /// Id do adaptador gravado na sessão.
+        /// Adapter id recorded in the session.
         #[arg(long, default_value = "opencode")]
         adapter: String,
-        /// Modo textual: sem cor nem estilos.
+        /// Text mode: no color or styles.
         #[arg(long)]
         plain: bool,
-        /// Programa do sheep e argumentos, após `--`.
+        /// Sheep program and arguments, after `--`.
         #[arg(last = true, value_name = "ARGV")]
         command: Vec<String>,
     },

@@ -58,10 +58,7 @@ CREATE TABLE turns (
     queue_item_id       TEXT NOT NULL,
     attempt             INTEGER NOT NULL DEFAULT 1 CHECK(attempt > 0),
     state               TEXT NOT NULL CHECK(state IN (
-        'pending', 'running', 'completed', 'failed', 'cancelled', 'unknown'
-    )),
-    outcome             TEXT CHECK(outcome IS NULL OR outcome IN (
-        'succeeded', 'failed', 'cancelled', 'unknown'
+        'pending', 'running', 'waiting_human', 'succeeded', 'failed', 'cancelled', 'unknown'
     )),
     nonce               TEXT NOT NULL CHECK(length(nonce) BETWEEN 1 AND 128),
     started_at_ms       INTEGER CHECK(started_at_ms IS NULL OR started_at_ms >= 0),
@@ -139,7 +136,10 @@ CREATE TABLE grants (
     issued_by    TEXT NOT NULL CHECK(length(issued_by) BETWEEN 1 AND 200),
     issued_at_ms INTEGER NOT NULL CHECK(issued_at_ms >= 0),
     expires_at_ms INTEGER NOT NULL CHECK(expires_at_ms >= issued_at_ms),
-    revoked_at_ms INTEGER CHECK(revoked_at_ms IS NULL OR revoked_at_ms >= issued_at_ms)
+    revoked_at_ms INTEGER CHECK(revoked_at_ms IS NULL OR revoked_at_ms >= issued_at_ms),
+    used_at_ms  INTEGER CHECK(used_at_ms IS NULL OR used_at_ms >= issued_at_ms),
+    used_turn_id TEXT REFERENCES turns(id),
+    CHECK((used_at_ms IS NULL) = (used_turn_id IS NULL))
 );
 
 CREATE TABLE session_events (
@@ -196,8 +196,8 @@ CREATE INDEX chat_sessions_list ON chat_sessions(flock_id, updated_at_ms DESC);
 CREATE INDEX messages_page ON messages(session_id, seq);
 CREATE INDEX message_parts_message ON message_parts(message_id, ordinal);
 CREATE INDEX turns_session ON turns(session_id, created_at_ms);
-CREATE UNIQUE INDEX turns_one_running_per_session
-    ON turns(session_id) WHERE state IN ('pending', 'running');
+CREATE UNIQUE INDEX turns_one_open_per_session
+    ON turns(session_id) WHERE state IN ('pending', 'running', 'waiting_human');
 CREATE INDEX queue_page ON queue_items(session_id, seq);
 CREATE UNIQUE INDEX queue_one_inflight_per_session
     ON queue_items(session_id) WHERE state IN ('dispatching', 'dispatched');

@@ -1,4 +1,4 @@
-//! Renderização do chat em ratatui. Só lê o view model.
+//! Chat rendering in ratatui. It only reads the view model.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -9,7 +9,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use super::keys::Mode;
 use super::view::{ActiveView, ChatSnapshot, PaletteEntry, PartStyle, SessionSummary};
 
-/// Estado efêmero da UI que não pertence ao domínio.
+/// Ephemeral UI state that does not belong to the domain.
 pub struct UiState {
     pub composer_text: String,
     pub composer_cursor: usize,
@@ -304,12 +304,12 @@ fn draw_queue(frame: &mut Frame, area: Rect, active: &ActiveView, plain: bool) {
             format!(
                 "#{:<4} {:<10} {:<6} {}{}",
                 row.seq,
-                row.state.word(),
+                row.state.label(),
                 row.age,
                 row.preview,
                 retry
             ),
-            state_style(row.state.word(), plain),
+            state_style(row.state.label(), plain),
         )));
     }
     frame.render_widget(
@@ -355,8 +355,13 @@ fn cursor_position(area: Rect, text: &str, cursor: usize, visible_lines: usize) 
     )
 }
 
-/// Draws the chat and returns the gate whose complete command was visible.
-pub fn draw(snapshot: &ChatSnapshot, ui: &UiState, frame: &mut Frame) -> Option<String> {
+/// Draws the chat and returns the proof of the gate whose complete command was
+/// visible on screen.
+pub fn draw(
+    snapshot: &ChatSnapshot,
+    ui: &UiState,
+    frame: &mut Frame,
+) -> Option<sheeps_core::chat::CommandEvidence> {
     let area = frame.area();
     frame.render_widget(Block::default().style(base(ui.plain)), area);
     let wide = ui.sidebar && area.width >= 100;
@@ -438,7 +443,7 @@ pub fn draw(snapshot: &ChatSnapshot, ui: &UiState, frame: &mut Frame) -> Option<
             && command.is_ascii()
             && !command.chars().any(char::is_control)
             && command.len() <= usize::from(input_area.width.saturating_sub(2)))
-        .then(|| gate.id.clone())
+        .then(|| gate.evidence.clone())
     });
 
     frame.render_widget(
@@ -599,6 +604,19 @@ mod tests {
         }
     }
 
+    fn test_evidence() -> sheeps_core::chat::CommandEvidence {
+        sheeps_core::chat::CommandEvidence::shown(
+            sheeps_core::chat::ChatApprovalId::from_ulid(ulid::Ulid::new()),
+            sheeps_core::chat::ActionCommand::new(
+                sheeps_core::chat::ActionKind::Exec,
+                vec!["true".into()],
+                "/repo",
+                Vec::new(),
+            )
+            .unwrap(),
+        )
+    }
+
     fn ui(mode: Mode) -> UiState {
         UiState {
             composer_text: String::new(),
@@ -646,6 +664,7 @@ mod tests {
         snap.active.state = sheeps_core::chat::SessionState::Gate;
         snap.active.gate = Some(GateView {
             id: "appr_x".into(),
+            evidence: test_evidence(),
             command: "git push origin fix/retry".into(),
             cwd: "/dev/sheeps".into(),
             risk: "network".into(),
@@ -666,6 +685,7 @@ mod tests {
         let mut snap = snapshot();
         snap.active.gate = Some(GateView {
             id: "appr_x".into(),
+            evidence: test_evidence(),
             command: "x".repeat(100),
             cwd: "/repo".into(),
             risk: "execute".into(),
@@ -686,7 +706,7 @@ mod tests {
         terminal
             .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
             .unwrap();
-        assert_eq!(visible.as_deref(), Some("appr_x"));
+        assert!(visible.is_some());
         terminal
             .draw(|frame| visible = draw(&snap, &ui(Mode::Help), frame))
             .unwrap();

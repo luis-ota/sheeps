@@ -1,14 +1,15 @@
-//! Helpers internos dos repositórios de chat: mapeamento de linha, sequência,
-//! estado derivado, eventos e trilha de auditoria encadeada.
-
-#![allow(dead_code)]
+//! Internal chat repository helpers: row mapping, sequence, derived state,
+//! events and the hash-chained audit trail.
+//!
+//! Vocabulary parsing is centralized: every enum exposes `from_word`, which is
+//! the same string serde writes, so the store never keeps a second table.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 use sheeps_core::chat::{
-    AckEvidence, AckKind, ActionCommand, ActionKind, ChatApproval, ChatApprovalId, ChatEventId,
-    DecisionScope, GateState, Grant, GrantId, MessageId, Origin, Part, PartId, QueueItemId,
-    QueueState, RiskClass, SessionId, SessionState, StateInputs, TurnId, derive_state,
+    AckEvidence, ChatApproval, ChatApprovalId, ChatEventId, DecisionScope, GateState, Grant,
+    GrantId, MessageId, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId, SessionState,
+    StateInputs, Turn, TurnState, derive_state,
 };
 use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
@@ -26,21 +27,25 @@ pub(crate) const QUEUE_COLUMNS: &str = "id, session_id, seq, state, body, dispat
      cancel_requested_at_ms, retry_of, nonce, ack_evidence_json";
 
 pub(crate) const TURN_COLUMNS: &str = "id, session_id, request_message_id, queue_item_id, attempt, \
-     state, outcome, nonce, started_at_ms, ended_at_ms, exit_code, error_class, \
-     ack_evidence_json, created_at_ms";
+     state, nonce, started_at_ms, ended_at_ms, exit_code, error_class, ack_evidence_json, \
+     created_at_ms";
 
 pub(crate) const APPROVAL_COLUMNS: &str = "id, session_id, turn_id, action_kind, command_json, \
      command_hash, risk_class, affected_paths_json, reason, policy_version, state, scope, \
      requested_at_ms, expires_at_ms, decided_at_ms, decided_by, decision_note";
 
 pub(crate) const GRANT_COLUMNS: &str = "id, approval_id, session_id, scope, command_hash, \
-     paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms";
+     paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms, used_at_ms, used_turn_id";
 
 pub(crate) fn corrupt<E>(error: E) -> rusqlite::Error
 where
     E: std::error::Error + Send + Sync + 'static,
 {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+}
+
+fn vocabulary<T>(raw: &str, parse: fn(&str) -> Option<T>) -> rusqlite::Result<T> {
+    parse(raw).ok_or_else(|| corrupt(StoreError::Corrupt))
 }
 
 pub(crate) fn ms(at: Timestamp) -> i64 {
@@ -63,160 +68,12 @@ pub(crate) fn parse_queue_item(raw: &str) -> Result<QueueItemId, StoreError> {
     QueueItemId::parse(raw).map_err(|_| StoreError::Corrupt)
 }
 
-pub(crate) fn parse_turn(raw: &str) -> Result<TurnId, StoreError> {
-    TurnId::parse(raw).map_err(|_| StoreError::Corrupt)
+pub(crate) fn parse_turn(raw: &str) -> Result<sheeps_core::chat::TurnId, StoreError> {
+    sheeps_core::chat::TurnId::parse(raw).map_err(|_| StoreError::Corrupt)
 }
 
 pub(crate) fn parse_approval(raw: &str) -> Result<ChatApprovalId, StoreError> {
     ChatApprovalId::parse(raw).map_err(|_| StoreError::Corrupt)
-}
-
-pub(crate) fn parse_grant(raw: &str) -> Result<GrantId, StoreError> {
-    GrantId::parse(raw).map_err(|_| StoreError::Corrupt)
-}
-
-pub(crate) fn session_state_word(state: SessionState) -> &'static str {
-    state.word()
-}
-
-pub(crate) fn parse_session_state(raw: &str) -> Result<SessionState, StoreError> {
-    match raw {
-        "ready" => Ok(SessionState::Ready),
-        "working" => Ok(SessionState::Working),
-        "gate" => Ok(SessionState::Gate),
-        "queued" => Ok(SessionState::Queued),
-        "paused" => Ok(SessionState::Paused),
-        "disconnected" => Ok(SessionState::Disconnected),
-        "unknown" => Ok(SessionState::Unknown),
-        "archived" => Ok(SessionState::Archived),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn queue_state_word(state: QueueState) -> &'static str {
-    match state {
-        QueueState::Created => "created",
-        QueueState::Queued => "queued",
-        QueueState::Dispatching => "dispatching",
-        QueueState::Dispatched => "dispatched",
-        QueueState::Acked => "acked",
-        QueueState::Failed => "failed",
-        QueueState::Unknown => "unknown",
-        QueueState::Cancelled => "cancelled",
-    }
-}
-
-pub(crate) fn parse_queue_state(raw: &str) -> Result<QueueState, StoreError> {
-    match raw {
-        "created" => Ok(QueueState::Created),
-        "queued" => Ok(QueueState::Queued),
-        "dispatching" => Ok(QueueState::Dispatching),
-        "dispatched" => Ok(QueueState::Dispatched),
-        "acked" => Ok(QueueState::Acked),
-        "failed" => Ok(QueueState::Failed),
-        "unknown" => Ok(QueueState::Unknown),
-        "cancelled" => Ok(QueueState::Cancelled),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn parse_connection(raw: &str) -> Result<ChatConnection, StoreError> {
-    match raw {
-        "ok" => Ok(ChatConnection::Ok),
-        "disconnected" => Ok(ChatConnection::Disconnected),
-        "unknown" => Ok(ChatConnection::Unknown),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn parse_risk(raw: &str) -> Result<RiskClass, StoreError> {
-    match raw {
-        "read" => Ok(RiskClass::Read),
-        "write" => Ok(RiskClass::Write),
-        "network" => Ok(RiskClass::Network),
-        "execute" => Ok(RiskClass::Execute),
-        "destructive" => Ok(RiskClass::Destructive),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn risk_word(risk: RiskClass) -> &'static str {
-    risk.word()
-}
-
-pub(crate) fn parse_action_kind(raw: &str) -> Result<ActionKind, StoreError> {
-    match raw {
-        "push" => Ok(ActionKind::Push),
-        "exec" => Ok(ActionKind::Exec),
-        "publish" => Ok(ActionKind::Publish),
-        "deploy" => Ok(ActionKind::Deploy),
-        "delete" => Ok(ActionKind::Delete),
-        "grant" => Ok(ActionKind::Grant),
-        "other" => Ok(ActionKind::Other),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn parse_gate_state(raw: &str) -> Result<GateState, StoreError> {
-    match raw {
-        "pending" => Ok(GateState::Pending),
-        "approved" => Ok(GateState::Approved),
-        "denied" => Ok(GateState::Denied),
-        "expired" => Ok(GateState::Expired),
-        "superseded" => Ok(GateState::Superseded),
-        "cancelled" => Ok(GateState::Cancelled),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn gate_state_word(state: GateState) -> &'static str {
-    state.word()
-}
-
-pub(crate) fn parse_scope(raw: &str) -> Result<DecisionScope, StoreError> {
-    match raw {
-        "once" => Ok(DecisionScope::Once),
-        "turn" => Ok(DecisionScope::Turn),
-        "flock" => Ok(DecisionScope::Flock),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn scope_word(scope: DecisionScope) -> &'static str {
-    scope.word()
-}
-
-pub(crate) fn parse_turn_state(raw: &str) -> Result<TurnState, StoreError> {
-    match raw {
-        "pending" => Ok(TurnState::Pending),
-        "running" => Ok(TurnState::Running),
-        "completed" => Ok(TurnState::Completed),
-        "failed" => Ok(TurnState::Failed),
-        "cancelled" => Ok(TurnState::Cancelled),
-        "unknown" => Ok(TurnState::Unknown),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn parse_turn_outcome(raw: &str) -> Result<TurnOutcome, StoreError> {
-    match raw {
-        "succeeded" => Ok(TurnOutcome::Succeeded),
-        "failed" => Ok(TurnOutcome::Failed),
-        "cancelled" => Ok(TurnOutcome::Cancelled),
-        "unknown" => Ok(TurnOutcome::Unknown),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
-pub(crate) fn parse_origin_word(raw: &str) -> Result<Origin, StoreError> {
-    match raw {
-        "human" => Ok(Origin::Human),
-        "sheep" => Ok(Origin::Sheep),
-        "system" => Ok(Origin::System),
-        other => Err(StoreError::InvalidValue(format!(
-            "origem de mensagem desconhecida: {other}"
-        ))),
-    }
 }
 
 pub(crate) fn map_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessionRecord> {
@@ -225,9 +82,9 @@ pub(crate) fn map_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessi
         flock_id: row.get(1)?,
         bot_id: row.get(2)?,
         title: row.get(3)?,
-        state: parse_session_state(&row.get::<_, String>(4)?).map_err(corrupt)?,
+        state: vocabulary(&row.get::<_, String>(4)?, SessionState::from_word)?,
         paused: row.get::<_, i64>(5)? != 0,
-        connection: parse_connection(&row.get::<_, String>(6)?).map_err(corrupt)?,
+        connection: vocabulary(&row.get::<_, String>(6)?, ChatConnection::from_word)?,
         adapter_id: row.get(7)?,
         terminal_binding: row
             .get::<_, Option<String>>(8)?
@@ -247,7 +104,7 @@ pub(crate) fn map_queue_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueI
         id: QueueItemId::parse(&row.get::<_, String>(0)?).map_err(corrupt)?,
         session_id: SessionId::parse(&row.get::<_, String>(1)?).map_err(corrupt)?,
         seq: row.get::<_, i64>(2)? as u64,
-        state: parse_queue_state(&row.get::<_, String>(3)?).map_err(corrupt)?,
+        state: vocabulary(&row.get::<_, String>(3)?, QueueState::from_word)?,
         body: row.get(4)?,
         dispatch_attempts: row.get::<_, i64>(5)? as u32,
         created_at: ts(row.get(6)?),
@@ -269,35 +126,32 @@ pub(crate) fn map_queue_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueI
     })
 }
 
-pub(crate) fn map_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatTurnRecord> {
-    Ok(ChatTurnRecord {
-        id: TurnId::parse(&row.get::<_, String>(0)?).map_err(corrupt)?,
+pub(crate) fn map_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<Turn> {
+    Ok(Turn {
+        id: sheeps_core::chat::TurnId::parse(&row.get::<_, String>(0)?).map_err(corrupt)?,
         session_id: SessionId::parse(&row.get::<_, String>(1)?).map_err(corrupt)?,
         request_message_id: MessageId::parse(&row.get::<_, String>(2)?).map_err(corrupt)?,
         queue_item_id: QueueItemId::parse(&row.get::<_, String>(3)?).map_err(corrupt)?,
         attempt: row.get::<_, i64>(4)? as u32,
-        state: parse_turn_state(&row.get::<_, String>(5)?).map_err(corrupt)?,
-        outcome: row
-            .get::<_, Option<String>>(6)?
-            .map(|raw| parse_turn_outcome(&raw).map_err(corrupt))
-            .transpose()?,
-        nonce: row.get(7)?,
-        started_at: row.get::<_, Option<i64>>(8)?.map(ts),
-        ended_at: row.get::<_, Option<i64>>(9)?.map(ts),
-        exit_code: row.get(10)?,
-        error_class: row.get(11)?,
+        state: vocabulary(&row.get::<_, String>(5)?, TurnState::from_word)?,
+        nonce: row.get(6)?,
+        started_at: row.get::<_, Option<i64>>(7)?.map(ts),
+        ended_at: row.get::<_, Option<i64>>(8)?.map(ts),
+        exit_code: row.get(9)?,
+        error_class: row.get(10)?,
         ack_evidence: row
-            .get::<_, Option<String>>(12)?
+            .get::<_, Option<String>>(11)?
             .map(|raw| parse_json::<AckEvidence>(&raw, "turn evidence"))
             .transpose()
             .map_err(corrupt)?,
-        created_at: ts(row.get(13)?),
+        created_at: ts(row.get(12)?),
     })
 }
 
 pub(crate) fn map_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatApproval> {
     let raw_command: String = row.get(4)?;
-    let command: ActionCommand = parse_json(&raw_command, "approval command").map_err(corrupt)?;
+    let command: sheeps_core::chat::ActionCommand =
+        parse_json(&raw_command, "approval command").map_err(corrupt)?;
     let raw_hash: String = row.get(5)?;
     let command_hash = ContentHash::from_hex(&raw_hash).map_err(corrupt)?;
     let raw_paths: String = row.get(7)?;
@@ -307,17 +161,17 @@ pub(crate) fn map_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatAppr
         session_id: SessionId::parse(&row.get::<_, String>(1)?).map_err(corrupt)?,
         turn_id: row
             .get::<_, Option<String>>(2)?
-            .map(|raw| TurnId::parse(&raw).map_err(corrupt))
+            .map(|raw| parse_turn(&raw).map_err(corrupt))
             .transpose()?,
         command,
         command_hash,
-        risk_class: parse_risk(&row.get::<_, String>(6)?).map_err(corrupt)?,
+        risk_class: vocabulary(&row.get::<_, String>(6)?, RiskClass::from_word)?,
         reason: row.get(8)?,
         policy_version: row.get(9)?,
-        state: parse_gate_state(&row.get::<_, String>(10)?).map_err(corrupt)?,
+        state: vocabulary(&row.get::<_, String>(10)?, GateState::from_word)?,
         scope: row
             .get::<_, Option<String>>(11)?
-            .map(|raw| parse_scope(&raw).map_err(corrupt))
+            .map(|raw| vocabulary(&raw, DecisionScope::from_word))
             .transpose()?,
         requested_at: ts(row.get(12)?),
         expires_at: ts(row.get(13)?),
@@ -332,17 +186,22 @@ pub(crate) fn map_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
         id: GrantId::parse(&row.get::<_, String>(0)?).map_err(corrupt)?,
         approval_id: ChatApprovalId::parse(&row.get::<_, String>(1)?).map_err(corrupt)?,
         session_id: SessionId::parse(&row.get::<_, String>(2)?).map_err(corrupt)?,
-        scope: parse_scope(&row.get::<_, String>(3)?).map_err(corrupt)?,
+        scope: vocabulary(&row.get::<_, String>(3)?, DecisionScope::from_word)?,
         command_hash: ContentHash::from_hex(&row.get::<_, String>(4)?).map_err(corrupt)?,
         paths: parse_json(&row.get::<_, String>(5)?, "grant paths").map_err(corrupt)?,
         issued_by: row.get(6)?,
         issued_at: ts(row.get(7)?),
         expires_at: ts(row.get(8)?),
         revoked_at: row.get::<_, Option<i64>>(9)?.map(ts),
+        used_at: row.get::<_, Option<i64>>(10)?.map(ts),
+        used_turn_id: row
+            .get::<_, Option<String>>(11)?
+            .map(|raw| parse_turn(&raw).map_err(corrupt))
+            .transpose()?,
     })
 }
 
-/// Aloca a próxima sequência da sessão e atualiza `updated_at`.
+/// Allocates the session's next sequence and updates `updated_at`.
 pub(crate) fn next_seq(
     transaction: &Transaction<'_>,
     session: SessionId,
@@ -362,8 +221,8 @@ pub(crate) fn next_seq(
         })
 }
 
-/// Registra um evento de replay da UI sem alocar nova sequência quando o
-/// chamador já alocou uma na mesma transação.
+/// Records one UI replay event without allocating another sequence when the
+/// caller already allocated one in the same transaction.
 pub(crate) fn insert_event(
     transaction: &Transaction<'_>,
     id: ChatEventId,
@@ -388,7 +247,7 @@ pub(crate) fn insert_event(
     Ok(())
 }
 
-/// Três primeiros bytes do hash anterior para a cadeia; vazio usa zeros.
+/// Previous audit hash; an empty chain starts at zeros.
 fn previous_audit_hash(connection: &Connection) -> Result<String, StoreError> {
     connection
         .query_row(
@@ -401,7 +260,7 @@ fn previous_audit_hash(connection: &Connection) -> Result<String, StoreError> {
         .map_err(StoreError::from_sqlite)
 }
 
-/// Acrescenta uma linha encadeada à auditoria do chat.
+/// Appends one chained row to the chat audit trail.
 pub(crate) fn append_audit(
     transaction: &Transaction<'_>,
     id: impl Into<String>,
@@ -445,7 +304,7 @@ pub(crate) fn append_audit(
     Ok(())
 }
 
-/// Recalcula e persiste o estado derivado da sessão.
+/// Recomputes and persists the session's derived state.
 pub(crate) fn refresh_session_state(
     transaction: &Transaction<'_>,
     session: SessionId,
@@ -472,7 +331,8 @@ pub(crate) fn refresh_session_state(
         |row| row.get(0),
     )?;
     let open_turns: i64 = transaction.query_row(
-        "SELECT count(*) FROM turns WHERE session_id = ?1 AND state IN ('pending', 'running')",
+        "SELECT count(*) FROM turns WHERE session_id = ?1
+         AND state IN ('pending', 'running', 'waiting_human')",
         [session.to_string()],
         |row| row.get(0),
     )?;
@@ -493,28 +353,19 @@ pub(crate) fn refresh_session_state(
         turn_running: open_turns > 0,
         dispatching: dispatching > 0,
         queued: queued > 0,
-        disconnected: connection == "disconnected",
-        unconfirmable: connection == "unknown",
+        disconnected: connection == ChatConnection::Disconnected.word(),
+        unconfirmable: connection == ChatConnection::Unknown.word(),
     });
     transaction.execute(
         "UPDATE chat_sessions SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
-        rusqlite::params![session.to_string(), session_state_word(state), ms(now)],
+        rusqlite::params![session.to_string(), state.word(), ms(now)],
     )?;
     Ok(state)
 }
 
-/// Converte erros de domínio em erro do store sem vazar payload.
+/// Converts domain gate errors into store errors without leaking payloads.
 pub(crate) fn gate_error(error: sheeps_core::chat::GateError) -> StoreError {
     StoreError::InvalidValue(error.to_string())
-}
-
-pub(crate) fn ack_kind_word(kind: AckKind) -> &'static str {
-    match kind {
-        AckKind::TurnStarted => "turn_started",
-        AckKind::TurnFinished => "turn_finished",
-        AckKind::Exit => "exit",
-        AckKind::Human => "human",
-    }
 }
 
 pub(crate) fn part_from_row(

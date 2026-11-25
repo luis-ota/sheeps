@@ -1,13 +1,14 @@
-//! View model do chat. A UI só desenha isto: nenhum estado é calculado na tela.
+//! Chat view model. The UI only draws this: no state is computed on screen.
 //!
-//! Todo campo ausente é `None` e o texto correspondente é `—` com o motivo.
-//! Ações do palette e bindings vêm do mesmo registro.
+//! Every absent field is `None` and its text is `—` with the reason. Palette
+//! actions and bindings come from the same registry.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use sheeps_core::chat::{
-    ActionStatus, ChatApproval, Manifest, Part, QueueState, SessionId, SessionState,
+    ActionStatus, ChatApproval, CommandEvidence, Manifest, Part, QueueState, SessionId,
+    SessionState,
 };
 
 use sheeps_core::time::Timestamp;
@@ -16,7 +17,7 @@ use sheeps_store::chat_model::{ChatMessageRecord, QueueItemRecord};
 
 use crate::chat::keys::ComposerAction;
 
-/// Métrica opcional. `None` nunca vira zero.
+/// Optional metric. `None` never becomes zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metric {
     pub value: Option<String>,
@@ -43,7 +44,7 @@ impl Metric {
     }
 }
 
-/// Linha do sidebar do flock.
+/// Flock sidebar row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSummary {
     pub id: SessionId,
@@ -55,7 +56,7 @@ pub struct SessionSummary {
     pub active: bool,
 }
 
-/// Estilo semântico de uma parte (a cor só reforça).
+/// Semantic style of a part (color only reinforces it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartStyle {
     Text,
@@ -67,14 +68,14 @@ pub enum PartStyle {
     Artifact,
 }
 
-/// Parte já achatada para linhas de terminal.
+/// Part already flattened into terminal lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderPart {
     pub style: PartStyle,
     pub lines: Vec<String>,
 }
 
-/// Mensagem pronta para desenhar.
+/// Message ready to draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderMessage {
     pub author: String,
@@ -83,10 +84,11 @@ pub struct RenderMessage {
     pub is_human: bool,
 }
 
-/// Gate visível: substitui o composer.
+/// Visible gate: replaces the composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateView {
     pub id: String,
+    pub evidence: CommandEvidence,
     pub command: String,
     pub cwd: String,
     pub risk: String,
@@ -97,7 +99,7 @@ pub struct GateView {
     pub total: u32,
 }
 
-/// Linha da fila.
+/// Queue row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueRow {
     pub seq: u64,
@@ -107,7 +109,7 @@ pub struct QueueRow {
     pub retry_of: Option<u64>,
 }
 
-/// Sessão ativa.
+/// Active session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveView {
     pub id: SessionId,
@@ -131,7 +133,7 @@ pub struct ActiveView {
     pub palette: Vec<PaletteEntry>,
 }
 
-/// Snapshot completo entregue à TUI.
+/// Complete snapshot handed to the TUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatSnapshot {
     pub flock_id: String,
@@ -139,7 +141,7 @@ pub struct ChatSnapshot {
     pub active: ActiveView,
 }
 
-/// Entrada do palette: id, rótulo, atalho, disponibilidade e motivo.
+/// Palette entry: id, label, shortcut, availability and reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteEntry {
     pub id: &'static str,
@@ -149,7 +151,7 @@ pub struct PaletteEntry {
     pub reason: &'static str,
 }
 
-/// Contexto fixo da sessão para métricas e rótulos.
+/// Fixed session context for metrics and labels.
 pub struct ViewContext<'a> {
     pub flock_id: &'a str,
     pub manifest: &'a Manifest,
@@ -266,6 +268,7 @@ fn gate_view(gate: &ChatApproval, index: u32, total: u32, now: Timestamp) -> Gat
     let remaining = gate.expires_at.as_millis().saturating_sub(now.as_millis());
     GateView {
         id: gate.id.to_string(),
+        evidence: CommandEvidence::shown(gate.id, gate.command.clone()),
         command: gate.command.display(),
         cwd: gate.command.cwd.clone(),
         risk: gate.risk_class.word().to_owned(),
@@ -296,7 +299,7 @@ fn unfinished_timeline(messages: &[ChatMessageRecord]) -> Vec<RenderMessage> {
     messages.iter().map(render_message).collect()
 }
 
-/// Constrói o snapshot lendo apenas o store e o manifesto.
+/// Builds the snapshot reading only the store and the manifest.
 pub fn build_snapshot(
     store: &mut Store,
     session: SessionId,
@@ -412,7 +415,7 @@ pub fn build_snapshot(
     })
 }
 
-/// Palette e keymap vêm daqui; o teste garante que não há ação órfã.
+/// Palette and keymap come from here; the test proves there is no orphan action.
 pub fn palette_for(
     gate_pending: bool,
     state: SessionState,
@@ -515,7 +518,7 @@ pub fn palette_for(
     ]
 }
 
-/// Executa uma ação do palette por id. `None` significa ação desconhecida.
+/// Runs a palette action by id. `None` means an unknown action.
 pub fn palette_action(id: &str) -> Option<ComposerAction> {
     match id {
         "send" => Some(ComposerAction::Send),

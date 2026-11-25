@@ -1,8 +1,8 @@
-//! Rota de chat: composição real (`hc` + SQLite) e TUI.
+//! Chat route: real composition (`hc` + SQLite) and TUI.
 //!
-//! O adaptador real é construído aqui; nenhum adapter simulado entra no
-//! caminho de produção. Sem `hc`, a sessão abre `disconnected` com motivo e a
-//! fila segura — nada é inventado.
+//! The real adapter is built here; no simulated adapter enters the production
+//! path. Without `hc`, the session opens `disconnected` with a reason and the
+//! queue holds — nothing is invented.
 
 #![allow(dead_code)]
 
@@ -21,7 +21,7 @@ use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort};
 
 use crate::service::AppContext;
 
-/// Abre o chat com o store durável e o `hc` reais.
+/// Opens chat with the real durable store and `hc`.
 pub fn run(options: ChatOptions) -> Result<(), String> {
     let store = AppContext::default()
         .open_store()

@@ -1,8 +1,9 @@
 //! Durable delivery queue state machine.
 //!
 //! The queue is *at-most-once dispatch, at-least-once intent*: an item in
-//! `unknown` is never automatically resent. Every transition is pure and
-//! testable; the store persists exactly the same rules.
+//! `unknown` is never automatically resent. This module is the only queue
+//! machine in the workspace; the store loads a [`QueueItem`], applies one of
+//! these transitions and persists the result.
 
 use std::collections::BTreeSet;
 
@@ -35,17 +36,42 @@ pub enum QueueState {
 }
 
 impl QueueState {
-    /// Word displayed in the queue.
+    /// Canonical stored word; also the serde representation.
     pub const fn word(self) -> &'static str {
         match self {
             Self::Created => "created",
             Self::Queued => "queued",
-            Self::Dispatching => "sending",
-            Self::Dispatched => "delivered",
+            Self::Dispatching => "dispatching",
+            Self::Dispatched => "dispatched",
             Self::Acked => "acked",
             Self::Failed => "failed",
             Self::Unknown => "unknown",
             Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "created" => Some(Self::Created),
+            "queued" => Some(Self::Queued),
+            "dispatching" => Some(Self::Dispatching),
+            "dispatched" => Some(Self::Dispatched),
+            "acked" => Some(Self::Acked),
+            "failed" => Some(Self::Failed),
+            "unknown" => Some(Self::Unknown),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    /// Word shown in the queue overlay. It differs from the stored word only
+    /// where the human-facing phrasing is clearer.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dispatching => "sending",
+            Self::Dispatched => "delivered",
+            other => other.word(),
         }
     }
 
@@ -68,10 +94,11 @@ impl QueueState {
     }
 }
 
-/// Evidência que autoriza `acked`. Sem evidência não existe entrega confirmada.
+/// Evidence that authorizes `acked`. Without evidence there is no confirmed
+/// delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AckEvidence {
-    /// Como a confirmação foi observada.
+    /// How the confirmation was observed.
     pub kind: AckKind,
     /// Stable source (adapter method, event, human).
     pub source: String,
@@ -97,6 +124,29 @@ pub enum AckKind {
     Human,
 }
 
+impl AckKind {
+    /// Canonical stored word; also the serde representation.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::TurnStarted => "turn_started",
+            Self::TurnFinished => "turn_finished",
+            Self::Exit => "exit",
+            Self::Human => "human",
+        }
+    }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "turn_started" => Some(Self::TurnStarted),
+            "turn_finished" => Some(Self::TurnFinished),
+            "exit" => Some(Self::Exit),
+            "human" => Some(Self::Human),
+            _ => None,
+        }
+    }
+}
+
 impl AckEvidence {
     /// The evidence only counts if the nonce is the item's, or if it is human.
     pub fn matches_nonce(&self, nonce: &str) -> bool {
@@ -106,12 +156,10 @@ impl AckEvidence {
         }
     }
 
-    /// Human evidence requires a note from whoever decided.
+    /// Every confirmation needs a source and an observation; human evidence
+    /// needs a note from whoever decided, which is exactly `observed`.
     pub fn validate(&self) -> Result<(), QueueError> {
         if self.source.trim().is_empty() || self.observed.trim().is_empty() {
-            return Err(QueueError::MissingEvidence);
-        }
-        if self.kind == AckKind::Human && self.source.trim().is_empty() {
             return Err(QueueError::MissingEvidence);
         }
         Ok(())
@@ -131,6 +179,10 @@ pub enum QueueError {
     Terminal,
     /// The item does not belong to the given session.
     WrongSession,
+    /// Evidence belongs to a different delivery.
+    NonceMismatch,
+    /// The item has no delivery nonce to correlate.
+    NoNonce,
 }
 
 impl std::fmt::Display for QueueError {
@@ -141,6 +193,8 @@ impl std::fmt::Display for QueueError {
             Self::AlreadyInFlight => "an item is already in flight",
             Self::Terminal => "item is in a terminal state",
             Self::WrongSession => "item belongs to another session",
+            Self::NonceMismatch => "delivery evidence does not match the nonce",
+            Self::NoNonce => "delivery has no nonce",
         })
     }
 }
@@ -168,10 +222,14 @@ pub struct QueueItem {
     pub updated_at: Timestamp,
     /// Instant of the accepted write.
     pub dispatched_at: Option<Timestamp>,
+    /// Instant of the confirmation.
+    pub acked_at: Option<Timestamp>,
     /// Confirmation deadline.
     pub ack_deadline_at: Option<Timestamp>,
     /// Cancellation request, which is not a state.
     pub cancel_requested_at: Option<Timestamp>,
+    /// Delivery nonce, written on dispatch.
+    pub nonce: Option<String>,
     /// Original item, on a human resend.
     pub retry_of: Option<QueueItemId>,
     /// Delivery evidence.
@@ -198,6 +256,77 @@ impl QueueItem {
         self.state = next;
         self.updated_at = now;
         Ok(())
+    }
+
+    /// Claims the item for one dispatch attempt.
+    pub fn claim(&mut self, now: Timestamp) -> Result<(), QueueError> {
+        self.transition(QueueState::Dispatching, now)?;
+        self.dispatch_attempts = self.dispatch_attempts.saturating_add(1);
+        Ok(())
+    }
+
+    /// Records that the adapter accepted the write, with its nonce.
+    pub fn confirm_dispatch(
+        &mut self,
+        nonce: impl Into<String>,
+        deadline: Timestamp,
+        now: Timestamp,
+    ) -> Result<(), QueueError> {
+        self.transition(QueueState::Dispatched, now)?;
+        self.dispatched_at = Some(now);
+        self.ack_deadline_at = Some(deadline);
+        self.nonce = Some(nonce.into());
+        Ok(())
+    }
+
+    /// Confirms delivery. This is the only path to `acked`.
+    pub fn ack(&mut self, evidence: AckEvidence, now: Timestamp) -> Result<(), QueueError> {
+        evidence.validate()?;
+        if evidence.kind != AckKind::Human {
+            let nonce = self.nonce.as_deref().ok_or(QueueError::NoNonce)?;
+            if !evidence.matches_nonce(nonce) {
+                return Err(QueueError::NonceMismatch);
+            }
+        }
+        let previous = self.ack_evidence.replace(evidence);
+        if let Err(error) = self.transition(QueueState::Acked, now) {
+            if let Some(previous) = previous {
+                self.ack_evidence = Some(previous);
+            } else {
+                self.ack_evidence = None;
+            }
+            return Err(error);
+        }
+        self.acked_at = Some(now);
+        Ok(())
+    }
+
+    /// Definitive failure before acceptance.
+    pub fn fail(&mut self, now: Timestamp) -> Result<(), QueueError> {
+        self.transition(QueueState::Failed, now)
+    }
+
+    /// Unknown result; never retried automatically.
+    pub fn unknown(&mut self, now: Timestamp) -> Result<(), QueueError> {
+        self.transition(QueueState::Unknown, now)
+    }
+
+    /// Records a cancellation request without changing state.
+    pub fn request_cancel(&mut self, now: Timestamp) -> Result<(), QueueError> {
+        if !self.state.in_flight() {
+            return Err(QueueError::InvalidTransition);
+        }
+        self.cancel_requested_at = Some(now);
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Cancels the item; the caller must hold evidence when it is in flight.
+    pub fn cancel(&mut self, now: Timestamp) -> Result<(), QueueError> {
+        if self.cancel_requested_at.is_none() {
+            self.cancel_requested_at = Some(now);
+        }
+        self.transition(QueueState::Cancelled, now)
     }
 
     /// Whether the confirmation deadline has passed.
@@ -239,6 +368,16 @@ pub enum DispatchBlock {
     InFlight,
     /// Incompatible adapter.
     Adapter,
+}
+
+impl std::fmt::Display for DispatchBlock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session(state) => write!(formatter, "session is {}", state.word()),
+            Self::InFlight => formatter.write_str("an item is already in flight"),
+            Self::Adapter => formatter.write_str("adapter cannot accept messages"),
+        }
+    }
 }
 
 /// Dispatch guard: at most one item in flight per session.
@@ -295,6 +434,7 @@ pub fn validate_items(items: &[QueueItem]) -> Result<(), QueueViolation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use ulid::Ulid;
 
     fn item(state: QueueState, nonce: Option<&str>) -> QueueItem {
@@ -308,16 +448,22 @@ mod tests {
             created_at: Timestamp::from_millis(0),
             updated_at: Timestamp::from_millis(0),
             dispatched_at: None,
+            acked_at: None,
             ack_deadline_at: None,
             cancel_requested_at: None,
+            nonce: nonce.map(str::to_owned),
             retry_of: None,
-            ack_evidence: nonce.map(|nonce| AckEvidence {
-                kind: AckKind::TurnStarted,
-                source: "test".into(),
-                observed: "started".into(),
-                nonce: Some(nonce.into()),
-                observed_at: Timestamp::from_millis(1),
-            }),
+            ack_evidence: nonce.map(evidence_for),
+        }
+    }
+
+    fn evidence_for(nonce: &str) -> AckEvidence {
+        AckEvidence {
+            kind: AckKind::TurnStarted,
+            source: "test".into(),
+            observed: "started".into(),
+            nonce: Some(nonce.into()),
+            observed_at: Timestamp::from_millis(1),
         }
     }
 
@@ -341,34 +487,62 @@ mod tests {
     }
 
     #[test]
-    fn acked_requires_evidence() {
+    fn typed_machine_rejects_forbidden_transitions() {
+        let now = Timestamp::from_millis(1);
         let mut queued = item(QueueState::Queued, None);
-        queued
-            .transition(QueueState::Dispatching, Timestamp::from_millis(1))
-            .unwrap();
-        queued
-            .transition(QueueState::Dispatched, Timestamp::from_millis(2))
-            .unwrap();
         assert_eq!(
-            queued.transition(QueueState::Acked, Timestamp::from_millis(3)),
-            Err(QueueError::MissingEvidence)
+            queued.ack(evidence_for("n1"), now),
+            Err(QueueError::NoNonce)
         );
-        queued.ack_evidence = item(QueueState::Acked, Some("n1")).ack_evidence;
-        assert!(
-            queued
-                .transition(QueueState::Acked, Timestamp::from_millis(3))
-                .is_ok()
+        assert_eq!(queued.state, QueueState::Queued);
+        assert_eq!(
+            queued.confirm_dispatch("n1", now, now),
+            Err(QueueError::InvalidTransition)
+        );
+
+        let mut acked = item(QueueState::Acked, Some("n1"));
+        assert_eq!(acked.claim(now), Err(QueueError::Terminal));
+        assert_eq!(
+            acked.cancel(now),
+            Err(QueueError::Terminal),
+            "a terminal item never moves"
+        );
+
+        let mut dispatching = item(QueueState::Dispatching, Some("n1"));
+        assert_eq!(
+            dispatching.ack(evidence_for("n1"), now),
+            Err(QueueError::InvalidTransition)
         );
     }
 
     #[test]
-    fn evidence_requires_exact_nonce() {
-        let evidence = item(QueueState::Acked, Some("n1")).ack_evidence.unwrap();
-        assert!(evidence.matches_nonce("n1"));
-        assert!(!evidence.matches_nonce("n2"));
-        let mut human = evidence.clone();
-        human.kind = AckKind::Human;
-        assert!(human.matches_nonce("anything"));
+    fn acked_requires_matching_nonce() {
+        let now = Timestamp::from_millis(1);
+        let mut dispatched = item(QueueState::Dispatched, Some("n1"));
+        assert_eq!(
+            dispatched.ack(evidence_for("n2"), now),
+            Err(QueueError::NonceMismatch)
+        );
+        assert_eq!(dispatched.state, QueueState::Dispatched);
+        dispatched.ack(evidence_for("n1"), now).unwrap();
+        assert_eq!(dispatched.state, QueueState::Acked);
+        assert!(dispatched.acked_at.is_some());
+    }
+
+    #[test]
+    fn human_evidence_needs_a_note() {
+        let mut dispatched = item(QueueState::Dispatched, Some("n1"));
+        let empty_note = AckEvidence {
+            kind: AckKind::Human,
+            source: "human:luis".into(),
+            observed: " ".into(),
+            nonce: None,
+            observed_at: Timestamp::from_millis(2),
+        };
+        assert_eq!(
+            dispatched.ack(empty_note, Timestamp::from_millis(2)),
+            Err(QueueError::MissingEvidence)
+        );
     }
 
     #[test]
@@ -401,5 +575,85 @@ mod tests {
             validate_items(&[acked]),
             Err(QueueViolation::AckWithoutEvidence)
         );
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Claim,
+        Dispatch,
+        Ack,
+        HumanAck,
+        WrongAck,
+        Fail,
+        Unknown,
+        RequestCancel,
+        Cancel,
+        Timeout,
+    }
+
+    fn step(raw: u8) -> Step {
+        match raw % 10 {
+            0 => Step::Claim,
+            1 => Step::Dispatch,
+            2 => Step::Ack,
+            3 => Step::HumanAck,
+            4 => Step::WrongAck,
+            5 => Step::Fail,
+            6 => Step::Unknown,
+            7 => Step::RequestCancel,
+            8 => Step::Cancel,
+            _ => Step::Timeout,
+        }
+    }
+
+    fn apply(item: &mut QueueItem, step: Step, now: Timestamp, nonce: &str) {
+        let _ = match step {
+            Step::Claim => item.claim(now),
+            Step::Dispatch => item.confirm_dispatch(nonce, now, now),
+            Step::Ack => item.ack(evidence_for(nonce), now),
+            Step::HumanAck => item.ack(
+                AckEvidence {
+                    kind: AckKind::Human,
+                    source: "human:test".into(),
+                    observed: "confirmed in the terminal".into(),
+                    nonce: None,
+                    observed_at: now,
+                },
+                now,
+            ),
+            Step::WrongAck => item.ack(evidence_for("other"), now),
+            Step::Fail => item.fail(now),
+            Step::Unknown => item.unknown(now),
+            Step::RequestCancel => item.request_cancel(now),
+            Step::Cancel => item.cancel(now),
+            Step::Timeout => {
+                if item.ack_expired(now) {
+                    item.unknown(now)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+    }
+
+    proptest! {
+        #[test]
+        fn single_machine_keeps_invariants(raw_steps in prop::collection::vec(0u8..10, 0..100)) {
+            let mut queue_item = item(QueueState::Queued, None);
+            let mut claims = 0_u32;
+            for (index, raw) in raw_steps.into_iter().enumerate() {
+                let now = Timestamp::from_millis(index as u64 + 1);
+                let before = queue_item.state;
+                apply(&mut queue_item, step(raw), now, "n_prop");
+                if before == QueueState::Queued && queue_item.state == QueueState::Dispatching {
+                    claims += 1;
+                }
+                prop_assert!(validate_items(std::slice::from_ref(&queue_item)).is_ok());
+                prop_assert_eq!(queue_item.dispatch_attempts, claims);
+                if before.is_terminal() {
+                    prop_assert_eq!(queue_item.state, before);
+                }
+            }
+        }
     }
 }
