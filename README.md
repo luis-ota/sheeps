@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/status-research-8BDDB5?style=for-the-badge" alt="Status: research">
   <img src="https://img.shields.io/badge/core-herdr--core-FFF6D6?style=for-the-badge" alt="Core: herdr-core">
   <img src="https://img.shields.io/badge/stack-Rust%20proposed-BEAAEB?style=for-the-badge" alt="Stack: Rust proposed">
-  <img src="https://img.shields.io/badge/license-TBD-92A491?style=for-the-badge" alt="License: TBD">
+  <img src="https://img.shields.io/badge/license-Apache--2.0-92A491?style=for-the-badge" alt="License: Apache-2.0">
 </p>
 
 > **Fase atual:** pesquisa e estrutura documental concluídas; esqueleto do workspace Rust criado, sem produto funcional. Decisões estruturais seguem pendentes. O capataz tem proposta de produto e arquitetura, com liberação recomendada em fases F0–F3.

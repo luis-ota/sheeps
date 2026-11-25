@@ -46,5 +46,5 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 | Stack | Recomendacao: Rust; workspace criado, spike pendente |
 | Capataz | Proposta de produto e arquitetura; fases F0–F3 |
 | Texto e nomes na UI | Minusculos; `bento` como nome padrao |
-| Licenca | Nao decidida |
+| License | Apache-2.0 |
 | Codigo executavel | Esqueleto Rust sem produto funcional |
