@@ -1,6 +1,9 @@
-//! Definição da CLI (clap). Subcomandos placeholder — os comandos reais
-//! (`init`, `spawn`, `run`, `list`, ...) chegam nas fases seguintes,
-//! conforme docs/engineering/foundation.md §5.
+//! CLI definition (clap).
+//!
+//! `init` is the `f0` onboarding path. The remaining commands are still
+//! placeholders and land in later phases (docs/engineering/foundation.md §5).
+
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
@@ -12,9 +15,27 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// Subcomandos placeholder do scaffold.
+/// CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// detects the most-used local engine and creates the read-only bento config
+    Init {
+        /// use this engine instead of the detected recommendation
+        #[arg(long, value_name = "ID")]
+        engine: Option<String>,
+        /// workspace path; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+        /// accept every default without prompting
+        #[arg(long)]
+        no_input: bool,
+        /// emit one json object per step and no ansi output
+        #[arg(long)]
+        json: bool,
+        /// count engine command names in the shell history (signal s6)
+        #[arg(long)]
+        scan_history: bool,
+    },
     /// Mostra um diagnóstico básico do ambiente (placeholder).
     Doctor,
     /// Abre a TUI interativa (estado vazio até o runtime real conectar).

@@ -5,6 +5,7 @@
 //! docs/engineering/foundation.md and docs/architecture/target.md.
 
 mod cli;
+mod onboarding;
 mod paths;
 mod service;
 mod tui;
@@ -41,6 +42,22 @@ async fn main() -> ExitCode {
                     ExitCode::from(2)
                 }
             }
+        }
+        Some(Command::Init {
+            engine,
+            workspace,
+            no_input,
+            json,
+            scan_history,
+        }) => {
+            let options = onboarding::InitOptions {
+                engine,
+                workspace,
+                no_input,
+                json,
+                scan_history,
+            };
+            ExitCode::from(onboarding::run(&options))
         }
         Some(Command::Doctor) => {
             doctor().await;
