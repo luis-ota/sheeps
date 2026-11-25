@@ -1,12 +1,12 @@
-//! TUI Sheeps: sidebar de pastos, ovelhas e terminal VT embutido.
+//! Sheeps TUI: pasture sidebar, sheep and embedded VT terminal.
 //!
-//! O desenho é Ratatui/Crossterm; o parser `vt100` mantém ANSI, cursor,
-//! alternate screen e scrollback. `RuntimePort` é a fronteira para o runtime
-//! real. Em produção o adaptador é `HerdrRuntime`, que fala com o `hc` real;
-//! sem conexão, a TUI abre vazia e mostra o erro — nenhum bot, terminal ou
-//! aprovação é simulado fora de `#[cfg(test)]`.
+//! Rendering is Ratatui/Crossterm; the `vt100` parser keeps ANSI, cursor,
+//! alternate screen and scrollback. `RuntimePort` is the boundary to the real
+//! runtime. In production the adapter is `HerdrRuntime`, which talks to the
+//! real `hc`; without a connection the TUI opens empty and shows the error —
+//! no bot, terminal or approval is simulated outside `#[cfg(test)]`.
 
-#![allow(dead_code)] // Interfaces da porta de runtime e fluxos TUI entram por etapas.
+#![allow(dead_code)] // Runtime port interfaces and TUI flows land in stages.
 
 mod animation;
 mod app;

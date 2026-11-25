@@ -1,8 +1,8 @@
-//! Binário `sheeps`: composition root do control plane.
+//! `sheeps` binary: control plane composition root.
 //!
-//! Monta store SQLite real, cliente real do `herdr-core` (`hc`) e TUI; nenhum
-//! adaptador simulado participa do caminho de produção. Ver
-//! docs/engineering/foundation.md e docs/architecture/target.md.
+//! Wires the real SQLite store, the real `herdr-core` (`hc`) client and the
+//! TUI; no simulated adapter takes part in the production path. See
+//! docs/engineering/foundation.md and docs/architecture/target.md.
 
 mod cli;
 mod paths;
@@ -74,8 +74,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Abre o runtime real da TUI. Falha aqui é erro honesto: não há fallback
-/// para dados simulados nem para um runtime indisponível em produção.
+/// Opens the real TUI runtime. A failure here is an honest error: there is no
+/// fallback to simulated data or to an unavailable runtime in production.
 async fn open_tui_runtime() -> Result<tui::HerdrRuntime, String> {
     let config = sheeps_herdr::HerdrConfig {
         request_timeout: std::time::Duration::from_secs(10),
@@ -83,35 +83,32 @@ async fn open_tui_runtime() -> Result<tui::HerdrRuntime, String> {
     };
     tokio::task::spawn_blocking(move || tui::HerdrRuntime::connect(config))
         .await
-        .map_err(|error| format!("conexão com o herdr-core falhou: {error}"))?
-        .map_err(|error| format!("herdr-core indisponível (hc): {error}"))
+        .map_err(|error| format!("herdr-core connection task failed: {error}"))?
+        .map_err(|error| format!("herdr-core unavailable (hc): {error}"))
 }
 
-/// Mensagem inicial: o que existe e o que ainda não existe.
+/// Opening message: what exists and what does not exist yet.
 fn greeting() {
-    println!(
-        "🐑 sheeps v{} — plano de controle",
-        env!("CARGO_PKG_VERSION")
-    );
+    println!("🐑 sheeps v{} — control plane", env!("CARGO_PKG_VERSION"));
     println!();
-    println!("O store SQLite é real e a TUI fala com o adaptador real do herdr-core (hc).");
+    println!("The SQLite store is real and the TUI talks to the real herdr-core (hc) adapter.");
     println!("Crates:");
-    println!("  - sheeps-core    domínio independente");
-    println!("  - sheeps-herdr   cliente JSON-RPC real do herdr-core (hc)");
-    println!("  - sheeps-store   persistência SQLite (WAL, migrations, lock)");
+    println!("  - sheeps-core    independent domain");
+    println!("  - sheeps-herdr   real herdr-core JSON-RPC client (hc)");
+    println!("  - sheeps-store   SQLite persistence (WAL, migrations, lock)");
     println!();
-    println!("Experimente:");
+    println!("Try:");
     println!("  sheeps --help");
     println!("  sheeps doctor");
     println!("  sheeps tui");
 }
 
-/// Diagnóstico do ambiente — consulta o `hc` real e abre o store durável.
+/// Environment diagnostic — queries the real `hc` and opens the durable store.
 async fn doctor() {
     let ctx = service::AppContext::default();
 
     println!("🐑 sheeps doctor");
-    println!("  binário:      sheeps v{}", env!("CARGO_PKG_VERSION"));
+    println!("  binary:       sheeps v{}", env!("CARGO_PKG_VERSION"));
     println!(
         "  sqlite:       {} (bundled)",
         sheeps_store::sqlite_bundled_version()
@@ -119,8 +116,8 @@ async fn doctor() {
     println!("  schema:       v{}", ctx.config.schema_version);
 
     match ctx.open_store() {
-        Ok(store) => println!("  store:        ok em {}", store.path().display()),
-        Err(err) => println!("  store:        falhou: {err}"),
+        Ok(store) => println!("  store:        ok at {}", store.path().display()),
+        Err(err) => println!("  store:        failed: {err}"),
     }
 
     let config = sheeps_herdr::HerdrConfig {
@@ -130,20 +127,23 @@ async fn doctor() {
     let client = sheeps_herdr::HerdrClient::new(config);
     match tokio::time::timeout(std::time::Duration::from_secs(15), client.connect()).await {
         Ok(Ok(caps)) => println!(
-            "  herdr-core:   conectado a {} v{} (protocolo {})",
+            "  herdr-core:   connected to {} v{} (protocol {})",
             caps.core_id(),
             caps.core_version,
             caps.protocol_generation
         ),
-        Ok(Err(err)) => println!("  herdr-core:   falhou: {err}"),
-        Err(_) => println!("  herdr-core:   timeout ao conectar"),
+        Ok(Err(err)) => println!("  herdr-core:   failed: {err}"),
+        Err(_) => println!("  herdr-core:   connection timeout"),
     }
 
     match paths::config_dir() {
-        Some(dir) => println!("  config dir:   {} (não criado nesta fase)", dir.display()),
-        None => println!("  config dir:   indeterminado nesta plataforma"),
+        Some(dir) => println!(
+            "  config dir:   {} (not created at this stage)",
+            dir.display()
+        ),
+        None => println!("  config dir:   undetermined on this platform"),
     }
 
     println!();
-    println!("  O store e o runtime acima são reais; a TUI usa a mesma conexão.");
+    println!("  The store and runtime above are real; the TUI uses the same connection.");
 }

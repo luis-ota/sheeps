@@ -1,15 +1,15 @@
-//! Adaptador real da TUI sobre o `herdr-core` (`hc`).
+//! Real TUI adapter over `herdr-core` (`hc`).
 //!
-//! A TUI é síncrona (laço de crossterm) e o cliente do core é assíncrono. A
-//! fronteira é um ator em thread própria com um runtime Tokio dedicado: cada
-//! método da porta envia uma requisição e espera a resposta por canal, sem
-//! bloquear o runtime do composition root e sem inventar dados.
+//! The TUI is synchronous (crossterm loop) and the core client is async. The
+//! boundary is an actor on its own thread with a dedicated Tokio runtime: each
+//! port method sends a request and waits for a channel reply, without blocking
+//! the composition root runtime and without inventing data.
 //!
-//! - `snapshot` lê `terminal.list` (fonte autoritativa) e projeta os registros
-//!   rotulados com `sheeps.*` nos view models da TUI.
-//! - `subscribe` liga `events.subscribe` e traduz status/tamanho/reconexão.
-//! - o conteúdo do pane é lido de `terminal.read` (tela real do CLI), então a
-//!   grade exibida é a do terminal do core — nunca um transcript fabricado.
+//! - `snapshot` reads `terminal.list` (authoritative source) and projects the
+//!   records labeled with `sheeps.*` into the TUI view models.
+//! - `subscribe` wires `events.subscribe` and translates status/size/reconnect.
+//! - the pane content is read from `terminal.read` (the CLI's real screen), so
+//!   the rendered grid is the core terminal's — never a fabricated transcript.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -29,16 +29,16 @@ use super::state::{
     Accessory, BotStatus, BotView, ConnectionState, Snapshot, ThreadKind, ThreadView, WorkspaceView,
 };
 
-/// Rótulos opcionais de apresentação gravados pelo produtor do run.
+/// Optional presentation labels written by the run producer.
 const NAME_LABEL: &str = "sheeps.name";
 const PROVIDER_LABEL: &str = "sheeps.provider";
 const WORKSPACE_LABEL: &str = "sheeps.workspace";
 const TASK_LABEL: &str = "sheeps.task";
 
-/// Limite de espera por resposta do ator. Requests JSON-RPC já têm timeout
-/// próprio; esta é a rede de segurança contra um ator travado.
+/// Reply timeout for the actor. JSON-RPC requests have their own timeout;
+/// this is the safety net against a stuck actor.
 const ACTOR_TIMEOUT: Duration = Duration::from_secs(45);
-/// Intervalo de leitura da tela real dos terminais vinculados.
+/// Poll interval for reading the real screen of bound terminals.
 const SCREEN_POLL: Duration = Duration::from_millis(400);
 
 type Reply<T> = Sender<Result<T, String>>;
@@ -61,7 +61,7 @@ enum Request {
     Shutdown,
 }
 
-/// Runtime real da TUI. Ver o módulo para o desenho do ator.
+/// Real TUI runtime. See the module docs for the actor design.
 pub struct HerdrRuntime {
     requests: tokio::sync::mpsc::UnboundedSender<Request>,
 }
@@ -73,10 +73,10 @@ impl std::fmt::Debug for HerdrRuntime {
 }
 
 impl HerdrRuntime {
-    /// Sobe o ator e faz `hello` real antes de devolver o runtime.
+    /// Starts the actor and performs a real `hello` before returning.
     ///
-    /// Se o `hc` não existir, falhar o handshake ou recusar capacidades, o
-    /// erro é devolvido — a TUI só abre com o motivo honesto.
+    /// If `hc` is missing, the handshake fails or capabilities are refused,
+    /// the error is returned — the TUI only opens with an honest reason.
     pub fn connect(config: HerdrConfig) -> Result<Self, String> {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let _worker = thread::Builder::new()
@@ -354,7 +354,7 @@ impl Worker {
     }
 }
 
-/// Loop de eventos do core: status, labels e reconexão viram eventos da TUI.
+/// Core event loop: status, labels and reconnects become TUI events.
 async fn run_events(client: Arc<HerdrClient>, events: Sender<RuntimeEvent>, known: Known) {
     let filter = EventFilter {
         labels: BTreeMap::from([(SHEEPS_MARKER.to_owned(), "true".to_owned())]),
@@ -448,8 +448,8 @@ fn translate_event(events: &Sender<RuntimeEvent>, known: &Known, envelope: Event
                 if finish.exit_code.is_some_and(|code| code != 0) || finish.signal.is_some() {
                     TerminalStatus::Error
                 } else {
-                    // Saída zero não é aceite humano; a tela continua sem inferir
-                    // sucesso e o status fica desconhecido até verificação.
+                    // Exit zero is not human acceptance; the screen does not
+                    // infer success and the status stays unknown until verified.
                     TerminalStatus::Unknown
                 };
             let _ = events.send(RuntimeEvent::Status {
@@ -488,7 +488,7 @@ fn send_status(events: &Sender<RuntimeEvent>, known: &Known, record: &TerminalRe
     }
 }
 
-/// Leitura contínua da tela real; envia somente quando o texto muda.
+/// Continuous real-screen reads; emits only when the text changes.
 async fn poll_screens(
     client: Arc<HerdrClient>,
     known: Known,
@@ -651,10 +651,10 @@ fn bot_status(record: &TerminalRecord) -> BotStatus {
             false,
         ),
         TerminalState::Finished => match (record.exit_code, record.signal) {
-            // `Done` na TUI significa "pronta para revisão", nunca sucesso.
+            // `Done` in the TUI means "ready for review", never success.
             (Some(0), None) => BotStatus::Done,
             (Some(_), _) | (None, Some(_)) => BotStatus::Failed,
-            // Sem código de saída não há evidência de sucesso nem de falha.
+            // Without an exit code there is evidence of neither success nor failure.
             (None, None) => BotStatus::Unknown,
         },
         TerminalState::Unknown => BotStatus::Unknown,
@@ -739,8 +739,8 @@ fn short_name(bot_id: BotId) -> String {
     format!("sheep-{}", tail.to_lowercase())
 }
 
-/// Tela autoritativa em bytes para o parser VT: limpa e redesenha, para que o
-/// pane mostre exatamente o que o core reporta (sem histórico fabricado).
+/// Authoritative screen bytes for the VT parser: clears and redraws so the
+/// pane shows exactly what the core reports (no fabricated history).
 fn screen_bytes(text: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(text.len() + 8);
     bytes.extend_from_slice(b"\x1b[2J\x1b[H");
@@ -773,7 +773,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sheeps_herdr::{CoreIdentity, ProgramStatus};
+    use sheeps_herdr::ProgramStatus;
 
     fn record(bot: &str, run: &str, created_ms: u64) -> TerminalRecord {
         TerminalRecord {
@@ -800,7 +800,7 @@ mod tests {
                 (ATTEMPT_LABEL.into(), "1".into()),
                 (PROVIDER_LABEL.into(), "opencode".into()),
                 (WORKSPACE_LABEL.into(), "/home/luis/dev/sheeps".into()),
-                (TASK_LABEL.into(), "revisar auth".into()),
+                (TASK_LABEL.into(), "review auth".into()),
             ]),
             name: None,
             title: String::new(),
@@ -822,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn projeta_terminais_reais_em_bots_e_workspaces() {
+    fn projects_real_terminals_into_bots_and_workspaces() {
         let bot = BotId::parse("01K46SHEEPS000000000000001").unwrap();
         let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
         let records = vec![record(&bot.to_string(), &run.to_string(), 1_000)];
@@ -837,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn saida_zero_nao_vira_sucesso_sem_verificacao() {
+    fn zero_exit_is_not_success_without_verification() {
         let bot = BotId::parse("01K46SHEEPS000000000000001").unwrap();
         let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
         let mut finished = record(&bot.to_string(), &run.to_string(), 1_000);
@@ -850,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn binding_usa_labels_canonicas() {
+    fn binding_uses_canonical_labels() {
         let bot = BotId::parse("01K46SHEEPS000000000000001").unwrap();
         let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
         let binding = binding_from_record(&record(&bot.to_string(), &run.to_string(), 1)).unwrap();
@@ -861,20 +861,10 @@ mod tests {
     }
 
     #[test]
-    fn tela_e_limpa_e_normalizada() {
+    fn screen_is_cleared_and_normalized() {
         assert_eq!(
-            screen_bytes("uma\nb\r\n"),
-            b"\x1b[2J\x1b[Huma\r\nb\r\n".to_vec()
+            screen_bytes("one\nb\r\n"),
+            b"\x1b[2J\x1b[Hone\r\nb\r\n".to_vec()
         );
-    }
-
-    #[test]
-    fn core_identity_continua_do_herdr() {
-        // Guarda contra um adapter que invente identidade: o id vem do hello.
-        let identity = CoreIdentity {
-            id: "core-1".into(),
-            name: "host".into(),
-        };
-        assert_eq!(identity.id, "core-1");
     }
 }
