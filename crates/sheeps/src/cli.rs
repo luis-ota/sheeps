@@ -23,4 +23,16 @@ pub enum Command {
         #[arg(long)]
         plain: bool,
     },
+    /// Mede latências da TUI (render, input-to-render, startup) com backend sintético.
+    Bench {
+        /// Amostras por métrica e tamanho.
+        #[arg(long, default_value_t = 1000)]
+        samples: u32,
+        /// Bots sintéticos no fixture do benchmark.
+        #[arg(long, default_value_t = 12)]
+        bots: u32,
+        /// Modo textual: sem ornamentos Unicode.
+        #[arg(long)]
+        plain: bool,
+    },
 }

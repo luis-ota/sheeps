@@ -16,6 +16,8 @@ mod state;
 mod theme;
 mod ui;
 
+pub mod bench;
+
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
