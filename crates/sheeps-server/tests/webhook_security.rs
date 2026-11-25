@@ -139,7 +139,7 @@ fn too_deep_json_is_400_even_when_signed() {
     let fixture = Fixture::new();
     let mut payload = String::from("[");
     for _ in 0..20 {
-        payload.push_str("[");
+        payload.push('[');
     }
     payload.push('1');
     for _ in 0..20 {
