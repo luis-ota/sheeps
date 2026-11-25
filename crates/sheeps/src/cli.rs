@@ -7,9 +7,14 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-/// Um plano de controle, no terminal, para times de agentes autônomos.
+/// Control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
-#[command(name = "sheeps", version, about, long_about = None)]
+#[command(
+    name = "sheeps",
+    version,
+    about = "control plane in the terminal for teams of autonomous agents",
+    long_about = "Control plane in the terminal for teams of autonomous agents.\n\nRun without a subcommand to open the interactive TUI, the same as `sheeps tui`."
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -36,24 +41,87 @@ pub enum Command {
         #[arg(long)]
         scan_history: bool,
     },
-    /// Mostra um diagnóstico básico do ambiente (placeholder).
+    /// print a basic environment diagnostic
     Doctor,
-    /// Abre a TUI interativa (estado vazio até o runtime real conectar).
+    /// open the interactive TUI (the default when no subcommand is given)
     Tui {
-        /// Modo textual: desliga cor, animação e ornamentos Unicode.
+        /// plain text: disables color, animation and unicode ornaments
         #[arg(long)]
         plain: bool,
     },
-    /// Mede latências da TUI (render, input-to-render, startup) com backend sintético.
+    /// measure TUI latencies (render, input-to-render, startup) with a synthetic backend
     Bench {
-        /// Amostras por métrica e tamanho.
+        /// samples per metric and size
         #[arg(long, default_value_t = 1000)]
         samples: u32,
-        /// Bots sintéticos no fixture do benchmark.
+        /// synthetic bots in the benchmark fixture
         #[arg(long, default_value_t = 12)]
         bots: u32,
-        /// Modo textual: sem ornamentos Unicode.
+        /// plain text: no unicode ornaments
         #[arg(long)]
         plain: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn no_subcommand_is_valid_and_means_tui() {
+        let cli = Cli::try_parse_from(["sheeps"]).expect("no subcommand is valid");
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn tui_subcommand_remains_an_alias() {
+        let cli = Cli::try_parse_from(["sheeps", "tui"]).expect("tui parses");
+        assert!(matches!(cli.command, Some(Command::Tui { plain: false })));
+
+        let cli = Cli::try_parse_from(["sheeps", "tui", "--plain"]).expect("tui --plain parses");
+        assert!(matches!(cli.command, Some(Command::Tui { plain: true })));
+    }
+
+    #[test]
+    fn explicit_commands_still_parse() {
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "doctor"])
+                .expect("doctor parses")
+                .command,
+            Some(Command::Doctor)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "bench"])
+                .expect("bench parses")
+                .command,
+            Some(Command::Bench { .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "init", "--no-input"])
+                .expect("init parses")
+                .command,
+            Some(Command::Init { .. })
+        ));
+    }
+
+    #[test]
+    fn help_lists_every_command_and_the_default() {
+        let help = Cli::command().render_long_help().to_string();
+        for expected in [
+            "init",
+            "doctor",
+            "tui",
+            "bench",
+            "Run without a subcommand",
+            "the default when no subcommand",
+        ] {
+            assert!(help.contains(expected), "help misses {expected}: {help}");
+        }
+
+        let error = Cli::try_parse_from(["sheeps", "--help"]).expect_err("--help exits early");
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert!(error.to_string().contains("tui"));
+    }
 }

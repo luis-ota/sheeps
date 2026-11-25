@@ -21,10 +21,8 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
-        None => {
-            greeting();
-            ExitCode::SUCCESS
-        }
+        // Like herdr itself: no subcommand opens the interactive TUI.
+        None => run_tui(tui::TuiOptions::from_plain(false)).await,
         Some(Command::Bench {
             samples,
             bots,
@@ -63,30 +61,31 @@ async fn main() -> ExitCode {
             doctor().await;
             ExitCode::SUCCESS
         }
-        Some(Command::Tui { plain }) => {
-            let options = tui::TuiOptions::from_plain(plain);
-            let runtime = match open_tui_runtime().await {
-                Ok(runtime) => runtime,
-                Err(message) => {
-                    eprintln!("🐑 {message}");
-                    return ExitCode::from(2);
-                }
-            };
-            let run = tokio::task::spawn_blocking(move || {
-                tui::run_with_runtime(Box::new(runtime), options)
-            })
+        Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain)).await,
+    }
+}
+
+/// Opens the real TUI runtime and runs the interactive interface.
+async fn run_tui(options: tui::TuiOptions) -> ExitCode {
+    let runtime = match open_tui_runtime().await {
+        Ok(runtime) => runtime,
+        Err(message) => {
+            eprintln!("🐑 {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let run =
+        tokio::task::spawn_blocking(move || tui::run_with_runtime(Box::new(runtime), options))
             .await;
-            match run {
-                Ok(Ok(())) => ExitCode::SUCCESS,
-                Ok(Err(msg)) => {
-                    eprintln!("🐑 {msg}");
-                    ExitCode::from(2)
-                }
-                Err(error) => {
-                    eprintln!("🐑 tui thread failed: {error}");
-                    ExitCode::from(2)
-                }
-            }
+    match run {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(msg)) => {
+            eprintln!("🐑 {msg}");
+            ExitCode::from(2)
+        }
+        Err(error) => {
+            eprintln!("🐑 tui thread failed: {error}");
+            ExitCode::from(2)
         }
     }
 }
@@ -102,22 +101,6 @@ async fn open_tui_runtime() -> Result<tui::HerdrRuntime, String> {
         .await
         .map_err(|error| format!("herdr-core connection task failed: {error}"))?
         .map_err(|error| format!("herdr-core unavailable (hc): {error}"))
-}
-
-/// Opening message: what exists and what does not exist yet.
-fn greeting() {
-    println!("🐑 sheeps v{} — control plane", env!("CARGO_PKG_VERSION"));
-    println!();
-    println!("The SQLite store is real and the TUI talks to the real herdr-core (hc) adapter.");
-    println!("Crates:");
-    println!("  - sheeps-core    independent domain");
-    println!("  - sheeps-herdr   real herdr-core JSON-RPC client (hc)");
-    println!("  - sheeps-store   SQLite persistence (WAL, migrations, lock)");
-    println!();
-    println!("Try:");
-    println!("  sheeps --help");
-    println!("  sheeps doctor");
-    println!("  sheeps tui");
 }
 
 /// Environment diagnostic — queries the real `hc` and opens the durable store.
