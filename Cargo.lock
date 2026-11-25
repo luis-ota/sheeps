@@ -1695,13 +1695,28 @@ dependencies = [
  "crossterm",
  "directories",
  "ratatui",
+ "serde_json",
  "sheeps-core",
  "sheeps-herdr",
  "sheeps-store",
  "time",
  "tokio",
+ "toml",
  "tracing",
  "vt100",
+]
+
+[[package]]
+name = "sheeps-browser"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde_json",
+ "sha2",
+ "sheeps-core",
+ "thiserror 2.0.21",
+ "tracing",
+ "ulid",
 ]
 
 [[package]]

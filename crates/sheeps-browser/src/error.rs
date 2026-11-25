@@ -1,0 +1,203 @@
+//! Stable, safe errors for the browser tool family.
+//!
+//! Errors never embed page text, credentials, cookies, file paths, or raw
+//! adapter messages. The `code` is part of the public contract used by the
+//! gateway, the audit trail, and the bot-facing bridge.
+
+use thiserror::Error;
+
+use crate::class::ApprovalClass;
+
+/// Result of a `browser.*` operation.
+pub type BrowserResult<T> = Result<T, BrowserError>;
+
+/// Failure of a `browser.*` operation.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum BrowserError {
+    /// The tool is absent from the effective grant or does not exist.
+    #[error("browser tool is not available")]
+    UnknownTool,
+
+    /// The tab handle belongs to another bot, run, or workspace.
+    #[error("tab handle is outside the caller scope")]
+    Scope,
+
+    /// The Browse relay or its browser is unavailable.
+    #[error("browser is offline")]
+    BrowserOffline,
+
+    /// The tab existed but is no longer available.
+    #[error("browser tab is gone")]
+    TabGone,
+
+    /// The origin is outside the grant, allowlist, or network policy.
+    #[error("origin denied: {0}")]
+    DeniedOrigin(String),
+
+    /// The URL is not a valid, canonically safe origin.
+    #[error("invalid origin: {0}")]
+    InvalidOrigin(&'static str),
+
+    /// A human decision is required before the effect.
+    #[error("approval required for {tool} ({class})")]
+    ApprovalRequired {
+        /// Stable `browser.*` name.
+        tool: &'static str,
+        /// Class that triggered the gate.
+        class: ApprovalClass,
+    },
+
+    /// The supplied approval is no longer valid.
+    #[error("approval expired")]
+    ApprovalExpired,
+
+    /// The approval does not match the exact operation.
+    #[error("approval does not match the operation")]
+    ApprovalMismatch,
+
+    /// The page changed after the approval or before the action.
+    #[error("operation conflicts with the current page state")]
+    Conflict,
+
+    /// The profile refuses write actions.
+    #[error("read-only browser profile refuses this action")]
+    ReadOnly,
+
+    /// The profile is not bound to this bot and workspace.
+    #[error("browser profile is not bound to this bot and workspace")]
+    ProfileDenied,
+
+    /// The profile data class exceeds the provider clearance.
+    #[error("profile data class exceeds the provider clearance")]
+    DataClearance,
+
+    /// A configured browser quota would be exceeded.
+    #[error("browser quota exceeded: {0}")]
+    Quota(&'static str),
+
+    /// A per-minute rate limit would be exceeded.
+    #[error("browser rate limit exceeded: {0}")]
+    RateLimit(&'static str),
+
+    /// Browse is older than the minimum tested version.
+    #[error("browse version {found} is not supported (minimum {minimum})")]
+    UnsupportedVersion {
+        /// Version reported by Browse.
+        found: String,
+        /// Minimum supported version.
+        minimum: String,
+    },
+
+    /// Browse reports a client generation the gateway cannot drive.
+    #[error("browse reports a legacy client")]
+    LegacyClient,
+
+    /// An adapter capability is missing or disabled.
+    #[error("browser capability unavailable: {0}")]
+    Unavailable(&'static str),
+
+    /// The adapter failed in a sanitized way.
+    #[error("browser adapter failed during {operation}")]
+    AdapterFailure {
+        /// Stable operation name.
+        operation: &'static str,
+        /// Whether a read-only retry is safe.
+        retryable: bool,
+    },
+
+    /// A mutating operation has an unknown outcome.
+    #[error("ambiguous browser result for {0}; reconcile before retrying")]
+    AmbiguousResult(&'static str),
+
+    /// The human handoff did not complete in time.
+    #[error("browser handoff timed out")]
+    HandoffTimeout,
+
+    /// The request shape is invalid for the tool.
+    #[error("invalid browser request: {0}")]
+    InvalidRequest(&'static str),
+
+    /// The artifact is missing, too large, or outside the run.
+    #[error("artifact denied: {0}")]
+    ArtifactDenied(&'static str),
+
+    /// The operation is recognized but not supported by this backend.
+    #[error("browser operation unsupported: {0}")]
+    Unsupported(&'static str),
+
+    /// An internal invariant failed.
+    #[error("internal browser invariant violated: {0}")]
+    Internal(&'static str),
+}
+
+impl BrowserError {
+    /// Stable code for `browser.*` responses and audit events.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownTool => "E_UNKNOWN_TOOL",
+            Self::Scope => "E_SCOPE",
+            Self::BrowserOffline => "E_BROWSER_OFFLINE",
+            Self::TabGone => "E_TAB_GONE",
+            Self::DeniedOrigin(_) => "E_ORIGIN_DENIED",
+            Self::InvalidOrigin(_) => "E_INVALID_ORIGIN",
+            Self::ApprovalRequired { .. } => "E_APPROVAL_REQUIRED",
+            Self::ApprovalExpired => "E_APPROVAL_EXPIRED",
+            Self::ApprovalMismatch => "E_APPROVAL_MISMATCH",
+            Self::Conflict => "E_CONFLICT",
+            Self::ReadOnly => "E_READ_ONLY",
+            Self::ProfileDenied => "E_PROFILE",
+            Self::DataClearance => "E_DATA_CLASS",
+            Self::Quota(_) => "E_QUOTA",
+            Self::RateLimit(_) => "E_RATE_LIMIT",
+            Self::UnsupportedVersion { .. } => "E_UNSUPPORTED_VERSION",
+            Self::LegacyClient => "E_LEGACY_CLIENT",
+            Self::Unavailable(_) => "E_UNAVAILABLE",
+            Self::AdapterFailure { .. } => "E_ADAPTER",
+            Self::AmbiguousResult(_) => "E_UNKNOWN_RESULT",
+            Self::HandoffTimeout => "E_HANDOFF_TIMEOUT",
+            Self::InvalidRequest(_) => "E_INVALID_REQUEST",
+            Self::ArtifactDenied(_) => "E_ARTIFACT",
+            Self::Unsupported(_) => "E_UNSUPPORTED",
+            Self::Internal(_) => "E_INTERNAL",
+        }
+    }
+
+    /// Whether the caller may retry the exact operation without reconciling.
+    pub const fn retryable(&self) -> bool {
+        match self {
+            Self::AdapterFailure { retryable, .. } => *retryable,
+            Self::BrowserOffline | Self::RateLimit(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a mutating operation must be reconciled before any retry.
+    pub const fn requires_reconciliation(&self) -> bool {
+        matches!(self, Self::AmbiguousResult(_) | Self::HandoffTimeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_stable_and_prefix_free_of_secrets() {
+        let error = BrowserError::DeniedOrigin("https://example.com".into());
+        assert_eq!(error.code(), "E_ORIGIN_DENIED");
+        assert!(!error.to_string().contains("token"));
+    }
+
+    #[test]
+    fn only_read_safe_errors_are_retryable() {
+        assert!(
+            BrowserError::AdapterFailure {
+                operation: "snapshot",
+                retryable: true,
+            }
+            .retryable()
+        );
+        assert!(!BrowserError::Conflict.retryable());
+        assert!(BrowserError::AmbiguousResult("act").requires_reconciliation());
+    }
+}
