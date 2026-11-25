@@ -15,6 +15,7 @@ pub mod events;
 pub mod hash;
 pub mod ids;
 pub mod model;
+pub mod onboarding;
 pub mod plugin;
 pub mod policy;
 pub mod ports;

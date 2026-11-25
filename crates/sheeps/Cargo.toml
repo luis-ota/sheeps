@@ -20,6 +20,8 @@ ratatui = { workspace = true }
 crossterm = { workspace = true, features = ["bracketed-paste"] }
 vt100 = { workspace = true }
 directories = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
 tracing = { workspace = true }
 time = { workspace = true }
 
