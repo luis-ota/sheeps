@@ -614,7 +614,7 @@ pub(crate) fn parse_run_id(raw: &str) -> DomainResult<RunId> {
     RunId::parse(raw).map_err(|_| DomainError::invalid_value("run_id"))
 }
 
-pub(crate) fn normalize_tags(tags: &mut [String]) -> DomainResult<()> {
+pub(crate) fn normalize_tags(tags: &mut Vec<String>) -> DomainResult<()> {
     if tags.len() > MAX_TAGS {
         return Err(DomainError::invalid_value("tags"));
     }
