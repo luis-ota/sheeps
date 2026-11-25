@@ -12,6 +12,54 @@ use serde::{Deserialize, Serialize};
 
 use crate::time::Timestamp;
 
+/// The single onboarding state, persisted in `config.toml` and in the local
+/// draft. There is no second copy: strings never carry this value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingState {
+    /// The arrival bubble is still running.
+    #[default]
+    Welcome,
+    /// Choosing the brain CLI.
+    CliSelect,
+    /// Pinning the three models and the fallback.
+    Brain,
+    /// Bento is activated and the team chat is open.
+    TeamChat,
+    /// A team draft exists and is being reviewed.
+    Proposal,
+    /// The confirmation card is on screen.
+    Confirming,
+    /// The team was confirmed.
+    Done,
+}
+
+impl OnboardingState {
+    /// Lowercase wire value, identical to the serde representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Welcome => "welcome",
+            Self::CliSelect => "cli_select",
+            Self::Brain => "brain",
+            Self::TeamChat => "team_chat",
+            Self::Proposal => "proposal",
+            Self::Confirming => "confirming",
+            Self::Done => "done",
+        }
+    }
+
+    /// Whether onboarding already created the first team.
+    pub const fn is_done(self) -> bool {
+        matches!(self, Self::Done)
+    }
+}
+
+impl fmt::Display for OnboardingState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Engines the `f0` onboarding knows how to look for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineSpec {
@@ -90,6 +138,11 @@ pub fn supported_engine_ids() -> Vec<&'static str> {
 /// SQLite store.
 pub fn new_config_id() -> String {
     ulid::Ulid::new().to_string()
+}
+
+/// Whether `value` is a ULID, the only id format onboarding writes.
+pub fn is_config_id(value: &str) -> bool {
+    ulid::Ulid::from_string(value).is_ok()
 }
 
 /// Metadata collected for one engine, before scoring.
@@ -556,19 +609,28 @@ fn compare_rank(left: &EngineScore, right: &EngineScore, now: Timestamp) -> std:
         })
 }
 
-/// Lowercases and trims a display name. Returns `None` when nothing usable
-/// remains.
+/// Normalizes a display name with the allowlist `[a-z0-9][a-z0-9_-]{0,63}`.
+///
+/// Workspaces, channels and sheep names all pass through here, so a name can
+/// never smuggle a path separator, whitespace, a control character or a
+/// unicode format character into the config.
 pub fn normalize_display_name(raw: &str) -> Option<String> {
     let value = raw.trim().to_lowercase();
-    if value.is_empty()
-        || value
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '/')
-    {
-        None
-    } else {
-        Some(value)
+    if value.is_empty() || value.len() > 64 {
+        return None;
     }
+    let mut chars = value.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return None;
+    }
+    if !value
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+    {
+        return None;
+    }
+    Some(value)
 }
 
 /// Lowercase slug used for workspace names derived from a directory.
@@ -584,7 +646,8 @@ pub fn normalize_slug(raw: &str) -> String {
             last_dash = true;
         }
     }
-    let slug = slug.trim_matches('-').to_owned();
+    let slug = slug.trim_matches(|ch| ch == '-' || ch == '_').to_owned();
+    let slug: String = slug.chars().take(64).collect();
     if slug.is_empty() {
         "sheeps".to_owned()
     } else {
@@ -778,8 +841,56 @@ mod tests {
         assert!(normalize_display_name("   ").is_none());
         assert!(normalize_display_name("two words").is_none());
         assert_eq!(normalize_slug("My Project!"), "my-project");
-        assert_eq!(normalize_slug("___"), "___");
+        assert_eq!(normalize_slug("___"), "sheeps");
         assert_eq!(normalize_slug("!!!"), "sheeps");
+    }
+
+    #[test]
+    fn display_names_follow_the_allowlist() {
+        assert_eq!(normalize_display_name("scout").as_deref(), Some("scout"));
+        assert_eq!(
+            normalize_display_name("repo_scout-2").as_deref(),
+            Some("repo_scout-2")
+        );
+        assert_eq!(normalize_display_name("7sheep").as_deref(), Some("7sheep"));
+        for bad in [
+            "-scout",
+            "_scout",
+            "scout/../",
+            "scout fx",
+            "scout\nfx",
+            "scout\u{200b}fx",
+            "scout!",
+            "scout#x",
+        ] {
+            assert!(
+                normalize_display_name(bad).is_none(),
+                "{bad:?} was accepted"
+            );
+        }
+        let long = "a".repeat(65);
+        assert!(normalize_display_name(&long).is_none());
+        let limit = "a".repeat(64);
+        assert_eq!(normalize_display_name(&limit), Some(limit));
+    }
+
+    #[test]
+    fn slugs_are_safe_workspace_names() {
+        let long = format!("{}!", "A".repeat(80));
+        let slug = normalize_slug(&long);
+        assert_eq!(slug.chars().count(), 64);
+        assert_eq!(
+            normalize_display_name(&slug).as_deref(),
+            Some(slug.as_str())
+        );
+        for raw in ["../escape", "My Project!", "-dash-", "___", "!!!"] {
+            let slug = normalize_slug(raw);
+            assert_eq!(
+                normalize_display_name(&slug).as_deref(),
+                Some(slug.as_str()),
+                "{raw:?} produced an invalid slug {slug:?}"
+            );
+        }
     }
 
     #[test]

@@ -7,7 +7,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::onboarding::{Confidence, DetectionSource, SignalScore};
+use crate::models::ModelPlan;
+use crate::onboarding::{Confidence, DetectionSource, OnboardingState, SignalScore};
+use crate::proposal::SetupSheep;
 use crate::time::Timestamp;
 
 /// Configuration shared by the TUI and the CLI.
@@ -107,19 +109,11 @@ pub struct BentoConfig {
     pub fence: String,
     /// Delivery phase; onboarding only writes `f0`.
     pub phase: String,
-    /// Activation state written by the onboarding screen.
+    /// The one model plan written by the brain screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    /// Model used for `simple` tasks, from the brain CLI catalog.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub simple_model: Option<String>,
-    /// Model used for `medium` tasks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub medium_model: Option<String>,
-    /// Model used for `complex` tasks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub complex_model: Option<String>,
-    /// Second authenticated CLI, or `none`.
+    pub models: Option<ModelPlan>,
+    /// Second authenticated CLI used when the brain exits. Absence means no
+    /// fallback; there is no `none` sentinel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_cli: Option<String>,
     /// Explicit denials. Absence of a capability is the default.
@@ -136,39 +130,22 @@ impl BentoConfig {
             engine: engine.into(),
             fence: "read".to_owned(),
             phase: "f0".to_owned(),
-            status: None,
-            simple_model: None,
-            medium_model: None,
-            complex_model: None,
+            models: None,
             fallback_cli: None,
             policy: BentoPolicy::f0(),
         }
     }
 
-    /// Pins the three model tiers from the bundled catalog.
-    pub fn with_models(mut self, plan: &crate::models::ModelPlan) -> Self {
-        self.simple_model = Some(plan.simple.clone());
-        self.medium_model = Some(plan.medium.clone());
-        self.complex_model = Some(plan.complex.clone());
+    /// Pins the one model plan from the bundled catalog.
+    pub fn with_models(mut self, plan: &ModelPlan) -> Self {
+        self.models = Some(plan.clone());
         self
     }
 
-    /// Pins the fallback CLI (`none` when there is no second authenticated
-    /// engine).
+    /// Pins the fallback CLI. `None` means no fallback at all.
     pub fn with_fallback(mut self, fallback: Option<&str>) -> Self {
-        self.fallback_cli = Some(fallback.unwrap_or("none").to_lowercase());
+        self.fallback_cli = fallback.map(str::to_lowercase);
         self
-    }
-
-    /// Marks Bento active after the activation screen.
-    pub fn activate(mut self) -> Self {
-        self.status = Some("active".to_owned());
-        self
-    }
-
-    /// Whether activation already happened.
-    pub fn is_active(&self) -> bool {
-        self.status.as_deref() == Some("active")
     }
 
     /// Whether this configuration grants any destructive mutation.
@@ -222,33 +199,16 @@ impl BentoPolicy {
     }
 }
 
-/// One sheep of the confirmed first team.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SetupSheepConfig {
-    /// Lowercase name, unique in the workspace.
-    pub name: String,
-    /// Template the sheep is created from.
-    pub template: String,
-    /// `read` or `write`.
-    pub fence: String,
-    /// Home channel, without `#`.
-    pub channel: String,
-    /// Brain CLI for this sheep.
-    pub cli: String,
-}
-
 /// Onboarding draft and resume point.
 ///
-/// A draft never creates a workspace, channel or sheep. `status` moves from
-/// `draft` to `confirmed` only when the human accepts the p1 card.
+/// A draft never creates a workspace, channel or sheep. The single
+/// [`OnboardingState`] moves to `done` only when the human accepts the p1
+/// card.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetupConfig {
-    /// Resume point, one of the onboarding state names.
-    pub state: String,
-    /// `draft`, `confirmed` or `done`.
-    pub status: String,
+    /// The one onboarding state.
+    pub state: OnboardingState,
     /// One-line project description typed by the human.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -258,9 +218,9 @@ pub struct SetupConfig {
     /// Suggested work channels, without `#`.
     #[serde(default)]
     pub channels: Vec<String>,
-    /// Suggested sheep.
+    /// Suggested sheep, the same type the proposal uses.
     #[serde(default)]
-    pub sheep: Vec<SetupSheepConfig>,
+    pub sheep: Vec<SetupSheep>,
     /// Whether bots may talk inside shared channels.
     #[serde(default)]
     pub bots_talk: bool,
@@ -270,11 +230,10 @@ pub struct SetupConfig {
 }
 
 impl SetupConfig {
-    /// Empty draft at one resume point.
-    pub fn draft(state: &str) -> Self {
+    /// Empty draft at one onboarding state.
+    pub fn new(state: OnboardingState) -> Self {
         Self {
-            state: state.to_owned(),
-            status: "draft".to_owned(),
+            state,
             project: None,
             workspace: None,
             channels: Vec::new(),
@@ -286,7 +245,7 @@ impl SetupConfig {
 
     /// Whether the human accepted the confirmation card.
     pub fn is_confirmed(&self) -> bool {
-        matches!(self.status.as_str(), "confirmed" | "done")
+        self.state.is_done()
     }
 }
 
@@ -337,7 +296,7 @@ impl Default for SheepsConfig {
 }
 
 impl SheepsConfig {
-    /// Faz parse de TOML em memória. Nenhuma leitura de arquivo nesta fase.
+    /// Parses TOML in memory. No file is read at this layer.
     pub fn parse_toml(input: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(input)
     }
@@ -446,24 +405,30 @@ mod tests {
     }
 
     #[test]
-    fn bento_can_be_pinned_and_activated() {
-        let plan = crate::models::ModelPlan::defaults("opencode").expect("catalog");
+    fn bento_pins_one_model_plan_and_an_optional_fallback() {
+        let plan = ModelPlan::defaults("opencode").expect("catalog");
         let bento = BentoConfig::f0("opencode")
             .with_models(&plan)
-            .with_fallback(Some("claude"))
-            .activate();
-        assert!(bento.is_active());
-        assert_eq!(bento.medium_model.as_deref(), Some("deepseek-v4.1-flash"));
+            .with_fallback(Some("claude"));
+        assert_eq!(bento.models.as_ref(), Some(&plan));
         assert_eq!(bento.fallback_cli.as_deref(), Some("claude"));
         assert!(!bento.grants_destructive_mutation());
+
+        let no_fallback = BentoConfig::f0("opencode").with_fallback(None);
+        assert_eq!(no_fallback.fallback_cli, None);
+        assert!(
+            !toml::to_string_pretty(&no_fallback)
+                .unwrap()
+                .contains("none")
+        );
     }
 
     #[test]
     fn setup_draft_is_not_confirmed_and_roundtrips() {
-        let mut setup = SetupConfig::draft("team_chat");
+        let mut setup = SetupConfig::new(OnboardingState::TeamChat);
         setup.workspace = Some("sheeps".to_owned());
         setup.channels = vec!["sheeps".to_owned(), "reviews".to_owned()];
-        setup.sheep.push(SetupSheepConfig {
+        setup.sheep.push(SetupSheep {
             name: "scout".to_owned(),
             template: "repo-scout".to_owned(),
             fence: "read".to_owned(),
@@ -479,6 +444,27 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("config serializes");
         let decoded = SheepsConfig::parse_toml(&encoded).expect("config parses");
         assert_eq!(decoded.setup, Some(setup));
+        assert!(encoded.contains("state = \"team_chat\""));
+    }
+
+    #[test]
+    fn only_the_done_state_is_confirmed() {
+        for state in [
+            OnboardingState::Welcome,
+            OnboardingState::CliSelect,
+            OnboardingState::Brain,
+            OnboardingState::TeamChat,
+            OnboardingState::Proposal,
+            OnboardingState::Confirming,
+        ] {
+            assert!(
+                !SetupConfig::new(state).is_confirmed(),
+                "{state} is pending"
+            );
+            assert!(!state.is_done());
+        }
+        assert!(SetupConfig::new(OnboardingState::Done).is_confirmed());
+        assert!(OnboardingState::Done.is_done());
     }
 
     #[test]
@@ -493,6 +479,6 @@ mod tests {
         )
         .expect("old config parses");
         assert!(cfg.setup.is_none());
-        assert!(cfg.bento.unwrap().status.is_none());
+        assert!(cfg.bento.unwrap().models.is_none());
     }
 }

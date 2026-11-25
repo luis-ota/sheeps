@@ -29,7 +29,11 @@ impl Canvas<'_> {
         if y < self.area.top() || y >= self.area.bottom() {
             return;
         }
-        for (index, ch) in text.chars().enumerate() {
+        for (index, ch) in text
+            .chars()
+            .filter(|ch| crate::sanitize::keeps(*ch))
+            .enumerate()
+        {
             let column = x.saturating_add(index as u16);
             if column >= self.area.right() {
                 break;
@@ -91,4 +95,28 @@ pub(super) fn accent(palette: Palette) -> Style {
 
 pub(super) fn warn(palette: Palette) -> Style {
     Style::new().fg(palette.honey).bg(palette.pasture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::theme::{ColorLevel, Palette};
+
+    #[test]
+    fn control_and_format_characters_never_reach_the_buffer() {
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buffer = Buffer::empty(area);
+        let mut canvas = Canvas {
+            buf: &mut buffer,
+            area,
+            palette: Palette::new(ColorLevel::NoColor),
+        };
+        canvas.put(0, 0, "a\u{1b}[2Jb\u{200b}c", Style::default());
+        let line: String = (0..area.width)
+            .map(|x| buffer[(x, 0)].symbol().to_owned())
+            .collect();
+        assert!(line.starts_with("a[2Jbc"), "{line:?}");
+        assert!(!line.contains('\u{1b}'));
+        assert!(!line.contains('\u{200b}'));
+    }
 }

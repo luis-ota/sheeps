@@ -7,6 +7,7 @@
 mod cli;
 mod onboarding;
 mod paths;
+mod sanitize;
 mod service;
 mod tui;
 
@@ -62,7 +63,7 @@ async fn main() -> ExitCode {
             match tui::bench::run(config) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(msg) => {
-                    eprintln!("🐑 {msg}");
+                    eprintln!("🐑 {}", crate::sanitize::text(&msg));
                     ExitCode::from(2)
                 }
             }
@@ -98,19 +99,22 @@ async fn run_onboarding(options: onboarding::screen::ScreenOptions) -> ExitCode 
     match run {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            eprintln!("🐑 onboarding thread failed: {error}");
+            eprintln!(
+                "🐑 onboarding thread failed: {}",
+                crate::sanitize::text(&error.to_string())
+            );
             ExitCode::from(2)
         }
     }
 }
 
-/// Opens the real TUI panel (the screen that exists after `setup_done`).
+/// Opens the real TUI panel (the screen that exists after onboarding is `done`).
 async fn run_tui(plain: bool) -> ExitCode {
     let options = tui::TuiOptions::from_plain(plain);
     let runtime = match open_tui_runtime().await {
         Ok(runtime) => runtime,
         Err(message) => {
-            eprintln!("🐑 {message}");
+            eprintln!("🐑 {}", crate::sanitize::text(&message));
             return ExitCode::from(2);
         }
     };
@@ -120,11 +124,14 @@ async fn run_tui(plain: bool) -> ExitCode {
     match run {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(msg)) => {
-            eprintln!("🐑 {msg}");
+            eprintln!("🐑 {}", crate::sanitize::text(&msg));
             ExitCode::from(2)
         }
         Err(error) => {
-            eprintln!("🐑 tui thread failed: {error}");
+            eprintln!(
+                "🐑 tui thread failed: {}",
+                crate::sanitize::text(&error.to_string())
+            );
             ExitCode::from(2)
         }
     }

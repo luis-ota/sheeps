@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use sheeps_core::models::ModelTier;
+use sheeps_core::models::{ModelTier, options_for};
 
 use super::model::{
     Action, CLI_VISIBLE, PICKER_VISIBLE, Picker, PickerKind, Screen, SheepPhase, Stage,
@@ -69,6 +69,7 @@ impl Screen {
                 KeyCode::Char('2') => self.open_picker(PickerKind::Tier(ModelTier::Medium)),
                 KeyCode::Char('3') => self.open_picker(PickerKind::Tier(ModelTier::Complex)),
                 KeyCode::Char('4') => self.open_picker(PickerKind::Fallback),
+                KeyCode::Char('0') => self.clear_fallback(),
                 KeyCode::Enter | KeyCode::Char('s') => self.accept_brain(),
                 KeyCode::Char('?') => self.explain_brain(),
                 KeyCode::Esc => self.defer(),
@@ -138,7 +139,7 @@ impl Screen {
             Stage::Failed => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
                 KeyCode::Enter => {
-                    if self.proposal.is_some() {
+                    if self.proposal().is_some() {
                         self.deny_confirmation();
                     } else {
                         self.stage = Stage::TeamChat;
@@ -207,8 +208,7 @@ impl Screen {
         match self.sheep_phase {
             SheepPhase::Brain => self.cli_ids.clone(),
             SheepPhase::Channel => self
-                .proposal
-                .as_ref()
+                .proposal()
                 .map(|proposal| proposal.channels.clone())
                 .unwrap_or_default(),
         }
@@ -254,10 +254,12 @@ impl Screen {
         match kind {
             Some(PickerKind::Tier(tier)) => {
                 self.plan.set(tier, value);
-                self.degraded_models = false;
+                // A model is only a real catalog id when the engine has one.
+                let engine = self.engine.clone().unwrap_or_default();
+                self.degraded_models = options_for(&engine, tier).is_empty();
             }
             Some(PickerKind::Fallback) => {
-                self.fallback = if value == "none" { None } else { Some(value) };
+                self.fallback = Some(value);
             }
             Some(PickerKind::SheepCli(index)) => {
                 if self.stage == Stage::Proposal {
@@ -307,8 +309,7 @@ impl Screen {
 
     fn focus_next_sheep(&mut self, delta: isize) {
         let count = self
-            .proposal
-            .as_ref()
+            .proposal()
             .map(|proposal| proposal.sheep.len())
             .unwrap_or(0);
         if count == 0 {
@@ -344,6 +345,7 @@ impl Screen {
             Action::Defer => self.defer(),
             Action::Tier(tier) => self.open_picker(PickerKind::Tier(tier)),
             Action::FallbackRow => self.open_picker(PickerKind::Fallback),
+            Action::FallbackClear => self.clear_fallback(),
             Action::PickerRow(index) => {
                 if let Some(picker) = self.picker.as_mut() {
                     picker.selected = index;
@@ -374,7 +376,7 @@ impl Screen {
 
     /// Handles bracketed paste in the composer.
     pub fn handle_paste(&mut self, text: String) {
-        if matches!(self.stage, Stage::TeamChat | Stage::Adjusting) && self.picker.is_none() {
+        if self.stage.has_composer() && self.picker.is_none() {
             for ch in text.chars() {
                 if ch == '\n' {
                     self.input.newline();

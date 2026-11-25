@@ -1,13 +1,15 @@
 //! Step transitions of the onboarding screen.
 //!
 //! Every method here is a single transition of the state machine; side
-//! effects are limited to the draft and, at activation and confirmation, the
-//! authoritative config.
+//! effects are limited to the local draft and, at activation and confirmation,
+//! the authoritative config. The team draft lives in one place: the persisted
+//! draft owned by [`Context`], so there is no second copy of the proposal, of
+//! the bots decision or of the project line.
 
 use std::time::Instant;
 
-use sheeps_core::models::{ModelPlan, ModelTier, TIERS, can_serve_tiers};
-use sheeps_core::onboarding::{DetectionSource, DetectionState};
+use sheeps_core::models::{ModelPlan, can_serve_tiers};
+use sheeps_core::onboarding::{DetectionSource, DetectionState, OnboardingState};
 use sheeps_core::proposal::{SetupProposal, hint as adjustment_hint, parse_adjustment};
 
 use super::chat::{self, Message};
@@ -31,7 +33,7 @@ impl Screen {
         };
         self.sync_selection();
         self.setup_problem();
-        self.save_resume(self.stage.resume_name());
+        self.save_draft();
         self.needs_redraw = true;
     }
 
@@ -79,7 +81,7 @@ impl Screen {
         self.brain_focus = 0;
         self.stage = Stage::Brain;
         self.setup_problem();
-        self.save_resume("brain");
+        self.save_draft();
         self.needs_redraw = true;
     }
 
@@ -88,18 +90,17 @@ impl Screen {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        for tier in TIERS {
-            match tier {
-                ModelTier::Simple => self.ctx.draft.simple_model = Some(self.plan.simple.clone()),
-                ModelTier::Medium => self.ctx.draft.medium_model = Some(self.plan.medium.clone()),
-                ModelTier::Complex => {
-                    self.ctx.draft.complex_model = Some(self.plan.complex.clone())
-                }
-            }
-        }
+        // An engine without a bundled catalog has no concrete model ids: the
+        // uniform plan is display-only and is never persisted as if it were a
+        // real catalog.
+        let models = if self.degraded_models {
+            None
+        } else {
+            Some(self.plan.clone())
+        };
         self.ctx.draft.engine = Some(engine.clone());
-        self.ctx.draft.fallback_cli =
-            Some(self.fallback.clone().unwrap_or_else(|| "none".to_owned()));
+        self.ctx.draft.models = models.clone();
+        self.ctx.draft.fallback_cli = self.fallback.clone();
         let source = if self.report.recommended_id() == Some(engine.as_str()) {
             DetectionSource::Detection
         } else {
@@ -107,7 +108,7 @@ impl Screen {
         };
         match self.ctx.activate(
             &engine,
-            &self.plan,
+            models.as_ref(),
             self.fallback.as_deref(),
             &self.report,
             source,
@@ -127,8 +128,7 @@ impl Screen {
         self.stage = Stage::TeamChat;
         self.messages = chat::team_chat_intro();
         self.timeline_scroll = 0;
-        self.ctx.draft.stage = Some("team_chat".to_owned());
-        let _ = self.ctx.save_draft("team_chat");
+        self.save_draft();
     }
 
     /// Sends the composer content for the active chat question.
@@ -146,27 +146,25 @@ impl Screen {
     }
 
     pub(super) fn send_project(&mut self, project: String) {
-        if project.trim().is_empty() {
+        let project = project.trim().to_owned();
+        if project.is_empty() {
             return;
         }
         self.push(Message::human(project.clone()));
-        self.project = project.clone();
+        self.ctx.draft.project = Some(project.clone());
         let brain = self.engine.clone().unwrap_or_else(|| "opencode".to_owned());
         let git = git_state(&self.ctx.workspace_path);
         let proposal = SetupProposal::suggest(&project, &self.ctx.workspace_slug(), git, &brain);
-        self.proposal = Some(proposal.clone());
-        self.bots_talk = false;
-        self.bots_answered = false;
-        self.ctx.draft.bots_talk = None;
-        self.adjust_rounds = 0;
+        self.ctx.draft.proposal = Some(proposal.clone());
+        self.ctx.draft.bots_asked = false;
+        self.ctx.draft.adjust_rounds = 0;
         self.push(chat::suggestion_message(&project, &proposal));
         self.stage = Stage::Proposal;
-        self.persist_proposal();
-        self.save_resume("proposal");
+        self.save_draft();
     }
 
     pub(super) fn send_adjustment(&mut self, text: String) {
-        let Some(proposal) = self.proposal.clone() else {
+        let Some(proposal) = self.ctx.draft.proposal.clone() else {
             self.stage = Stage::TeamChat;
             return;
         };
@@ -187,45 +185,34 @@ impl Screen {
                 return;
             }
         }
+        if let Err(message) = draft.validate() {
+            self.push(Message::human(text));
+            self.push(Message::bento(message));
+            return;
+        }
         self.push(Message::human(text));
-        self.proposal = Some(draft.clone());
-        self.adjust_rounds = self.adjust_rounds.saturating_add(1);
+        self.ctx.draft.proposal = Some(draft.clone());
+        self.ctx.draft.adjust_rounds = self.ctx.draft.adjust_rounds.saturating_add(1);
         self.push(chat::updated_message(&draft));
-        self.persist_proposal();
-        if !self.bots_answered {
+        let rounds = self.ctx.draft.adjust_rounds;
+        if !self.ctx.draft.bots_asked {
             self.stage = Stage::BotsTalk;
             self.push(chat::bots_message(&draft));
         } else {
             self.stage = Stage::Proposal;
         }
-        if self.adjust_rounds >= 3 {
+        if rounds >= 3 {
             self.push(Message::bento(
                 "that's three rounds of adjustments; here's the current draft",
             ));
             self.stage = Stage::Proposal;
         }
-        self.save_resume("proposal");
-    }
-
-    pub(super) fn persist_proposal(&mut self) {
-        let Some(proposal) = &self.proposal else {
-            return;
-        };
-        let mut draft = self.ctx.draft.clone();
-        let proposal_draft =
-            Draft::from_proposal(&self.project, proposal, self.ctx.draft.bots_talk);
-        draft.project = proposal_draft.project;
-        draft.workspace_name = proposal_draft.workspace_name;
-        draft.channels = proposal_draft.channels;
-        draft.sheep = proposal_draft.sheep;
-        draft.bots_talk = proposal_draft.bots_talk;
-        draft.adjust_rounds = self.adjust_rounds;
-        self.ctx.draft = draft;
+        self.save_draft();
     }
 
     /// Starts the edit round from the suggestion card.
     pub fn adjust(&mut self) {
-        if self.proposal.is_none() {
+        if self.ctx.draft.proposal.is_none() {
             return;
         }
         self.stage = Stage::Adjusting;
@@ -237,41 +224,41 @@ impl Screen {
 
     /// Drops the suggestion and asks for the project again.
     pub fn restart(&mut self) {
-        self.proposal = None;
-        self.project.clear();
-        self.bots_talk = false;
-        self.bots_answered = false;
-        self.adjust_rounds = 0;
+        let previous = &self.ctx.draft;
+        let reset = Draft {
+            arrival_seen: true,
+            state: Some(OnboardingState::TeamChat),
+            flock_id: previous.flock_id.clone(),
+            workspace_id: previous.workspace_id.clone(),
+            engine: previous.engine.clone(),
+            models: previous.models.clone(),
+            fallback_cli: previous.fallback_cli.clone(),
+            ..Draft::default()
+        };
+        self.ctx.draft = reset;
         self.sheep_question = 0;
         self.input.clear();
         self.messages = chat::team_chat_intro();
         self.stage = Stage::TeamChat;
-        self.ctx.draft = Draft {
-            arrival_seen: true,
-            flock_id: self.ctx.draft.flock_id.clone(),
-            workspace_id: self.ctx.draft.workspace_id.clone(),
-            engine: self.ctx.draft.engine.clone(),
-            simple_model: self.ctx.draft.simple_model.clone(),
-            medium_model: self.ctx.draft.medium_model.clone(),
-            complex_model: self.ctx.draft.complex_model.clone(),
-            fallback_cli: self.ctx.draft.fallback_cli.clone(),
-            ..Draft::default()
-        };
-        let _ = self.ctx.save_draft("team_chat");
+        self.save_draft();
         self.needs_redraw = true;
     }
 
     /// `a` on the suggestion card.
     pub fn proposal_create(&mut self) {
-        if self.proposal.is_none() {
+        if self.ctx.draft.proposal.is_none() {
             return;
         }
-        if !self.bots_answered {
+        if !self.ctx.draft.bots_asked {
             self.stage = Stage::BotsTalk;
-            if let Some(proposal) = &self.proposal {
-                let message = chat::bots_message(proposal);
-                self.push(message);
-            }
+            let message = self
+                .ctx
+                .draft
+                .proposal
+                .as_ref()
+                .map(chat::bots_message)
+                .unwrap_or_else(|| Message::bento(chat::BOTS_QUESTION));
+            self.push(message);
         } else {
             self.sheep_question = 0;
             self.ask_sheep_brain();
@@ -279,15 +266,16 @@ impl Screen {
         self.needs_redraw = true;
     }
 
-    /// Answers the bots-talking question.
+    /// Answers the bots-talking question. The proposal owns the answer and the
+    /// draft only records that the question was asked.
     pub fn answer_bots(&mut self, yes: bool) {
-        let Some(proposal) = self.proposal.as_mut() else {
+        if self.ctx.draft.proposal.is_none() {
             return;
-        };
-        proposal.bots_talk = yes;
-        self.bots_talk = yes;
-        self.bots_answered = true;
-        self.ctx.draft.bots_talk = Some(yes);
+        }
+        if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
+            proposal.bots_talk = yes;
+        }
+        self.ctx.draft.bots_asked = true;
         self.push(Message::human(if yes { "y" } else { "n" }));
         if yes {
             self.push(Message::bento(
@@ -295,48 +283,60 @@ impl Screen {
             ));
         }
         self.sheep_question = 0;
+        self.save_draft();
         self.ask_sheep_brain();
         self.needs_redraw = true;
     }
 
     pub(super) fn ask_sheep_brain(&mut self) {
-        let Some(proposal) = &self.proposal else {
+        let Some(sheep) = self
+            .ctx
+            .draft
+            .proposal
+            .as_ref()
+            .and_then(|proposal| proposal.sheep.get(self.sheep_question))
+            .cloned()
+        else {
+            self.ask_confirmation();
             return;
         };
-        if let Some(sheep) = proposal.sheep.get(self.sheep_question) {
-            let message = chat::sheep_cli_message(&sheep.name, &sheep.cli);
-            self.stage = Stage::SheepBrain;
-            self.sheep_phase = SheepPhase::Brain;
-            self.sheep_focus = 0;
-            self.push(message);
-        } else {
-            self.ask_confirmation();
-        }
+        let message = chat::sheep_cli_message(&sheep.name, &sheep.cli);
+        self.stage = Stage::SheepBrain;
+        self.sheep_phase = SheepPhase::Brain;
+        self.sheep_focus = 0;
+        self.push(message);
     }
 
     pub(super) fn ask_sheep_channel(&mut self) {
-        let Some(proposal) = &self.proposal else {
+        let Some(sheep) = self
+            .ctx
+            .draft
+            .proposal
+            .as_ref()
+            .and_then(|proposal| proposal.sheep.get(self.sheep_question))
+            .cloned()
+        else {
+            self.ask_confirmation();
             return;
         };
-        if let Some(sheep) = proposal.sheep.get(self.sheep_question) {
-            let message = chat::sheep_channel_message(&sheep.name, &sheep.channel);
-            self.stage = Stage::SheepChannel;
-            self.sheep_phase = SheepPhase::Channel;
-            self.sheep_focus = 0;
-            self.push(message);
-        } else {
-            self.ask_confirmation();
-        }
+        let message = chat::sheep_channel_message(&sheep.name, &sheep.channel);
+        self.stage = Stage::SheepChannel;
+        self.sheep_phase = SheepPhase::Channel;
+        self.sheep_focus = 0;
+        self.push(message);
     }
 
     pub(super) fn ask_confirmation(&mut self) {
         self.stage = Stage::Confirming;
-        if let Some(proposal) = &self.proposal {
-            let message = chat::confirm_message(proposal);
-            self.push(message);
-        }
-        self.persist_proposal();
-        self.save_resume("confirming");
+        let message = self
+            .ctx
+            .draft
+            .proposal
+            .as_ref()
+            .map(chat::confirm_message)
+            .unwrap_or_else(|| Message::bento("review the draft before creating"));
+        self.push(message);
+        self.save_draft();
     }
 
     pub(super) fn advance_after_sheep(&mut self) {
@@ -347,6 +347,8 @@ impl Screen {
     /// `s` keeps the suggested value of the current per-sheep question.
     pub fn skip_sheep(&mut self) {
         let Some(sheep) = self
+            .ctx
+            .draft
             .proposal
             .as_ref()
             .and_then(|proposal| proposal.sheep.get(self.sheep_question))
@@ -364,16 +366,19 @@ impl Screen {
     pub fn answer_sheep_cli(&mut self, cli: &str) {
         let index = self.sheep_question;
         let Some(name) = self
+            .ctx
+            .draft
             .proposal
             .as_ref()
             .and_then(|proposal| proposal.sheep.get(index).map(|sheep| sheep.name.clone()))
         else {
             return;
         };
-        if let Some(proposal) = self.proposal.as_mut() {
+        if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
             proposal.set_sheep_cli(&name, cli);
         }
         self.push(Message::bento(format!("`{name}` will use {cli}")));
+        self.save_draft();
         self.ask_sheep_channel();
         self.needs_redraw = true;
     }
@@ -382,6 +387,8 @@ impl Screen {
     pub fn answer_sheep_channel(&mut self, channel: &str) {
         let index = self.sheep_question;
         let Some(name) = self
+            .ctx
+            .draft
             .proposal
             .as_ref()
             .and_then(|proposal| proposal.sheep.get(index).map(|sheep| sheep.name.clone()))
@@ -389,13 +396,15 @@ impl Screen {
             return;
         };
         let result = self
+            .ctx
+            .draft
             .proposal
             .as_mut()
             .map(|proposal| proposal.set_sheep_channel(&name, channel));
         match result {
             Some(Ok(())) => {
                 self.push(Message::bento(format!("`{name}` posts in #{channel}")));
-                self.persist_proposal();
+                self.save_draft();
                 self.advance_after_sheep();
             }
             Some(Err(message)) => self.push(Message::bento(message)),
@@ -407,19 +416,21 @@ impl Screen {
     /// Changes one sheep brain from the suggestion card, staying in the draft.
     pub fn set_sheep_cli_from_card(&mut self, index: usize, cli: &str) {
         let Some(name) = self
+            .ctx
+            .draft
             .proposal
             .as_ref()
             .and_then(|proposal| proposal.sheep.get(index).map(|sheep| sheep.name.clone()))
         else {
             return;
         };
-        if let Some(proposal) = self.proposal.as_mut() {
+        if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
             proposal.set_sheep_cli(&name, cli);
         }
         self.sheep_question = index;
         self.push(Message::bento(format!("`{name}` will use {cli}")));
-        self.persist_proposal();
         self.stage = Stage::Proposal;
+        self.save_draft();
         self.needs_redraw = true;
     }
 
@@ -427,6 +438,8 @@ impl Screen {
     /// draft and refusing a channel outside it.
     pub fn set_sheep_channel_from_card(&mut self, index: usize, channel: &str) {
         let Some(name) = self
+            .ctx
+            .draft
             .proposal
             .as_ref()
             .and_then(|proposal| proposal.sheep.get(index).map(|sheep| sheep.name.clone()))
@@ -434,25 +447,29 @@ impl Screen {
             return;
         };
         let result = self
+            .ctx
+            .draft
             .proposal
             .as_mut()
             .map(|proposal| proposal.set_sheep_channel(&name, channel));
         match result {
             Some(Ok(())) => {
                 self.push(Message::bento(format!("`{name}` posts in #{channel}")));
-                self.persist_proposal();
             }
             Some(Err(message)) => self.push(Message::bento(message)),
             None => {}
         }
         self.sheep_question = index;
         self.stage = Stage::Proposal;
+        self.save_draft();
         self.needs_redraw = true;
     }
 
     /// Opens the per-sheep brain picker (click on a sheep line).
     pub fn edit_sheep(&mut self, index: usize) {
         if self
+            .ctx
+            .draft
             .proposal
             .as_ref()
             .is_some_and(|proposal| index < proposal.sheep.len())
@@ -463,18 +480,22 @@ impl Screen {
         }
     }
 
-    /// Creates the confirmed team. Nothing is written before this call.
+    /// Creates the confirmed team. The config is written exactly once, here.
     pub fn confirm_create(&mut self) {
-        let Some(proposal) = self.proposal.clone() else {
+        let Some(proposal) = self.ctx.draft.proposal.clone() else {
             return;
         };
+        if let Err(message) = proposal.validate() {
+            self.fail(message);
+            return;
+        }
         self.stage = Stage::Creating;
-        match self.ctx.confirm(&self.project, &proposal) {
+        let project = self.project_line();
+        match self.ctx.confirm(&project, &proposal) {
             Ok(()) => {
                 self.stage = Stage::Done;
                 self.push(chat::done_message(&proposal));
                 self.problem = None;
-                let _ = self.ctx.mark_done();
             }
             Err(error) => self.fail(error),
         }
@@ -484,14 +505,18 @@ impl Screen {
     /// `d` on the confirmation card keeps the draft and creates nothing.
     pub fn deny_confirmation(&mut self) {
         self.stage = Stage::Proposal;
-        if let Some(proposal) = &self.proposal {
-            self.push(Message::bento(format!(
+        let summary = self.ctx.draft.proposal.as_ref().map(|proposal| {
+            format!(
                 "nothing was created. workspace {}, {} channels and {} sheep are still a draft",
                 proposal.workspace,
                 proposal.channels.len(),
                 proposal.sheep.len()
-            )));
+            )
+        });
+        if let Some(summary) = summary {
+            self.push(Message::bento(summary));
         }
+        self.save_draft();
         self.needs_redraw = true;
     }
 
@@ -503,15 +528,11 @@ impl Screen {
             return;
         }
         self.deferred_once = true;
-        let stage = self.stage.resume_name();
-        let _ = self.ctx.save_draft(stage);
-        let step = match self.stage {
-            Stage::Arriving
-            | Stage::Welcome
-            | Stage::CliSelect
-            | Stage::Blocked
-            | Stage::WaitingInput => "1",
-            Stage::Brain | Stage::Activating => "2",
+        self.save_draft();
+        let step = match self.stage.state() {
+            OnboardingState::Welcome => "1",
+            OnboardingState::CliSelect => "1",
+            OnboardingState::Brain => "2",
             _ => "3",
         };
         self.push(Message::system(format!(
@@ -599,7 +620,7 @@ impl Screen {
     }
 
     pub(super) fn proposal_detail(&mut self) {
-        let Some(proposal) = &self.proposal else {
+        let Some(proposal) = &self.ctx.draft.proposal else {
             return;
         };
         let git = git_state(&self.ctx.workspace_path);

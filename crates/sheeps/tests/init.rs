@@ -33,6 +33,15 @@ impl Fixture {
         for dir in [&home, &data, &bin, &workspace] {
             fs::create_dir_all(dir).unwrap();
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Detection refuses a PATH directory other users can write to, so
+            // the fixture must not depend on the ambient umask.
+            for dir in [&home, &data, &bin, &workspace] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
         Self {
             root,
             home,
@@ -225,6 +234,11 @@ fn detects_the_most_used_engine_and_writes_a_read_only_config() {
         Some("detection")
     );
     assert_read_only_bento(&config);
+    assert_eq!(
+        config["setup"]["state"].as_str(),
+        Some("done"),
+        "init completes onboarding, so `sheeps` opens the tui instead of re-running the first run"
+    );
 
     let raw = fs::read_to_string(fixture.config_path()).unwrap();
     assert!(!raw.contains("super-secret-token"));

@@ -1694,6 +1694,7 @@ dependencies = [
  "clap",
  "crossterm",
  "directories",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",
