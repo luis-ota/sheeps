@@ -439,7 +439,7 @@ mod tests {
     fn path_components_are_sanitized() {
         assert_eq!(safe_component("ws-1"), "ws-1");
         assert_eq!(safe_component("../etc"), "___etc");
-        assert_eq!(safe_component(".."), "_");
+        assert_eq!(safe_component(".."), "__");
         assert_eq!(safe_component(""), "_");
     }
 }
