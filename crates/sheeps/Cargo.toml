@@ -15,7 +15,7 @@ sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
 clap = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
 ratatui = { workspace = true }
 crossterm = { workspace = true, features = ["bracketed-paste"] }
 vt100 = { workspace = true }

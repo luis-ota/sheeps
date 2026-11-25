@@ -2,14 +2,16 @@
 //!
 //! O desenho é Ratatui/Crossterm; o parser `vt100` mantém ANSI, cursor,
 //! alternate screen e scrollback. `RuntimePort` é a fronteira para o runtime
-//! real. Sem adapter conectado, a TUI abre vazia e mostra o erro; nenhum bot,
-//! terminal ou aprovação é simulado fora de `#[cfg(test)]`.
+//! real. Em produção o adaptador é `HerdrRuntime`, que fala com o `hc` real;
+//! sem conexão, a TUI abre vazia e mostra o erro — nenhum bot, terminal ou
+//! aprovação é simulado fora de `#[cfg(test)]`.
 
 #![allow(dead_code)] // Interfaces da porta de runtime e fluxos TUI entram por etapas.
 
 mod animation;
 mod app;
 mod commands;
+mod herdr_runtime;
 mod input;
 mod runtime;
 mod sheep;
@@ -37,7 +39,10 @@ use ratatui::backend::Backend;
 use ratatui::layout::Position;
 
 pub use app::{App, TuiOptions};
-pub use runtime::{RuntimePort, UnavailableRuntime};
+pub use herdr_runtime::HerdrRuntime;
+pub use runtime::RuntimePort;
+#[cfg(test)]
+pub use runtime::UnavailableRuntime;
 
 /// Guard RAII: a ordem de drop importa. Mouse, paste e focus são desligados
 /// antes de sair da alternate screen e restaurar o raw mode.
@@ -246,12 +251,8 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(
 }
 
 pub fn run(options: TuiOptions) -> Result<(), String> {
-    run_with_runtime(
-        Box::new(UnavailableRuntime::new(
-            "sheeps-herdr adapter not connected in this build",
-        )),
-        options,
-    )
+    let runtime = HerdrRuntime::connect(sheeps_herdr::HerdrConfig::default())?;
+    run_with_runtime(Box::new(runtime), options)
 }
 
 /// Classificação de eventos mantida para compatibilidade com o scaffold.

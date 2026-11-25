@@ -548,12 +548,12 @@ fn draw_empty_state(app: &App, area: Rect, buf: &mut Buffer) -> Rendered {
     let (detail, next) = match &app.runtime_error {
         Some(error) => (
             format!("runtime unavailable: {}", lower(error)),
-            "the tui waits for the sheeps-herdr adapter; no bot, terminal or approval is simulated."
-                .to_owned(),
+            "the runtime connection failed; no bot, terminal or approval is simulated.".to_owned(),
         ),
         None => (
-            "waiting for the real runtime.".to_owned(),
-            "start a run in the runtime to see bots, approvals and terminal here.".to_owned(),
+            "connected to herdr-core; no sheeps terminals.".to_owned(),
+            "start a run with sheeps.* labels to see bots, status and the real cli here."
+                .to_owned(),
         ),
     };
     let mut y = area.y;
