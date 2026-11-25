@@ -16,6 +16,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Bot chat](product/bot-chat.md) — proposal: interaction grammar, guarantees and the chat surface.
 - [Onboarding e capataz](product/onboarding-capataz.md) — proposta: primeira execucao, `bento`, permissoes e fases F0–F3.
 - [Arquitetura do capataz](architecture/capataz.md) — proposta: grants, intent, planos, auditoria, isolamento e testes.
+- [Browser architecture](architecture/browser.md) — proposal: Browse as the single browser backend for every sheep, mediated by `ToolGateway`, with `browser.*` tools, profiles, headful/Xvfb, egress, security, `a0`–`a3` classes, pinned versions, and tests.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
 - [Bot chat plan](engineering/bot-chat-plan.md) — proposal: M0–M6, durable queue, approvals, capabilities, reconciliation and tests.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
