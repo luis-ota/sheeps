@@ -196,6 +196,11 @@ fn draw_top(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
         super::state::Mode::Observe => "observe",
         super::state::Mode::Attach => "attach",
     };
+    let menu_label = if app.options.unicode {
+        " ☰ menu "
+    } else {
+        " [menu] "
+    };
     let left = Line::from(vec![
         Span::styled(
             if app.options.unicode {
@@ -206,9 +211,21 @@ fn draw_top(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
             p.selected(p.mint),
         ),
         Span::raw("  "),
+        Span::styled(menu_label, p.selected(p.mint)),
+        Span::raw("  "),
         Span::styled(mode, p.muted()),
     ]);
     Paragraph::new(left).render(area, buf);
+    hits.push(HitArea {
+        rect: Rect::new(
+            area.x.saturating_add(12),
+            area.y,
+            menu_label.chars().count() as u16,
+            1,
+        ),
+        target: HitTarget::AppMenu,
+        layer: HitLayer::Main,
+    });
     let connection_color = match app.snapshot.connection {
         ConnectionState::Connected => p.mint,
         ConnectionState::Reconnecting => p.honey,
@@ -253,7 +270,8 @@ fn draw_status(app: &App, area: Rect, buf: &mut Buffer) {
     } else if app.snapshot.connection != ConnectionState::Connected {
         "unstable connection · r retry · unknown states are not success".to_owned()
     } else {
-        "↑↓ move · enter open · a attach · / search · {leader} commands · ? help".to_owned()
+        "↑↓ move · enter open · a attach · / search · f10 menu · {leader} commands · ? help"
+            .to_owned()
     };
     let message = app.with_leader(&message);
     let message = if app.options.unicode {
@@ -1002,37 +1020,47 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     if overlay == Overlay::None {
         return;
     }
+    // Menus are cards drawn over the live frame, like Herdr: the background is
+    // never dimmed or cleared. The full-screen backdrop only captures clicks
+    // outside the card so they close it.
+    let card_only = matches!(overlay, Overlay::Menu | Overlay::AppMenu);
     hits.push(HitArea {
         rect: area,
         target: HitTarget::OverlayBackdrop,
         layer: HitLayer::Overlay,
     });
-    Clear.render(area, buf);
-    Block::new()
-        .style(Style::new().bg(p.pasture))
-        .render(area, buf);
-    let rect = if overlay == Overlay::Menu {
-        menu_rect(app, area)
-    } else {
-        let width = if area.width >= 100 {
-            76
-        } else {
-            area.width.saturating_sub(4)
-        };
-        let height = match overlay {
-            Overlay::Help => 20.min(area.height.saturating_sub(2)),
-            Overlay::Approval => 14.min(area.height.saturating_sub(2)),
-            Overlay::Quit => 8.min(area.height.saturating_sub(2)),
-            _ => 18.min(area.height.saturating_sub(2)),
-        };
-        Rect::new(
-            (area.width.saturating_sub(width)) / 2,
-            (area.height.saturating_sub(height)) / 2,
-            width,
-            height,
-        )
+    if !card_only {
+        Clear.render(area, buf);
+        Block::new()
+            .style(Style::new().bg(p.pasture))
+            .render(area, buf);
+    }
+    let rect = match overlay {
+        Overlay::Menu => menu_rect(app, area),
+        Overlay::AppMenu => app_menu_rect(area),
+        _ => {
+            let width = if area.width >= 100 {
+                76
+            } else {
+                area.width.saturating_sub(4)
+            };
+            let height = match overlay {
+                Overlay::Help => 20.min(area.height.saturating_sub(2)),
+                Overlay::Approval => 14.min(area.height.saturating_sub(2)),
+                Overlay::Quit => 10.min(area.height.saturating_sub(2)),
+                Overlay::Settings | Overlay::About => 11.min(area.height.saturating_sub(2)),
+                _ => 18.min(area.height.saturating_sub(2)),
+            };
+            Rect::new(
+                (area.width.saturating_sub(width)) / 2,
+                (area.height.saturating_sub(height)) / 2,
+                width,
+                height,
+            )
+        }
     };
     let (title, accent) = match overlay {
+        Overlay::AppMenu => ("menu", p.mint),
         Overlay::Palette => ("command palette", p.mint),
         Overlay::Search => ("search sheep", p.mint),
         Overlay::Goto => ("go to sheep", p.mint),
@@ -1044,11 +1072,16 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
             },
             p.lavender,
         ),
-        Overlay::Menu => ("context menu", p.lavender),
+        Overlay::Menu => (app.context_menu_title(), p.lavender),
         Overlay::Approval => ("approval required", p.honey),
-        Overlay::Quit => ("leave sheeps?", p.honey),
+        Overlay::Quit => ("quit sheeps?", p.honey),
+        Overlay::Settings => ("settings", p.lavender),
+        Overlay::About => ("about", p.lavender),
         Overlay::None => ("", p.mint),
     };
+    if card_only {
+        Clear.render(rect, buf);
+    }
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Plain)
@@ -1069,8 +1102,11 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         }
         Overlay::Help => draw_help(app, inner, buf),
         Overlay::Menu => draw_menu(app, inner, buf, hits),
+        Overlay::AppMenu => draw_app_menu(app, inner, buf, hits),
         Overlay::Approval => draw_approval(app, inner, buf, hits),
         Overlay::Quit => draw_quit(app, inner, buf, hits),
+        Overlay::Settings => draw_settings(app, inner, buf, hits),
+        Overlay::About => draw_about(app, inner, buf, hits),
         Overlay::None => {}
     }
 }
@@ -1301,6 +1337,7 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
             Span::raw("  "),
             Span::styled(shortcut, p.muted()),
         ]))
+        .style(style)
         .render(rect, buf);
         let target = HitTarget::OverlayEntry { index };
         hits.push(HitArea {
@@ -1318,6 +1355,157 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
         buf,
     );
+}
+
+fn app_menu_rect(area: Rect) -> Rect {
+    let height = (super::commands::APP_MENU_COMMANDS.len() as u16 + 3)
+        .min(area.height.saturating_sub(2))
+        .max(1);
+    let width = 44
+        .min(area.width.saturating_sub(2))
+        .max(1)
+        .min(area.width.max(1));
+    let x = 12.min(area.right().saturating_sub(width)).max(area.x);
+    let y = area
+        .y
+        .saturating_add(1)
+        .min(area.bottom().saturating_sub(height));
+    Rect::new(x, y, width, height)
+}
+
+fn draw_app_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
+    let p = app.palette;
+    let entries = super::commands::APP_MENU_COMMANDS;
+    let capacity = area.height.saturating_sub(1) as usize;
+    let visible = entries.len().min(capacity);
+    app.overlay_entries = visible;
+    app.overlay_selected = app.overlay_selected.min(visible.saturating_sub(1));
+    for (index, id) in entries.iter().take(visible).enumerate() {
+        let entry = super::commands::command(*id);
+        let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
+        let primary = index == 0;
+        let style = if index == app.overlay_selected {
+            p.selected(if primary { p.mint } else { p.lavender })
+        } else if primary {
+            Style::new().fg(p.mint).add_modifier(Modifier::BOLD)
+        } else {
+            p.panel()
+        };
+        let marker = if app.options.unicode {
+            if primary { "›" } else { " " }
+        } else if primary {
+            ">"
+        } else {
+            " "
+        };
+        let shortcut = app.with_leader(entry.shortcut);
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {marker} {}", entry.label), style),
+            Span::raw("  "),
+            Span::styled(shortcut, p.muted()),
+        ]))
+        .style(style)
+        .render(rect, buf);
+        let target = HitTarget::OverlayEntry { index };
+        hits.push(HitArea {
+            rect,
+            target: target.clone(),
+            layer: HitLayer::Overlay,
+        });
+        app.overlay_hit_targets.push(target);
+    }
+    let footer = if app.options.unicode {
+        "^/v move · enter run · esc close"
+    } else {
+        "^/v move - enter run - esc close"
+    };
+    Paragraph::new(Line::from(Span::styled(footer, p.muted()))).render(
+        Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+        buf,
+    );
+}
+
+fn draw_close_hint(area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>, style: Style) {
+    let label = " [esc close] ";
+    let rect = Rect::new(
+        area.x,
+        area.bottom().saturating_sub(1),
+        label.len() as u16,
+        1,
+    );
+    Paragraph::new(Line::from(Span::styled(label, style))).render(rect, buf);
+    hits.push(HitArea {
+        rect,
+        target: HitTarget::OverlayBackdrop,
+        layer: HitLayer::Overlay,
+    });
+}
+
+fn draw_settings(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
+    let p = app.palette;
+    let config = crate::paths::config_dir()
+        .map(|dir| dir.join("config.toml").display().to_string())
+        .unwrap_or_else(|| "config directory unavailable".to_owned())
+        .to_lowercase();
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("leader:      ", p.muted()),
+            Span::styled(
+                app.leader_label().to_owned(),
+                Style::new().fg(p.mint).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("override:    ", p.muted()),
+            Span::styled("env sheeps_leader or [ui] leader", p.panel()),
+        ]),
+        Line::from(vec![
+            Span::styled("config file: ", p.muted()),
+            Span::styled(
+                truncate(&config, area.width.saturating_sub(13) as usize),
+                p.panel(),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "settings are read at startup; restart the tui after editing.",
+            p.muted(),
+        )),
+    ];
+    Paragraph::new(lines).render(
+        Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1)),
+        buf,
+    );
+    draw_close_hint(area, buf, hits, p.muted());
+}
+
+fn draw_about(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
+    let p = app.palette;
+    let lines = vec![
+        Line::from(Span::styled(
+            format!("sheeps {}", env!("CARGO_PKG_VERSION")),
+            Style::new().fg(p.mint).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "a calm tui for watching and steering your herd.",
+            p.panel(),
+        )),
+        Line::from(Span::styled(
+            "runtime, terminal and store stay in separate crates.",
+            p.muted(),
+        )),
+        Line::from(Span::styled("mouse and keyboard have parity.", p.muted())),
+        Line::from(Span::styled(
+            "docs: crates/sheeps/src/tui/README.md",
+            p.muted(),
+        )),
+    ];
+    Paragraph::new(lines).render(
+        Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1)),
+        buf,
+    );
+    draw_close_hint(area, buf, hits, p.muted());
 }
 
 fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
@@ -1403,13 +1591,17 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
         .count();
     Paragraph::new(vec![
         Line::from(Span::styled(
-            format!("there are {active} sheep with active work."),
+            format!("{active} sheep have active work."),
             p.panel(),
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "leaving does not stop runs; they continue in the runtime.",
+            "detach closes only this tui; the runtime and agents keep running.",
             p.muted(),
+        )),
+        Line::from(Span::styled(
+            "quit stops the runtime and its agents. this cannot be undone.",
+            Style::new().fg(p.honey),
         )),
     ])
     .render(
@@ -1417,17 +1609,25 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
         buf,
     );
     let y = area.bottom().saturating_sub(1);
-    for (x, label, target) in [
-        (area.x, " [q quit] ", HitTarget::Quit),
-        (area.x + 11, " [esc continue] ", HitTarget::OverlayBackdrop),
+    let mut x = area.x;
+    for (label, target, style) in [
+        (" [d detach] ", HitTarget::Detach, p.selected(p.mint)),
+        (
+            " [q quit] ",
+            HitTarget::Quit,
+            Style::new().fg(p.honey).add_modifier(Modifier::BOLD),
+        ),
+        (" [esc continue] ", HitTarget::OverlayBackdrop, p.muted()),
     ] {
-        let rect = Rect::new(x, y, label.len() as u16, 1);
-        Paragraph::new(Line::from(Span::styled(label, p.selected(p.honey)))).render(rect, buf);
+        let width = label.chars().count() as u16;
+        let rect = Rect::new(x, y, width, 1);
+        Paragraph::new(Line::from(Span::styled(label, style))).render(rect, buf);
         hits.push(HitArea {
             rect,
             target,
             layer: HitLayer::Overlay,
         });
+        x = x.saturating_add(width).saturating_add(1);
     }
 }
 
@@ -1710,6 +1910,32 @@ mod tests {
     }
 
     #[test]
+    fn context_menu_keeps_the_frame_behind_visible() {
+        let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options());
+        let before = buffer_text(terminal.backend().buffer());
+        assert!(before.contains("sheeps"));
+        let terminal_position = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::Terminal)
+            .map(|area| hit_center(area.rect))
+            .expect("terminal area");
+        app.open_context_menu(Some(HitTarget::Terminal), terminal_position);
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let after = buffer_text(terminal.backend().buffer());
+        assert!(after.contains("terminal menu"));
+        assert!(
+            after.contains("sheeps"),
+            "the header stays visible behind the menu card"
+        );
+    }
+
+    #[test]
     fn context_menu_entries_are_clickable() {
         let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options());
         let terminal_position = app
@@ -1749,6 +1975,52 @@ mod tests {
         );
         assert_eq!(app.overlay, Overlay::None);
         assert_eq!(app.mode, Mode::Attach);
+    }
+
+    #[test]
+    fn top_menu_button_opens_a_clickable_app_menu() {
+        let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options());
+        let button = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::AppMenu)
+            .map(|area| hit_center(area.rect))
+            .expect("the top menu button is a hit area");
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                button.x,
+                button.y,
+            )),
+            Instant::now(),
+        );
+        assert_eq!(app.overlay, Overlay::AppMenu);
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let first = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| matches!(&area.target, HitTarget::OverlayEntry { index: 0 }))
+            .map(|area| hit_center(area.rect))
+            .expect("the first menu entry is a hit area");
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                first.x,
+                first.y,
+            )),
+            Instant::now(),
+        );
+        assert_eq!(
+            app.exit,
+            Some(crate::tui::state::ExitAction::Detach),
+            "the first entry detaches without stopping the runtime"
+        );
     }
 
     #[test]
@@ -1851,8 +2123,11 @@ mod tests {
                     Overlay::Goto,
                     Overlay::Help,
                     Overlay::Menu,
+                    Overlay::AppMenu,
                     Overlay::Approval,
                     Overlay::Quit,
+                    Overlay::Settings,
+                    Overlay::About,
                 ] {
                     if overlay == Overlay::None {
                         app.close_overlay();

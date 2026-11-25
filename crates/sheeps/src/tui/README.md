@@ -50,15 +50,43 @@ fall back to the default.
 - In attached mode, `Esc`, `q` and the remaining keys go to the CLI. Use the
   leader for TUI commands.
 
+## App menu
+
+The top bar exposes a `menu` button (also `F10`) with the session and interface
+actions:
+
+- `detach` (primary) closes only the TUI; the runtime and its agents keep
+  running. `leader d` does the same.
+- `quit` always asks for confirmation and then stops the runtime and its
+  agents. `leader q` opens the same confirmation.
+- `settings` shows the effective leader, its override and the config file.
+  `leader ,`.
+- `reload` re-reads the runtime snapshot without restarting agents or
+  terminals. `leader r`.
+- `help` and `about`.
+- `leader a` opens about.
+
+Inside the confirmation, `d`/`Enter` detach (the safe default), `q` quits and
+`Esc` continues. Every entry has a hit area, hover highlights it and
+`Up`/`Down` + `Enter` run the same command as the mouse.
+
 ## Mouse
 
 - Left click selects a sheep, toggles a workspace/channel or presses a visible
   button. Actions run on press, so navigation never waits for a timer.
 - Double click on a sheep or terminal attaches to it.
-- Right click opens a context menu for the workspace, channel, sheep or
-  terminal under the pointer. Every menu entry maps to the same command as the
-  keyboard: open/attach, observe, mark as read, expand/collapse, scroll, page,
-  copy, palette, search and help.
+- Right click opens a context menu card for the workspace, channel, sheep or
+  terminal under the pointer. Like Herdr, the card is drawn directly over the
+  live frame; the background is not dimmed or cleared and clicking outside
+  closes it. The actions are specific to the target:
+  - workspace: expand/collapse, search, palette, reload, settings, help;
+  - channel: expand/collapse, search, palette, reload, help;
+  - sheep: open/attach, observe, mark as read, copy, search, palette, help;
+  - terminal: attach/observe, scroll and page, top/bottom, copy, palette,
+    search, help;
+  - background: search, palette, reload, settings, about, help.
+
+  Every entry maps to the same command as the keyboard.
 - The wheel scrolls the panel under the pointer. Over the sidebar it moves the
   selection without expanding or collapsing rows.
 - Clicking outside a menu closes it; moving over menu entries highlights them.

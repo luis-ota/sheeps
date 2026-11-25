@@ -15,6 +15,11 @@ pub enum CommandId {
     Goto,
     Help,
     Menu,
+    AppMenu,
+    DetachTui,
+    Settings,
+    Reload,
+    About,
     ToggleSidebar,
     SidebarWider,
     SidebarNarrower,
@@ -54,7 +59,7 @@ pub struct Command {
     pub context: CommandContext,
 }
 
-pub const COMMANDS: [Command; 30] = [
+pub const COMMANDS: [Command; 35] = [
     Command {
         id: CommandId::NavigateDown,
         category: "navigation",
@@ -130,6 +135,41 @@ pub const COMMANDS: [Command; 30] = [
         category: "interface",
         label: "context menu",
         shortcut: "{leader} m",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::AppMenu,
+        category: "interface",
+        label: "menu",
+        shortcut: "f10",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::DetachTui,
+        category: "session",
+        label: "detach",
+        shortcut: "{leader} d",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Settings,
+        category: "interface",
+        label: "settings",
+        shortcut: "{leader} ,",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Reload,
+        category: "session",
+        label: "reload",
+        shortcut: "{leader} r",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::About,
+        category: "interface",
+        label: "about",
+        shortcut: "{leader} a",
         context: CommandContext::Global,
     },
     Command {
@@ -246,8 +286,8 @@ pub const COMMANDS: [Command; 30] = [
     },
     Command {
         id: CommandId::Quit,
-        category: "interface",
-        label: "leave sheeps",
+        category: "session",
+        label: "quit",
         shortcut: "{leader} q",
         context: CommandContext::Global,
     },
@@ -265,6 +305,16 @@ pub const COMMANDS: [Command; 30] = [
         shortcut: "m",
         context: CommandContext::Navigate,
     },
+];
+
+/// Visible top menu, in presentation order. Detach is the primary action.
+pub const APP_MENU_COMMANDS: [CommandId; 6] = [
+    CommandId::DetachTui,
+    CommandId::Quit,
+    CommandId::Settings,
+    CommandId::Reload,
+    CommandId::Help,
+    CommandId::About,
 ];
 
 pub fn command(id: CommandId) -> &'static Command {
@@ -315,6 +365,7 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
         (KeyCode::Home, CommandContext::Observe, _, _) => Some(CommandId::Top),
         (KeyCode::End, CommandContext::Observe, _, _) => Some(CommandId::Bottom),
         (KeyCode::Char('k'), CommandContext::Observe, true, _) => Some(CommandId::Palette),
+        (KeyCode::F(10), _, false, _) => Some(CommandId::AppMenu),
         (KeyCode::Char('?'), CommandContext::Attach, _, _) => Some(CommandId::Help),
         (KeyCode::Char('a'), CommandContext::Approval, false, true) => Some(CommandId::Approve),
         (KeyCode::Char('d'), CommandContext::Approval, false, true) => Some(CommandId::Reject),
@@ -343,6 +394,10 @@ pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
         KeyCode::Char(']') => Some(CommandId::SidebarWider),
         KeyCode::Char('\\') => Some(CommandId::SidebarReset),
         KeyCode::Char('q') => Some(CommandId::Quit),
+        KeyCode::Char('d') => Some(CommandId::DetachTui),
+        KeyCode::Char(',') => Some(CommandId::Settings),
+        KeyCode::Char('r') => Some(CommandId::Reload),
+        KeyCode::Char('a') => Some(CommandId::About),
         _ => None,
     })
 }
@@ -424,6 +479,44 @@ mod tests {
             resolve_prefixed(key(KeyCode::Char('x'), KeyModifiers::NONE)),
             Some(None)
         );
+    }
+
+    #[test]
+    fn app_menu_puts_detach_first_and_quit_second() {
+        assert_eq!(APP_MENU_COMMANDS[0], CommandId::DetachTui);
+        assert_eq!(APP_MENU_COMMANDS[1], CommandId::Quit);
+        for id in APP_MENU_COMMANDS {
+            assert!(COMMANDS.iter().any(|entry| entry.id == id));
+        }
+    }
+
+    #[test]
+    fn f10_opens_the_app_menu_from_every_context() {
+        for context in [
+            CommandContext::Navigate,
+            CommandContext::Observe,
+            CommandContext::Attach,
+        ] {
+            assert_eq!(
+                resolve(key(KeyCode::F(10), KeyModifiers::NONE), context),
+                Some(CommandId::AppMenu)
+            );
+        }
+    }
+
+    #[test]
+    fn leader_resolves_session_and_interface_commands() {
+        for (code, expected) in [
+            (KeyCode::Char('d'), CommandId::DetachTui),
+            (KeyCode::Char(','), CommandId::Settings),
+            (KeyCode::Char('r'), CommandId::Reload),
+            (KeyCode::Char('a'), CommandId::About),
+        ] {
+            assert_eq!(
+                resolve_prefixed(key(code, KeyModifiers::NONE)),
+                Some(Some(expected))
+            );
+        }
     }
 
     #[test]

@@ -52,7 +52,14 @@ async fn main() -> ExitCode {
             let runtime =
                 tui::UnavailableRuntime::new("sheeps-herdr adapter not connected in this build");
             match tui::run_with_runtime(Box::new(runtime), options) {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(tui::ExitAction::Detach) => {
+                    println!("detached from the tui; the runtime and agents keep running.");
+                    ExitCode::SUCCESS
+                }
+                Ok(tui::ExitAction::Quit) => {
+                    println!("sheeps stopped.");
+                    ExitCode::SUCCESS
+                }
                 Err(msg) => {
                     eprintln!("🐑 {msg}");
                     ExitCode::from(2)

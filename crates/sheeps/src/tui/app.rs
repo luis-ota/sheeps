@@ -103,12 +103,16 @@ pub struct App {
     pub overlay_hit_targets: Vec<HitTarget>,
     /// Commands shown by the contextual menu, in presentation order.
     pub menu_commands: Vec<CommandId>,
+    /// Target that produced the current context menu, used for its title.
+    pub menu_target: Option<HitTarget>,
     /// Pointer position that opened the context menu; `None` centers it.
     pub menu_anchor: Option<Position>,
     pub leader: Leader,
     pub prefix: bool,
     pub toast: Option<String>,
-    pub quit: bool,
+    /// Set when the loop must end. `Detach` leaves the runtime running;
+    /// `Quit` is only set after an explicit shutdown.
+    pub exit: Option<state::ExitAction>,
     pub connection_banner: bool,
     /// Motivo explícito quando o adapter real não está disponível. A UI nunca
     /// substitui esse erro por dados inventados.
@@ -176,11 +180,12 @@ impl App {
             overlay_entries: 0,
             overlay_hit_targets: Vec::new(),
             menu_commands: Vec::new(),
+            menu_target: None,
             menu_anchor: None,
             leader: Leader::from_env_or_config(),
             prefix: false,
             toast: None,
-            quit: false,
+            exit: None,
             connection_banner,
             runtime_error,
             needs_redraw: true,
@@ -338,16 +343,14 @@ impl App {
     }
 
     pub fn open_overlay(&mut self, overlay: Overlay) {
-        let commands = if overlay == Overlay::Menu && self.menu_commands.is_empty() {
-            self.menu_for_target(&self.default_menu_target())
-        } else {
-            Vec::new()
-        };
-        if overlay != Overlay::Menu {
+        if overlay == Overlay::Menu && self.menu_commands.is_empty() {
+            let target = self.default_menu_target();
+            self.menu_commands = self.menu_for_target(&target);
+            self.menu_target = target;
+        } else if overlay != Overlay::Menu {
             self.menu_commands.clear();
+            self.menu_target = None;
             self.menu_anchor = None;
-        } else if !commands.is_empty() {
-            self.menu_commands = commands;
         }
         if self.mode == Mode::Attach {
             self.overlay_before_attach = Some(overlay);
@@ -356,6 +359,11 @@ impl App {
         self.overlay = overlay;
         self.overlay_selected = 0;
         self.overlay_scroll = 0;
+        self.overlay_entries = match overlay {
+            Overlay::AppMenu => commands::APP_MENU_COMMANDS.len(),
+            Overlay::Menu => self.menu_commands.len(),
+            _ => 0,
+        };
         self.overlay_hit_targets.clear();
         self.palette_query.clear();
         self.goto_query.clear();
@@ -367,10 +375,55 @@ impl App {
         self.overlay = Overlay::None;
         self.overlay_hit_targets.clear();
         self.menu_commands.clear();
+        self.menu_target = None;
         self.menu_anchor = None;
         if restore_attach.is_some() {
             self.mode = Mode::Attach;
         }
+    }
+
+    /// Close only the TUI. The runtime and its agents keep running.
+    pub fn request_detach(&mut self) {
+        self.exit = Some(state::ExitAction::Detach);
+    }
+
+    /// Explicit shutdown: stop the runtime, then close the TUI.
+    pub fn confirm_quit(&mut self) {
+        match self.runtime.shutdown() {
+            Ok(()) => self.exit = Some(state::ExitAction::Quit),
+            Err(error) => {
+                self.toast = Some(format!("quit failed: {}", error.to_lowercase()));
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    /// Re-read the runtime snapshot without restarting agents or terminals.
+    pub fn reload_runtime(&mut self) {
+        self.hits.clear();
+        self.normalizer.invalidate();
+        self.prefix = false;
+        match self.runtime.snapshot() {
+            Ok(fresh) => {
+                let selected = self
+                    .selected_bot_id
+                    .filter(|id| fresh.bots.iter().any(|bot| bot.id == *id))
+                    .or_else(|| fresh.bots.first().map(|bot| bot.id));
+                self.snapshot = fresh;
+                self.selected_bot_id = selected;
+                self.runtime_error = None;
+                self.connection_banner = false;
+                if let Some(id) = selected {
+                    self.select_bot(id, false);
+                }
+                self.toast = Some("runtime reloaded".into());
+            }
+            Err(error) => {
+                self.runtime_error = Some(error.clone());
+                self.toast = Some(format!("reload failed: {}", error.to_lowercase()));
+            }
+        }
+        self.needs_redraw = true;
     }
 
     fn default_menu_target(&self) -> Option<HitTarget> {
@@ -380,6 +433,9 @@ impl App {
         self.current_row().map(|row| row.target())
     }
 
+    /// Actions for the context menu, specific to the target under the pointer.
+    /// Every entry maps to the same command as the keyboard, so mouse and
+    /// keyboard stay at parity.
     fn menu_for_target(&self, target: &Option<HitTarget>) -> Vec<CommandId> {
         match target {
             Some(HitTarget::Bot { .. }) => vec![
@@ -387,6 +443,7 @@ impl App {
                 CommandId::Attach,
                 CommandId::Observe,
                 CommandId::MarkSeen,
+                CommandId::CopySelection,
                 CommandId::Search,
                 CommandId::Palette,
                 CommandId::Help,
@@ -395,12 +452,15 @@ impl App {
                 CommandId::ToggleWorkspace,
                 CommandId::Search,
                 CommandId::Palette,
+                CommandId::Reload,
+                CommandId::Settings,
                 CommandId::Help,
             ],
             Some(HitTarget::Thread { .. }) => vec![
                 CommandId::ToggleThread,
                 CommandId::Search,
                 CommandId::Palette,
+                CommandId::Reload,
                 CommandId::Help,
             ],
             Some(HitTarget::Terminal) => vec![
@@ -414,9 +474,17 @@ impl App {
                 CommandId::Bottom,
                 CommandId::CopySelection,
                 CommandId::Palette,
+                CommandId::Search,
                 CommandId::Help,
             ],
-            _ => vec![CommandId::Search, CommandId::Palette, CommandId::Help],
+            _ => vec![
+                CommandId::Search,
+                CommandId::Palette,
+                CommandId::Reload,
+                CommandId::Settings,
+                CommandId::About,
+                CommandId::Help,
+            ],
         }
     }
 
@@ -428,8 +496,20 @@ impl App {
             self.focus_target(target);
         }
         self.menu_commands = self.menu_for_target(&target);
+        self.menu_target = target;
         self.menu_anchor = Some(position);
         self.open_overlay(Overlay::Menu);
+    }
+
+    /// Lowercase title for the context menu, specific to its target.
+    pub fn context_menu_title(&self) -> &'static str {
+        match self.menu_target.as_ref() {
+            Some(HitTarget::Bot { .. }) => "sheep menu",
+            Some(HitTarget::Workspace { .. }) => "workspace menu",
+            Some(HitTarget::Thread { .. }) => "channel menu",
+            Some(HitTarget::Terminal) => "terminal menu",
+            _ => "context menu",
+        }
     }
 
     fn focus_target(&mut self, target: &HitTarget) {
@@ -743,6 +823,14 @@ impl App {
             self.toast = Some(format!("{} · waiting for command", self.leader.label()));
             return;
         }
+        if key.code == KeyCode::F(10) {
+            if self.overlay == Overlay::AppMenu {
+                self.close_overlay();
+            } else {
+                self.open_overlay(Overlay::AppMenu);
+            }
+            return;
+        }
         if self.mode == Mode::Attach && self.overlay == Overlay::None {
             if let Some(bytes) = input::key_to_bytes(key) {
                 let _ = self.send_input(bytes);
@@ -786,11 +874,11 @@ impl App {
                 KeyCode::Char('d') => self.execute(CommandId::Reject),
                 _ => {}
             },
-            Overlay::Quit => {
-                if key.code == KeyCode::Char('q') || key.code == KeyCode::Enter {
-                    self.quit = true;
-                }
-            }
+            Overlay::Quit => match key.code {
+                KeyCode::Char('q') => self.confirm_quit(),
+                KeyCode::Char('d') | KeyCode::Enter => self.request_detach(),
+                _ => {}
+            },
             Overlay::Palette | Overlay::Search | Overlay::Goto => match key.code {
                 KeyCode::Down => self.move_overlay(1),
                 KeyCode::Up => self.move_overlay(-1),
@@ -812,7 +900,21 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::Help | Overlay::None => {}
+            Overlay::AppMenu => match key.code {
+                KeyCode::Down => self.move_overlay(1),
+                KeyCode::Up => self.move_overlay(-1),
+                KeyCode::Enter => {
+                    if let Some(id) = commands::APP_MENU_COMMANDS
+                        .get(self.overlay_selected)
+                        .copied()
+                    {
+                        self.close_overlay();
+                        self.execute(id);
+                    }
+                }
+                _ => {}
+            },
+            Overlay::Help | Overlay::Settings | Overlay::About | Overlay::None => {}
         }
     }
 
@@ -912,11 +1014,14 @@ impl App {
                 .position(|candidate| candidate == &target);
             if let Some(index) = index {
                 self.overlay_selected = index;
-                if self.overlay == Overlay::Menu {
-                    if let Some(id) = self.menu_commands.get(index).copied() {
-                        self.close_overlay();
-                        self.execute(id);
-                    }
+                let command = match self.overlay {
+                    Overlay::Menu => self.menu_commands.get(index).copied(),
+                    Overlay::AppMenu => commands::APP_MENU_COMMANDS.get(index).copied(),
+                    _ => None,
+                };
+                if let Some(id) = command {
+                    self.close_overlay();
+                    self.execute(id);
                 } else {
                     self.activate_overlay();
                 }
@@ -981,7 +1086,9 @@ impl App {
             HitTarget::Goto => self.open_overlay(Overlay::Goto),
             HitTarget::Help => self.open_overlay(Overlay::Help),
             HitTarget::Menu => self.open_overlay(Overlay::Menu),
-            HitTarget::Quit => self.execute(CommandId::Quit),
+            HitTarget::AppMenu => self.open_overlay(Overlay::AppMenu),
+            HitTarget::Detach => self.request_detach(),
+            HitTarget::Quit => self.confirm_quit(),
             HitTarget::SidebarDivider => {}
             HitTarget::OverlayEntry { .. } => {}
             HitTarget::OverlayBackdrop => self.close_overlay(),
@@ -1076,6 +1183,11 @@ impl App {
             CommandId::Goto => self.open_overlay(Overlay::Goto),
             CommandId::Help => self.open_overlay(Overlay::Help),
             CommandId::Menu => self.open_overlay(Overlay::Menu),
+            CommandId::AppMenu => self.open_overlay(Overlay::AppMenu),
+            CommandId::DetachTui => self.request_detach(),
+            CommandId::Settings => self.open_overlay(Overlay::Settings),
+            CommandId::Reload => self.reload_runtime(),
+            CommandId::About => self.open_overlay(Overlay::About),
             CommandId::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
             CommandId::SidebarWider => self.resize_sidebar_by(2),
             CommandId::SidebarNarrower => self.resize_sidebar_by(-2),
@@ -1103,19 +1215,7 @@ impl App {
             CommandId::Approve => self.decide_approval(true),
             CommandId::Reject => self.decide_approval(false),
             CommandId::CloseOverlay => self.close_overlay(),
-            CommandId::Quit => {
-                let active = self.snapshot.bots.iter().any(|bot| {
-                    matches!(
-                        bot.status,
-                        BotStatus::Working | BotStatus::Blocked | BotStatus::Preparing
-                    )
-                });
-                if active {
-                    self.open_overlay(Overlay::Quit);
-                } else {
-                    self.quit = true;
-                }
-            }
+            CommandId::Quit => self.open_overlay(Overlay::Quit),
             CommandId::RetryConnection => {
                 if self.events.is_none() {
                     self.events = self.runtime.subscribe().ok();
@@ -1260,6 +1360,21 @@ mod tests {
         KeyEvent::new(code, modifiers)
     }
 
+    fn app_with_shutdown_flag(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> App {
+        let mut app = App::new(
+            Box::new(MockRuntime::new().with_shutdown_flag(flag)),
+            TuiOptions {
+                plain: true,
+                unicode: false,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            },
+        );
+        app.leader = Leader::default();
+        app
+    }
+
     #[test]
     fn teclado_seleciona_e_anexa() {
         let mut app = app();
@@ -1314,35 +1429,172 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_matches_keyboard_actions_per_target() {
+    fn detach_closes_only_the_tui_without_shutdown() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut app = app_with_shutdown_flag(flag.clone());
+        app.execute(CommandId::DetachTui);
+        assert_eq!(app.exit, Some(state::ExitAction::Detach));
+        assert!(
+            !flag.load(std::sync::atomic::Ordering::SeqCst),
+            "detach must not stop the runtime"
+        );
+    }
+
+    #[test]
+    fn quit_requires_confirmation_and_shuts_the_runtime_down() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut app = app_with_shutdown_flag(flag.clone());
+        app.execute(CommandId::Quit);
+        assert_eq!(app.overlay, Overlay::Quit);
+        assert!(app.exit.is_none(), "quit opens a confirmation first");
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(app.exit.is_none());
+        app.execute(CommandId::Quit);
+        app.handle_key(key(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert_eq!(app.exit, Some(state::ExitAction::Quit));
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn enter_in_quit_confirmation_detaches_instead_of_stopping() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut app = app_with_shutdown_flag(flag.clone());
+        app.execute(CommandId::Quit);
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.exit, Some(state::ExitAction::Detach));
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn f10_opens_the_app_menu_with_detach_first() {
+        let mut app = app();
+        app.handle_key(key(KeyCode::F(10), KeyModifiers::NONE));
+        assert_eq!(app.overlay, Overlay::AppMenu);
+        assert_eq!(app.overlay_entries, commands::APP_MENU_COMMANDS.len());
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.exit, Some(state::ExitAction::Detach));
+    }
+
+    #[test]
+    fn settings_about_and_reload_are_reachable() {
+        let mut app = app();
+        app.execute(CommandId::Settings);
+        assert_eq!(app.overlay, Overlay::Settings);
+        app.close_overlay();
+        app.execute(CommandId::About);
+        assert_eq!(app.overlay, Overlay::About);
+        app.close_overlay();
+        app.execute(CommandId::Reload);
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.to_lowercase().contains("reload"))
+        );
+    }
+
+    #[test]
+    fn context_menu_is_specific_to_each_target() {
         let mut app = app();
         app.select_first();
         let bot = app.selected_bot().unwrap().id.to_string();
+        let workspace = vec![
+            CommandId::ToggleWorkspace,
+            CommandId::Search,
+            CommandId::Palette,
+            CommandId::Reload,
+            CommandId::Settings,
+            CommandId::Help,
+        ];
+        let channel = vec![
+            CommandId::ToggleThread,
+            CommandId::Search,
+            CommandId::Palette,
+            CommandId::Reload,
+            CommandId::Help,
+        ];
+        let sheep = vec![
+            CommandId::Open,
+            CommandId::Attach,
+            CommandId::Observe,
+            CommandId::MarkSeen,
+            CommandId::CopySelection,
+            CommandId::Search,
+            CommandId::Palette,
+            CommandId::Help,
+        ];
+        let terminal = vec![
+            CommandId::Attach,
+            CommandId::Observe,
+            CommandId::ScrollUp,
+            CommandId::ScrollDown,
+            CommandId::PageUp,
+            CommandId::PageDown,
+            CommandId::Top,
+            CommandId::Bottom,
+            CommandId::CopySelection,
+            CommandId::Palette,
+            CommandId::Search,
+            CommandId::Help,
+        ];
+        let background = vec![
+            CommandId::Search,
+            CommandId::Palette,
+            CommandId::Reload,
+            CommandId::Settings,
+            CommandId::About,
+            CommandId::Help,
+        ];
         let cases = [
             (
                 HitTarget::Workspace { id: "0".into() },
-                CommandId::ToggleWorkspace,
+                "workspace menu",
+                workspace,
             ),
             (
                 HitTarget::Thread { id: "0:0".into() },
-                CommandId::ToggleThread,
+                "channel menu",
+                channel,
             ),
-            (HitTarget::Bot { id: bot }, CommandId::Open),
-            (HitTarget::Terminal, CommandId::ScrollUp),
-            (HitTarget::Background, CommandId::Search),
+            (HitTarget::Bot { id: bot }, "sheep menu", sheep),
+            (HitTarget::Terminal, "terminal menu", terminal),
+            (HitTarget::Background, "context menu", background.clone()),
         ];
-        for (target, expected) in cases {
+        for (target, title, expected) in cases {
             app.open_context_menu(Some(target), Position::new(10, 5));
             assert_eq!(app.overlay, Overlay::Menu);
-            assert!(
-                app.menu_commands.contains(&expected),
-                "menu for {expected:?} must expose its keyboard equivalent"
-            );
-            assert!(app.menu_anchor.is_some());
+            assert_eq!(app.context_menu_title(), title);
+            assert_eq!(app.menu_commands, expected);
+            assert_eq!(app.menu_anchor, Some(Position::new(10, 5)));
             app.close_overlay();
         }
         app.open_context_menu(None, Position::new(10, 5));
-        assert!(app.menu_commands.contains(&CommandId::Help));
+        assert_eq!(app.context_menu_title(), "context menu");
+        assert_eq!(app.menu_commands, background);
+    }
+
+    #[test]
+    fn keyboard_runs_dynamic_context_menu_entries() {
+        let mut app = app();
+        app.select_first();
+        app.open_context_menu(
+            Some(HitTarget::Workspace { id: "0".into() }),
+            Position::new(5, 5),
+        );
+        assert_eq!(app.overlay, Overlay::Menu);
+        // workspace: toggle, search, palette, reload, settings, help
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Down, KeyModifiers::NONE));
+        }
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.overlay, Overlay::None);
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|toast| toast.to_lowercase().contains("reload"))
+        );
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub enum HitTarget {
     Goto,
     Help,
     Menu,
+    AppMenu,
+    Detach,
     Quit,
     OverlayEntry { index: usize },
     OverlayBackdrop,
@@ -426,6 +428,8 @@ pub fn execute_hit(target: &HitTarget, hits: &HitMap) -> Option<CommandId> {
         HitTarget::Goto => Some(CommandId::Goto),
         HitTarget::Help => Some(CommandId::Help),
         HitTarget::Menu => Some(CommandId::Menu),
+        HitTarget::AppMenu => Some(CommandId::AppMenu),
+        HitTarget::Detach => Some(CommandId::DetachTui),
         HitTarget::Quit => Some(CommandId::Quit),
         HitTarget::OverlayBackdrop => Some(CommandId::CloseOverlay),
     }
