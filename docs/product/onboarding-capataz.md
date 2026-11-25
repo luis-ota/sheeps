@@ -8,13 +8,15 @@
 ## 0. summary
 
 - The `capataz` (foreman) **is not a new entity type**. It is a normal sheep created from the official `capataz` template with three differences: a fixed slot in the TUI, administration tools and its own conversation.
-- Onboarding **detects the engine CLI the human uses most** and configures Bento with it. Detection is local, evidence-based and confirmed in one keystroke.
-- After creation, **Bento talks to the human** to set up teams, channels, workspaces and the first sheep. Setup is a conversation with defaults, not a wizard.
+- Onboarding has **its own screen**, distinct from the panel. Bento arrives walking, jumps once and says `let's configure sheeps`.
+- The screen lists **only authenticated code CLIs** (`codex`, `opencode`, `claude`, `pi` etc.) and asks `which cli do you use most? it will be my brain`. Detection is local, evidence-based and confirmed in one keystroke.
+- Bento then pins **three models, `simple` / `medium` / `complex`, and one fallback CLI**, is activated and opens the chat with `let's configure your team`.
+- After activation, **Bento talks to the human** to configure the team: the human describes the project, Bento suggests a workspace name, channels and a sheep combination, the human adjusts, and Bento asks each sheep's brain CLI and channel, plus whether bots may talk to each other. Setup is a conversation with defaults, not a wizard.
 - **Every sheep is unique in its owner workspace** (one record, one owner, one id) and **can be shared** into other workspaces as a guest binding, never a copy.
 - Bento is the owner's **right hand: broad view and broad editing** across every workspace it is bound to. Breadth is reach, not unlimited authority: destructive and privilege-expanding actions still require a human.
 - It **executes** low-risk actions and **proposes** the rest. It never approves a gate, never widens its own fence, never deletes data by itself.
 - Every mutation it starts is either **free and traced** or **gated** with author `capataz` and a human approver. There is no third path.
-- Onboarding: one command, at most three questions before Bento speaks, first artifact within 5 minutes, no account, browser or API key.
+- Onboarding: one command, one screen, at most three questions before Bento is activated, first artifact within 5 minutes, no account, browser or API key.
 
 ## 1. vocabulary and identity
 
@@ -27,7 +29,7 @@
 | singular/plural | "the capataz"; there is no "capatazes" | only **one** capataz per flock in the MVP |
 | binary | `sheep capataz` | same command family; no `sheep foreman`, `sheep boss` or `sheep admin` |
 | template | official `capataz` | reuses install, versioning, preview and fence |
-| accessory | crown | already mapped as "lead sheep, coordination role" in [tui-direction](tui-direction.md#7-acessorios-de-referencia) |
+| accessory | crown | already mapped as "lead sheep, coordination role" in [tui-direction](tui-direction.md#7-reference-accessories) |
 | UI state | textual badge `capataz` | the crown does not replace state |
 
 ### 1.1 lowercase rule
@@ -110,7 +112,7 @@ Consequence: the capataz reuses 100% of the normal sheep path (registry, run, fe
 
 | command | behavior |
 |---|---|
-| `sheep` with no arguments and no flock | opens the TUI and enters onboarding |
+| `sheep` with no arguments and no flock | opens the **onboarding screen** (3.2); never the panel |
 | `sheep` with no arguments and a flock | opens the TUI on the `capataz` tab |
 | `sheep init` | same steps without the TUI, in prompt mode (CI, script, SSH without a mouse) |
 | `sheep init --no-capataz` | creates the flock without a capataz; `sheep capataz create` later |
@@ -121,23 +123,201 @@ Consequence: the capataz reuses 100% of the normal sheep path (registry, run, fe
 
 None of these asks for an API key, opens a browser or creates an account.
 
-### 3.2 steps (at most three questions)
+### 3.2 surface: onboarding is its own screen
 
-1. **silent doctor** — detects `hc` and version, Git, installed and authenticated engines, available isolation (container, devcontainer, VM or Unix user) and whether the current directory is a repo.
-2. **engine** — detects the most-used engine, preselects it with evidence and asks for confirmation. `enter` accepts; `c` opens the full list.
-3. **workspace** — default: the current directory becomes the first pasture of a new workspace named after the directory; shows the resolved path, Git state and machine. A workspace with the same name is refused, and a pasture path already registered in that workspace is refused, instead of silently reused.
-4. **Bento name** — default `bento`; `enter` accepts; the value is normalized to lowercase.
-5. **creation** — creates the workspace and its first pasture, the `home` team, the `#flock` channel, the `capataz` sheep (template `capataz`, fence `read`), opens the conversation and generates the first message.
+The first run is **not** the panel with an empty state. It is a separate screen that owns the whole terminal until the first team exists.
 
-Only steps 2, 3 and 4 are questions. Every one is answered by `enter`; none is a multi-field form.
+- no sidebar, no tab bar, no flock list, no gates tab and no activity log on the first screen;
+- fixed chrome: header `sheeps · first run`, a step counter (`1/3`), and a footer with the only available keys; nothing else is drawn;
+- one question per screen and one primary action per screen; `enter` is always enough;
+- the screen is a **state machine** (3.9), not a wizard with a back stack: `esc` defers everything and preserves the resume point;
+- it works at 80x24, with `NO_COLOR`, with no ornamental unicode and without a mouse;
+- the panel appears only after Bento is activated and the team chat has created the first team (`setup_done`).
 
-Time cap for creation through the first message: **p50 <= 60 s** and **p95 <= 5 min**, including an engine login performed by the human. The first artifact has its own cap in section 12.
+The onboarding screen has three steps: **your cli** (3.4), **my brain** (3.5) and **your team** (3.7). Step 3 is a chat, not a form.
 
-### 3.3 engine detection (most-used CLI)
+### 3.3 steps
 
-The default engine is inferred from evidence, never from a vendor preference.
+| # | step | screen or question (literal copy) | default | writes |
+|---|---|---|---|---|
+| 1 | arrival | Bento walks in and jumps once (3.12) | - | nothing |
+| 2 | welcome | `let's configure sheeps` | - | nothing |
+| 3 | your cli | `which cli do you use most? it will be my brain` | most-used authenticated CLI | `engine.default`, `bento.engine` |
+| 4 | my brain | `pick a model for each size of task` + one fallback CLI | catalog defaults | `bento.models.*`, `bento.fallback_cli` |
+| 5 | activation | `bento is awake` | - | `bento.status=active` |
+| 6 | team chat | `let's configure your team` | - | thread opened |
+| 7 | project | `what are you building here? one line is enough.` | - | `workspace.notes` |
+| 8 | proposal | `here's what i'd set up` | suggestion (3.7) | draft in memory |
+| 9 | adjust | `what should i change?` | - | draft in memory |
+| 10 | sheep config | brain CLI, channel and bots-talking (3.7) | brain CLI, team channel, `no` | draft in memory |
+| 11 | confirmation | p1 card listing every object | - | creation |
+| 12 | done | summary + panel opens on `bento` | - | - |
 
-**candidates:** supported engine CLIs that are on `PATH` and pass a version probe. An engine that is present but unauthenticated stays visible as `needs login` and cannot be recommended.
+Only steps 3, 4 and the team-chat questions are questions. Steps 2, 5, 6, 8, 11 and 12 are screens with a single default action, accepted with `enter`.
+
+Time caps: arrival through the brain screen **p50 <= 40 s**; first proposal in the team chat **p50 <= 2 min**; creation after confirmation **p50 <= 60 s** and **p95 <= 5 min**, including a login the human performs.
+
+### 3.4 your cli: only authenticated code CLIs are listed
+
+The list is a choice of **brain**, so it shows only CLIs that can actually think right now.
+
+- **candidates:** code CLIs installed on `PATH` that pass a version probe **and** have a valid credential — `codex`, `opencode`, `claude`, `pi` and any other supported adapter;
+- the visible list contains **only authenticated CLIs**; an installed but unauthenticated CLI is never selectable and never recommended — it appears only behind `?` as `needs login`, with the exact command;
+- one row is preselected from detection evidence (3.8); `enter` accepts it;
+- each row shows name, authentication and evidence on one line: `opencode  authenticated · 78% of sessions in 30d · high`;
+- `↑`/`↓` or `j`/`k` move, click selects, double click or `enter` confirms, `r` rescans, `?` explains detection, `esc` defers;
+- with zero authenticated CLIs the state is `blocked` (3.11): the screen lists supported CLIs with install and login commands and offers no retry loop;
+- detection is read-only and local: no network request, no prompt text, no session content and no history arguments (3.8).
+
+Literal reference:
+
+```text
+sheeps · first run                                      1/3
+
+  which cli do you use most? it will be my brain
+
+  ▸ opencode    authenticated · 78% of sessions in 30d · high
+    claude      authenticated · 16% of sessions in 30d
+    codex       authenticated · 6% of sessions in 30d
+    pi          authenticated · installed today
+
+  ↑↓ choose · enter confirm · r rescan · ? why these · esc defer
+
+  not listed? log in to a supported cli and press r.
+```
+
+### 3.5 my brain: three models and one fallback CLI
+
+The chosen CLI becomes Bento's **brain**. Bento then pins one model per task size and one fallback CLI.
+
+| tier | used for | default |
+|---|---|---|
+| `simple` | most turns, short answers, tool-call chatter | cheapest model in the CLI catalog that supports tools |
+| `medium` | planning, ordinary work and proposals | the CLI's own default model |
+| `complex` | long plans, reviews, migrations and any request touching more than 3 sheep | `medium`, or the CLI's strongest model when cost is known |
+| `fallback cli` | used when the brain CLI fails, is rate-limited or is logged out | next authenticated CLI by detection score, or `none` |
+
+Rules:
+
+- the three model ids come from the chosen CLI's own catalog; no model is downloaded or probed over the network at this step;
+- the fallback CLI inherits the same three tiers from its own catalog, and the screen shows the resolved ids;
+- accepting every default is one `enter`; `1`, `2`, `3` change a tier, `4` changes the fallback CLI; `tab` moves between rows and `esc` defers;
+- the fallback is used only after the brain CLI exits non-zero or reports an auth/quota error; the switch is recorded in the trace with `brain=fallback` and the reason;
+- changing any tier later is a human action (`sheep capataz models`), and it starts a new session.
+
+Literal reference:
+
+```text
+sheeps · first run                                      2/3
+
+  opencode is my brain. pick a model for each size of task.
+
+    simple    [glm-5.3-flash]         cheap and fast, most turns
+    medium    [deepseek-v4.1-flash]   default for planning and work
+    complex   [deepseek-v4-pro]       long plans, reviews, migrations
+    fallback  [claude]                another authenticated cli
+
+  enter accept · 1 2 3 pick · 4 fallback · ? what these mean · esc defer
+```
+
+### 3.6 activation
+
+- `enter` on the brain screen activates Bento: it jumps once, the crown appears, the badge reads `capataz`, and the screen switches to the team chat;
+- activation writes `bento.status=active` and opens the durable thread;
+- the panel now exists, but focus stays in the onboarding screen until `setup_done` (3.9);
+- if activation fails (engine CLI exits on start, credential expired), Bento stays `waiting_input`, the exact CLI error is printed on one line and the screen offers `f use fallback`.
+
+Literal reference:
+
+```text
+sheeps · first run                                      3/3
+
+  ▄ ▄ ▄
+  ██▀▀▀▀██
+  █▄▀  ▀▄█     bento is awake
+  ▀██▄▄██▀     opencode · deepseek-v4.1-flash · fallback claude
+
+  opening the team chat...
+```
+
+### 3.7 your team: conversation with defaults
+
+After activation, Bento opens the work thread and sets up the team by talking. This is not a wizard and does not count toward the three onboarding steps.
+
+Literal reference:
+
+```text
+bento · capataz                         workspace sheeps · team home · 0 sheep
+
+bento: let's configure your team.
+       what are you building here? one line is enough.
+> a terminal control plane for small agent flocks
+
+bento: here's what i'd set up for "a terminal control plane for small agent flocks":
+
+       workspace  flocks
+       team       home · 3 sheep
+       channels   #flocks   #reviews   #releases
+         scout     repo-scout   read    #flocks
+         reviewer  reviewer     read    #reviews
+         fixer     fixer        write   #reviews
+
+       [a] create  [e] adjust  [d] start over  [enter] details
+> e
+
+bento: what should i change? name a workspace, channel or sheep.
+> rename the workspace to sheeps and drop #releases
+
+bento: updated. workspace sheeps · channels #sheeps and #reviews · 3 sheep.
+       can bots talk to each other?
+       [enter] no · y yes, only inside a channel, at most 2 hops
+> enter
+
+bento: before i create: which cli should `scout` use?
+       [enter] opencode (same as my brain) · c choose another
+> enter
+
+bento: which channel should `scout` post in? [enter] #sheeps
+> enter
+
+bento: create 3 sheep, 2 channels and workspace sheeps?   p1 · ~2 min
+       [a] create  [d] deny  [enter] details
+> a
+
+bento: done. workspace sheeps · team home · #sheeps #reviews · scout, reviewer, fixer.
+       bots talk: no · brains: opencode, opencode, opencode.
+       want me to map the repository first?
+```
+
+Rules:
+
+- one question per message; `enter` accepts the default, `s` skips, `esc` once defers (`deferred`), `esc` twice exits with the resume point saved;
+- at most **5 questions** before the proposal and at most **3 rounds** of adjustment; after that Bento stops asking and summarizes;
+- the suggestion always contains exactly one **workspace name**, a list of **channels** and a **sheep combination**, each with name, template, fence and channel;
+- suggestion caps: 1 workspace, at most 3 channels (plus `#flock`), at most 5 sheep, at most 2 with `write`;
+- every item is editable by name (`workspace`, `channel`, `sheep`); edits change only the draft and never create objects; renaming the workspace renames its `#<workspace>` channel in the same draft, while work channels keep their names;
+- **bots talking to each other** defaults to `no`; when `yes`, only inside a channel where both sheep participate, at most **2 hops** per request, never in `#flock`, never to wake the capataz, and every hop is a trace entry (`from`, `to`, `channel`, `request_id`);
+- each sheep's brain CLI defaults to Bento's brain; `c` opens the same authenticated list of 3.4 and inherits the three model tiers of that CLI;
+- each sheep's channel defaults to the team channel; a sheep reads and writes only in channels it participates in;
+- fences default to `read`; a `write` sheep is offered only when the project is a Git repo and the human asked for changes;
+- confirmation is **one p1 card** listing workspace, channels, sheep, brains and bots-talking; denial keeps the draft and returns to the proposal, and nothing is created;
+- if the human answers with a request instead ("review this"), Bento does it and returns to setup when relevant;
+- setup never blocks conversation: `#flock`, the workspace and the thread already exist before the first question.
+
+Defaults by situation:
+
+| situation | workspace name | channels | sheep | bots talk |
+|---|---|---|---|---|
+| dirty Git repo | directory name, kebab-case | `#<workspace>`, `#reviews` | `scout`, `reviewer`, `fixer` | `no` |
+| clean Git repo | directory name, kebab-case | `#<workspace>`, `#reviews` | `scout`, `reviewer` | `no` |
+| non-Git directory | directory name, kebab-case | `#<workspace>` | `scout` | `no` |
+| second workspace | directory name, kebab-case | `#<workspace>` | none until asked | `no` |
+
+### 3.8 engine detection (most-used CLI)
+
+The preselection is inferred from evidence, never from a vendor preference.
+
+**candidates:** supported engine CLIs that are on `PATH` and pass a version probe. Only authenticated candidates reach the list of 3.4; an engine that is present but unauthenticated stays behind `?` as `needs login` and cannot be recommended.
 
 **signals** (read-only, local, metadata only):
 
@@ -158,132 +338,98 @@ Rules:
 - with fewer than two candidates, detection is skipped and the sole authenticated engine is preselected; with none, the state is `blocked`;
 - no network request, no prompt text, no session content, no arguments and no environment dump is read. A test asserts zero outbound calls during detection;
 - detection has a 1.5 s budget; on timeout it falls back to the manual list and says so in one line;
-- the result line is literal and short: `engine  opencode (authenticated · 78% of sessions in 30d · high confidence)`;
+- the result line is literal and short: `opencode  authenticated · 78% of sessions in 30d · high`;
 - `?` shows the per-signal evidence; `sheep doctor --json` exposes the same object;
 - `--engine` and `SHEEPS_ENGINE` skip or override detection and record `source=flag|env|human`.
 
 After confirmation, onboarding writes `engine.default` and `bento.engine` with the same value, plus a detection summary (chosen id, score, confidence, margin, signal counts, source, timestamp). Changing Bento's engine later is a human action and starts a new session.
 
-### 3.4 what onboarding writes
+### 3.9 states
+
+| state | meaning | screen | allowed next |
+|---|---|---|---|
+| `starting` | process booted, no screen drawn yet | blank | `arriving` |
+| `arriving` | Bento entering and hopping once | welcome | `welcome` (also static with reduced motion) |
+| `welcome` | `let's configure sheeps` shown | welcome | `cli_select` / `deferred` |
+| `cli_select` | authenticated CLI list open | your cli | `brain` / `blocked` / `deferred` |
+| `blocked` | `hc` or any authenticated CLI is missing | blocker line | install/login, then `r` |
+| `waiting_input` | engine installed but not logged in | one line + exact command | human login, then `r` |
+| `brain` | three tiers and fallback being chosen | my brain | `activating` |
+| `activating` | Bento starting, thread opening | activation | `team_chat` / `waiting_input` |
+| `team_chat` | conversation open, waiting for the project line | chat | `proposal` |
+| `proposal` | suggestion with workspace, channels and sheep | chat + card | `adjusting` / `confirming` |
+| `adjusting` | human rewriting the draft | chat | `proposal` / `confirming` |
+| `confirming` | p1 card with every object | chat + card | `creating` / `proposal` |
+| `creating` | objects being written | progress line | `setup_done` / `failed` |
+| `setup_done` | team, workspace, channels and sheep exist | summary + panel | normal operation |
+| `deferred` | human pressed `esc` | resume line | same state on next `sheep` |
+| `interrupted` | process ended mid-step | resume line with step number | same state on next `sheep` |
+| `degraded` | works with reduced capability (no Git, no isolation, no write) | one persistent warning line | continue; capability limits shown |
+| `failed` | creation raised an error | one line + exact error | `proposal` with the draft kept |
+
+`blocked`, `waiting_input` and `degraded` render as one persistent line at the top of the onboarding screen (`! 1 problem · bento explains`); `enter` opens the explanation. Gate states such as `expired` and `superseded` belong to section 9, not to onboarding.
+
+### 3.10 what onboarding writes
 
 | key | value | editable later |
 |---|---|---|
 | `flock_id` | ULID | no |
 | `engine.default` | chosen engine id | yes, human |
 | `bento.engine` | same as default at creation | yes, human |
+| `bento.models.simple` / `medium` / `complex` | model ids from the brain CLI catalog | yes, human |
+| `bento.fallback_cli` | second authenticated CLI, or `none` | yes, human |
+| `bento.status` | `active` after activation | no |
 | `engine.detection` | score, confidence, margin, per-signal counts, source, timestamp | regenerated by `doctor` |
 | `workspace.name` / `id` | normalized name and ULID | rename yes; a new boundary needs a new workspace |
 | `pasture.path` / `machine` | resolved path and machine of the first pasture | add/remove pasture; a new path is a new pasture |
 | `bento.workspace` | owner workspace id | no at onboarding; migration is human |
 | `team.default` | `home` | rename yes; archive no while non-empty |
 | `channel.default` | `#flock` | no |
+| `team.channels` | up to 3 work channels created from the suggestion | archive yes |
+| `sheep.brain` / `sheep.channel` / `sheep.fence` | per-sheep brain CLI, home channel and fence | yes, human |
+| `bots.talk` | `off` by default; `on` scoped to shared channels, max 2 hops | yes, human |
 | `bento.display_name` | `bento` | yes |
 
 The config is local, human-readable and contains no credentials. Engine auth stays in the engine's own store.
 
-### 3.5 first message (literal reference text)
-
-```text
-bento · capataz
-laptop · workspace sheeps · opencode · hc 0.1.22
-
-found:
-  engine      opencode (authenticated · 78% of recent sessions · high)
-  runtime     hc 0.1.22
-  workspace   sheeps · team home · 0 sheep
-  pasture     ~/dev/sheeps   git: main, 3 files changed
-  isolation   none - trusted local session
-
-start with:
-  [1] set up team, workspace, channel and first sheep   (~2 min, nothing runs yet)
-  [2] review the current diff with a read-only `reviewer`   (~2 min, no risk)
-  [3] explain what i do and what i don't do
-
-type 1, 2, 3 or describe what you need.
-```
-
-Rules:
-
-- at most **12 content lines** at 80x24 (header, blank lines and final prompt excluded);
-- only states what the doctor verified; an unknown field appears as `unknown`, never omitted;
-- at most **3 suggestions**, each with cost and risk on one line;
-- action 1 is always the lowest-risk available action;
-- without a diff: `[1] map the repository`, `[2] run the existing checks`, `[3] explain`;
-- choosing 2 or 3 leaves setup `pending`; it resumes on the next turn or via `sheep`.
-
-### 3.6 guided setup by conversation
-
-After creation, Bento sets up the working structure by talking, one question at a time. This is not a wizard and does not count toward the three onboarding questions.
-
-| # | question (literal, lowercase) | default | skip | effect |
-|---|---|---|---|---|
-| q1 | `what are you building here? one line is enough.` | empty | `enter` | team purpose + workspace notes |
-| q2 | `name the team? [enter] home` | `home` | `enter` | creates/renames the default team |
-| q3 | `add another workspace? type a path, or [enter] to skip` | skip | `enter` | creates a separate workspace and its first pasture through a p1 card |
-| q4 | `create a work channel for this workspace? [enter] #sheeps` | yes | `n` | creates `#<workspace-slug>` in the team |
-| q5 | `which sheep should start? [1] reviewer [2] reviewer + fixer [3] none` | preset | `s` | opens p1 cards, one at a time |
-
-Preset rules for q5:
-
-- Git repo with changes: `reviewer` (read) recommended; `fixer` (write) offered second;
-- Git repo without changes: `reviewer` then `repo-scout`;
-- non-Git directory: `repo-scout` (read) only;
-- shared sheep appear as options in q5; collaboration is never preselected.
-
-Conversation rules:
-
-- one question per message; `enter` always accepts the default; `s` skips the question; `esc` once defers the whole setup (`setup_pending`), twice exits onboarding with the resume point saved;
-- no object is created without a card: p1 for setup objects, p2 for shares and migrations; declining leaves no partial object or orphan channel, pasture or share;
-- at most five questions; after that Bento stops asking and summarizes what exists, what is pending and the next best action;
-- if the human answers with a request instead ("review this"), Bento does it and returns to setup only when relevant;
-- setup never blocks conversation: `#flock` and the workspace already exist before q1.
-
-Defaults by situation:
-
-| situation | team | extra workspace | channel | sheep |
-|---|---|---|---|---|
-| dirty Git repo | `home` | none | `#<workspace>` | `reviewer` (read) |
-| clean Git repo | `home` | none | `#<workspace>` | `reviewer`, `repo-scout` optional |
-| non-Git directory | `home` | none | none | `repo-scout` |
-| existing flock, new workspace | `home` | none | `#<workspace>` | none until asked |
-
-### 3.7 states
-
-| state | meaning | UI | allowed next |
-|---|---|---|---|
-| `detecting` | doctor/detection running | one status line | `ready` / `blocked` / `waiting_input` / `degraded` |
-| `blocked` | `hc` or an engine is missing | persistent `! 1 problem · bento explains` | install, then `sheep doctor` |
-| `waiting_input` | engine installed but not logged in | run `waiting_input`, no retry | human finishes login, then `resume` |
-| `degraded` | works with reduced capability (no Git, no isolation, no write) | one persistent warning line | continue; capability limits shown |
-| `ready` | flock, workspace and Bento exist; setup not started | first message | `setup_pending` / `setup_done` |
-| `setup_pending` | human deferred guided setup | one-line reminder in Bento thread | resume at the same question |
-| `setup_done` | at least team and workspace confirmed | compact summary | normal operation |
-| `interrupted` | process ended mid-step | resume line with step number | `sheep` continues from there |
-
-`degraded` and `blocked` appear as a persistent line at the top of the TUI: `! 1 problem · bento explains`; `enter` opens the explanation. Gate states such as `expired` and `superseded` belong to section 9, not to onboarding.
-
-### 3.8 fallbacks
+### 3.11 fallbacks
 
 | situation | what onboarding does | state |
 |---|---|---|
 | `hc` missing | one line with the install command and `sheep doctor`; does not install by itself | `blocked` |
 | `hc` present, socket unreachable | shows the exact `hc` error and socket path | `blocked` |
-| no engine installed | lists supported engines with install commands; does not choose for the human | `blocked` |
-| engine installed, no login | `attach` to the terminal with the provider instruction; run stays `waiting_input`, no retry | `waiting_input` |
+| no authenticated CLI | lists supported CLIs with install and login commands; does not choose for the human | `blocked` |
+| CLI installed, no login | stays behind `?` as `needs login`; if it is the only one, `waiting_input` with the exact login command, no retry | `waiting_input` |
+| CLI catalog unavailable | three tiers collapse to the CLI default for `simple`, `medium` and `complex`; the screen says `using <model> for all tasks` | `degraded` |
+| no second authenticated CLI | fallback is `none`; the screen says `no fallback cli available` and the brain screen still accepts `enter` | `degraded` |
+| activation fails | exact CLI error on one line and `f use fallback`; the fallback CLI takes over the brain | `waiting_input` |
 | directory without Git | allows workspace creation; `read` works, `write` disabled with a warning | `degraded` |
 | no isolation | creates normally and labels `trusted local session` | `degraded` |
 | write denied in the pasture | keeps `read`, warns that `write`/`act` will need another directory | `degraded` |
-| engine detection timeout | manual list, evidence line says `detection timed out` | `degraded` |
+| detection timeout | manual list of authenticated CLIs, evidence line says `detection timed out` | `degraded` |
+| creation fails | one line with the exact error, the draft is kept and `enter` retries | `failed` |
 | reboot mid-step | says what was restored, what needs `resume` and what failed | `interrupted` |
 
-### 3.9 exit
+### 3.12 animation and input
 
-Onboarding ends when the flock exists, Bento has answered and the human chose an action; or when the human presses `esc` twice. In that case the state is saved and `sheep` resumes from the same point. There is no tour, welcome screen, checklist or what's-new modal.
+The onboarding screen is fully operable with mouse and keyboard; the literal motion spec lives in [TUI direction](tui-direction.md#11-onboarding-surface).
+
+- **arrival:** Bento enters from the left edge of the content area, walks one cell per frame and jumps once, then the speech bubble types `let's configure sheeps`; total motion **<= 1.2 s** and it runs once per installation;
+- **stillness:** after arrival nothing loops; the only moving element is the spinner that replaces the sheep's eyes while a step is loading;
+- **reduced motion:** `--no-motion`, `NO_MOTION=1`, a terminal without focus or a screen reader session renders the same screen with the sheep already in place and the bubble fully typed;
+- **never animated:** `blocked`, `waiting_input`, `failed`, gates and destructive confirmations;
+- **keyboard:** `enter` accepts, `↑`/`↓` and `j`/`k` move, `1..4` jump between tiers, `r` rescans, `?` explains, `s` skips a question, `esc` defers;
+- **mouse:** click selects a CLI or a suggestion item, double click confirms, the wheel scrolls a long list, and `[a]`/`[e]`/`[d]` are real click targets;
+- every clickable area is recomputed on resize, and the selection, the composer cursor and the scroll position survive it.
+
+### 3.13 exit
+
+Onboarding ends when the first team exists and the human accepted the creation card; or when the human presses `esc` twice. In that case the state is saved and `sheep` resumes from the same point. There is no separate tour, checklist or what's-new modal: the panel itself is introduced by the summary card at `setup_done`.
 
 ## 4. dialogue and conversation
 
 - one durable thread per capataz (fixed `thread_id`), with history and resume after reconnection;
-- **one turn at a time**; while Bento works, `enter` shows the `send` / `steer` / `queue` selector (pattern from [TUI direction](tui-direction.md#5-inventario-de-interacoes));
+- **one turn at a time**; while Bento works, `enter` shows the `send` / `steer` / `queue` selector (pattern from [TUI direction](tui-direction.md#5-interaction-inventory));
 - every message ends in an explicit state: `done`, `need you`, `don't know` or `failed`; no loose "ready!";
 - per-turn cap: **10 min** and a declared budget; at 70% of the budget it warns and proposes stopping;
 - one message may contain **at most 1 proposal card**; with more than one pending action, it lists them and asks for priority.
@@ -315,6 +461,7 @@ The capataz **does not write** `result`: it cites the result produced by the run
 | `/channel` | lists, creates or archives a channel |
 | `/share` | shares or unshares a sheep |
 | `/template` | lists and shows a template |
+| `/models` | shows or changes the brain models and the fallback CLI |
 | `/routine` | lists, creates or pauses |
 | `/gates` | goes to the `gates` tab |
 | `/help` | lists shortcuts and what the capataz can or cannot do |
@@ -514,50 +661,87 @@ Pasture = name + resolved absolute path + machine + expected branch (optional) +
 
 ## 8. example journeys
 
-### 8.1 first run and setup
+### 8.1 first run: screen, brain and team
 
 ```text
 $ sheep
-bento · capataz
-laptop · workspace sheeps · opencode · hc 0.1.22
+sheeps · first run                                      1/3
 
-found:
-  engine      opencode (authenticated · 78% of recent sessions · high)
-  runtime     hc 0.1.22
-  workspace   sheeps · team home · 0 sheep
-  pasture     ~/dev/sheeps   git: main, 3 files changed
-  isolation   none - trusted local session
+  (bento walks in from the left, hops once)
 
-start with:
-  [1] set up team, workspace, channel and first sheep   (~2 min, nothing runs yet)
-  [2] review the current diff with a read-only `reviewer`   (~2 min, no risk)
-  [3] explain what i do and what i don't do
+  ▄ ▄ ▄
+  ██▀▀▀▀██
+  █▄▀  ▀▄█     let's configure sheeps
+  ▀██▄▄██▀     three steps: your cli, my brain, your team.
 
-> 1
-bento: what are you building here? one line is enough.
+  enter start · ? what this is · esc later
+
+  which cli do you use most? it will be my brain
+
+  ▸ opencode    authenticated · 78% of sessions in 30d · high
+    claude      authenticated · 16% of sessions in 30d
+    codex       authenticated · 6% of sessions in 30d
+    pi          authenticated · installed today
+
+  ↑↓ choose · enter confirm · r rescan · ? why these · esc defer
+> enter
+
+sheeps · first run                                      2/3
+
+  opencode is my brain. pick a model for each size of task.
+
+    simple    [glm-5.3-flash]         cheap and fast, most turns
+    medium    [deepseek-v4.1-flash]   default for planning and work
+    complex   [deepseek-v4-pro]       long plans, reviews, migrations
+    fallback  [claude]                another authenticated cli
+> enter
+
+sheeps · first run                                      3/3
+  bento is awake · opencode · deepseek-v4.1-flash · fallback claude
+  opening the team chat...
+
+bento · capataz                         workspace sheeps · team home · 0 sheep
+
+bento: let's configure your team.
+       what are you building here? one line is enough.
 > a terminal control plane for small agent flocks
 
-bento: name the team? [enter] home
+bento: here's what i'd set up:
+
+       workspace  flocks
+       channels   #flocks   #reviews   #releases
+         scout     repo-scout   read    #flocks
+         reviewer  reviewer     read    #reviews
+         fixer     fixer        write   #reviews
+
+       [a] create  [e] adjust  [d] start over  [enter] details
+> e
+
+bento: what should i change? name a workspace, channel or sheep.
+> rename the workspace to sheeps and drop #releases
+
+bento: updated. workspace sheeps · channels #sheeps and #reviews · 3 sheep.
+       can bots talk to each other?
+       [enter] no · y yes, only inside a channel, at most 2 hops
 > enter
 
-bento: add another workspace? type a path, or [enter] to skip
+bento: before i create: which cli should `scout` use?
+       [enter] opencode (same as my brain) · c choose another
 > enter
 
-bento: create a work channel for this workspace? [enter] #sheeps
+bento: which channel should `scout` post in? [enter] #sheeps
 > enter
 
-bento: which sheep should start? [1] reviewer  [2] reviewer + fixer  [3] none
-> 1
-
-bento: create `reviewer` in workspace sheeps? read · ~/dev/sheeps · ~2 min
+bento: create 3 sheep, 2 channels and workspace sheeps?   p1 · ~2 min
        [a] create  [d] deny  [enter] details
 > a
 
-bento: setup done. team home · channel #sheeps · workspace sheeps · pasture ~/dev/sheeps · 1 sheep.
-       want me to review the current diff now?
+bento: done. workspace sheeps · team home · #sheeps #reviews · scout, reviewer, fixer.
+       bots talk: no · brains: opencode, opencode, opencode.
+       want me to map the repository first?
 ```
 
-Criterion: detection cites evidence, three onboarding answers are `enter`-able, every creation is a p1 card, and no run starts before approval.
+Criterion: the first screen is not the panel; the CLI list contains authenticated CLIs only and cites evidence; the brain screen carries three tiers and one fallback CLI; the team chat suggests workspace, channels and sheep, accepts edits, asks brain, channel and bots-talking per sheep, and creates only after the p1 card.
 
 ### 8.2 first review
 
@@ -692,6 +876,7 @@ Criterion: fan-out above 3 is refused or split; shared sheep are never edited fr
 | `sheep capataz` | opens the conversation (TUI or text mode) |
 | `sheep capataz create` | creates the capataz in an existing flock |
 | `sheep capataz rename "x"` | changes the display name; id stays `capataz` |
+| `sheep capataz models` | shows or changes the `simple` / `medium` / `complex` models and the fallback CLI; starts a new session |
 | `sheep capataz --json` | last n messages + open proposals as JSON |
 | `sheep team create <name> --workspace <name>` / `sheep team list` | team management |
 | `sheep workspace create <name> --path <path>` / `sheep workspace list` | workspace + first pasture |
@@ -712,7 +897,7 @@ The capataz **is not an MVP requirement**; it is the first increment after it. D
 
 | phase | what the capataz can do | what the human sees |
 |---|---|---|
-| **f0 - onboarding + shadow** | detect engine, guide setup, read state, propose plans and reports; mutations limited to the setup p1 cards (team, channel, workspace, first sheep) | analyst capataz; validates intent, plan, detection, audit and UX |
+| **f0 - onboarding + shadow** | dedicated first-run screen, authenticated CLI list, three model tiers plus fallback CLI, activation, guided team setup and read state; mutations limited to the setup p1 cards (team, channel, workspace, first sheep) | analyst capataz; validates intent, plan, detection, models, audit and UX |
 | **f1 - lifecycle** | create sheep with `read`/`write` fences and official templates, pause, resume, send tasks and stop | operational "right hand" |
 | **f2 - config, teams and sharing** | edit config, narrow fences, manage teams/channels/workspaces/pastures, propose shares (human approves), routines and budget by reference | full management, still no automatic a3 |
 | **f3 - grants and a3** | propose grants, double confirmation, break-glass and transcript reading | trusted administration |
@@ -723,17 +908,36 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 
 ## 12. acceptance criteria
 
+### first-run screen
+
+1. `sheep` on a flock-less home opens a **dedicated onboarding screen**, not the panel: no sidebar, no tab bar, no flock list, no gates and no activity log are rendered before `setup_done`.
+2. the welcome screen shows Bento walking in from the left edge, one jump, the crown absent until activation, and the literal bubble `let's configure sheeps`; the whole motion lasts **<= 1.2 s** and never repeats on later runs.
+3. with `NO_MOTION=1`, `--no-motion` or reduced motion, the same screen renders with Bento already in place, the bubble fully typed, and no frame loss in snapshot tests.
+4. the CLI list contains **only authenticated code CLIs**; an installed but unauthenticated CLI is absent from the list, absent from the preselection, and reachable only behind `?` as `needs login` with its exact command.
+5. the question is literal: `which cli do you use most? it will be my brain`; one row is preselected from evidence, `enter` accepts it, and `?` shows per-signal evidence.
+6. with zero authenticated CLIs the screen is `blocked`, lists install and login commands, and performs no automatic retry or background login.
+7. the brain screen always shows four rows — `simple`, `medium`, `complex` and `fallback cli` — each with a concrete default; `enter` accepts all four in one keypress, and the values persist in config.
+8. the fallback CLI is another authenticated CLI or `none`; when `none`, the screen says `no fallback cli available` and still accepts `enter`.
+9. activation writes `bento.status=active`, opens the durable thread and reaches the chat within **2 s p95**; a failed activation shows the exact CLI error and offers `f use fallback`.
+10. the first chat message is literal: `let's configure your team.` followed by `what are you building here? one line is enough.`
+11. the suggestion contains exactly one workspace name, a channel list and a sheep combination with name, template, fence and channel; every item is editable by name without creating objects.
+12. after the human's description, the next question covers whether **bots can talk to each other**; the default is `no`, and `yes` is limited to shared channels, at most 2 hops, never in `#flock`.
+13. no object exists before the confirmation card; denying it leaves zero sheep, zero extra channels and no orphan pasture.
+14. the whole first run is operable by mouse and keyboard at 80x24 with `NO_COLOR`; click, double click, wheel and every `[a]`/`[e]`/`[d]` target work, and resize preserves focus, selection and scroll.
+15. **every visible string is lowercase**, including the arrival bubble, the CLI question, the tier labels, the suggestion card and the final summary.
+
 ### onboarding and engine detection
 
 1. in a clean environment, `sheep` creates flock + workspace + first pasture + capataz and reaches the first artifact with **p50 <= 5 min** and **p95 <= 10 min** (5 users, real task).
-2. onboarding up to the first message completes in **<= 60 s** with no interaction beyond `enter` three times; guided setup is measured separately and stays within 5 questions.
-3. `sheep init --json` produces valid JSON per step and a final object with `flock_id`, `capataz_id`, `workspace`, `pasture`, `engine`, `detection` (score, confidence, margin, source) and `state`; no ANSI output.
+2. arrival through the brain screen completes in **<= 40 s p50** with no interaction beyond `enter` on the CLI, the models and the activation; the team chat is measured separately and stays within 5 questions plus 3 adjustment rounds.
+3. `sheep init --json` produces valid JSON per step and a final object with `flock_id`, `capataz_id`, `workspace`, `pasture`, `engine`, `models` (simple, medium, complex), `fallback_cli`, `detection` (score, confidence, margin, source) and `state`; no ANSI output.
 4. `sheep init --no-capataz` creates no capataz and the flock remains operable through the CLI.
 5. `sheep init --no-input` accepts all defaults; if a p1 gate is required it exits `3` without creating anything unapproved.
 6. missing `hc`, engine without login and directory without Git produce `blocked`/`waiting_input`/`degraded`, each with **one** corrective action and no automatic retry.
 7. `esc` twice preserves the resume point; the next `sheep` continues from it, printing one line with the step number.
-8. the guided setup asks at most **5** questions, one per message, each skippable with `s` and deferrable with `esc`; no question is a multi-field form.
-9. guided setup creates only through cards; declining a card leaves no partial object and no orphan channel, pasture or share.
+8. the team chat asks at most **5** questions, one per message, each skippable with `s` and deferrable with `esc`; no question is a multi-field form.
+9. the team chat creates only through cards; declining a card leaves no partial object and no orphan channel, pasture or share.
+10. each sheep's brain CLI defaults to Bento's brain and each channel defaults to the team channel; both are changeable per sheep before confirmation, and the chosen brain inherits the three model tiers of its CLI.
 
 10. given a synthetic home where engine A has 12 sessions in 30 days (last one yesterday) and engine B has 1 session 40 days ago, onboarding recommends A with `high` confidence and shows the count/recency evidence.
 11. a score margin below 10 yields `low confidence`; the recommendation is labeled as such and cannot be accepted without an explicit `enter` or choice.
@@ -785,7 +989,7 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 48. the default name is `bento`; typing `Bento` saves and displays `bento`; two names that collide after normalization are refused.
 49. onboarding, card, gate, message and command examples use lowercase (`bento:`, `[a] create`, `sheep send "..."`).
 50. internal identifiers (`capataz`, `steward`, `bot_id`, `run_id`, ULIDs) and opaque values are not normalized.
-51. snapshot tests cover: engine detection with high/low confidence, first message, setup questions, proposal card, p1 gate, p2 gate, workspace with shared sheep, empty workspace and a workspace at the sheep limit.
+51. snapshot tests cover: onboarding arrival with and without motion, welcome, authenticated-only CLI list, blocked list, brain screen with four rows and with `fallback none`, activation, team chat first question, suggestion card, adjusted suggestion, per-sheep brain and channel questions, bots-talking question, p1 gate, p2 gate, workspace with shared sheep, empty workspace and a workspace at the sheep limit.
 
 ## 13. out of MVP
 
@@ -815,9 +1019,12 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 | 8 | capataz tab or drawer | tab 1 + stripe in the flock tab | proposal |
 | 9 | 7-day quarantine on purge | confirm; alternative is direct deletion with p2 | proposal |
 | 10 | unlocking broad mutations | only after the f3 security/test gate | proposal |
-| 11 | onboarding engine choice | detect the most-used CLI with evidence; confirm in one key; override allowed | defined by the owner |
-| 12 | post-onboarding setup | Bento converses to create teams, channels, workspaces and sheep | defined by the owner |
-| 13 | sheep uniqueness and sharing | one record per owner workspace; guest binding without copy; guest run uses target context | defined by the owner |
-| 14 | scope of Bento's editing | broad across every bound workspace; destructive and privilege-expanding actions stay human | defined by the owner |
-| 15 | detection signals | local metadata only, no network, no prompt or history content | proposal |
-| 16 | default setup depth | 5 questions, all skippable, `reviewer` first in a Git repo | proposal |
+| 11 | onboarding surface | a dedicated first-run screen, distinct from the panel, with Bento arriving and saying `let's configure sheeps` | defined by the owner |
+| 12 | brain CLI choice | list only authenticated code CLIs and ask `which cli do you use most? it will be my brain` | defined by the owner |
+| 13 | models | three tiers, `simple` / `medium` / `complex`, plus one fallback CLI, all accepted with `enter` | defined by the owner |
+| 14 | post-activation setup | Bento suggests workspace name, channels and sheep, the human adjusts, then per-sheep brain, channel and bots-talking | defined by the owner |
+| 15 | bots talking to each other | off by default; when on, only inside shared channels, at most 2 hops, never in `#flock` | proposal |
+| 16 | sheep uniqueness and sharing | one record per owner workspace; guest binding without copy; guest run uses target context | defined by the owner |
+| 17 | scope of Bento's editing | broad across every bound workspace; destructive and privilege-expanding actions stay human | defined by the owner |
+| 18 | detection signals | local metadata only, no network, no prompt or history content | proposal |
+| 19 | default setup depth | 5 questions plus 1 adjustment loop, all skippable, `scout` and `reviewer` first in a Git repo | proposal |
