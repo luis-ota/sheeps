@@ -4,6 +4,7 @@ members = [
     "crates/sheeps",
     "crates/sheeps-core",
     "crates/sheeps-herdr",
+    "crates/sheeps-server",
     "crates/sheeps-store",
 ]
 
