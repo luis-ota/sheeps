@@ -10,6 +10,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Interacao tecnica da TUI](research/tui-interaction.md) — mouse, teclado, resize e restore concluidos.
 - [Padroes de UX da TUI](research/tui-ux-patterns.md) — OpenCode e Herdr TUI concluidos.
 - [Arquitetura alvo](architecture/target.md) — proposta consolidada, aguardando validacao.
+- [Memory architecture](architecture/memory.md) - proposal: SQLite WAL + FTS5 as source of truth, Markdown projection, per-run episodes and scoped retrieval.
 - [Produto e MVP](product/mvp.md) — proposta consolidada, aguardando validacao.
 - [Direcao de TUI](product/tui-direction.md) — requisito definido; pesquisa consolidada, design detalhado pendente.
 - [Bot chat](product/bot-chat.md) — proposal: interaction grammar, guarantees and the chat surface.
