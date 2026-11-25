@@ -44,6 +44,7 @@ pub use herdr_runtime::HerdrRuntime;
 pub use runtime::RuntimePort;
 #[cfg(test)]
 pub use runtime::UnavailableRuntime;
+pub use state::ExitAction;
 
 /// Guard RAII: a ordem de drop importa. Mouse, paste e focus são desligados
 /// antes de sair da alternate screen e restaurar o raw mode.
@@ -171,7 +172,12 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
 }
 
 /// Executa a TUI. `runtime` permite plugar o adaptador real sem mudar a UI.
-pub fn run_with_runtime(runtime: Box<dyn RuntimePort>, options: TuiOptions) -> Result<(), String> {
+/// Retorna o motivo do encerramento para o chamador distinguir desanexar de
+/// desligar o runtime.
+pub fn run_with_runtime(
+    runtime: Box<dyn RuntimePort>,
+    options: TuiOptions,
+) -> Result<ExitAction, String> {
     let guard = TerminalGuard::enter()?;
     let backend = EmbeddedBackend::new(io::stdout());
     let terminal = Terminal::new(backend).map_err(|error| format!("ratatui terminal: {error}"))?;
@@ -184,7 +190,7 @@ fn run_loop<B: Backend>(
     mut terminal: Terminal<B>,
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
-) -> Result<(), String> {
+) -> Result<ExitAction, String> {
     let mut app = App::new(runtime, options);
     app.select_first();
     loop {
@@ -193,8 +199,8 @@ fn run_loop<B: Backend>(
             draw_frame(&mut terminal, &mut app)?;
             app.needs_redraw = false;
         }
-        if app.quit {
-            return Ok(());
+        if let Some(action) = app.exit {
+            return Ok(action);
         }
 
         // Espera bloqueante por input. O deadline do duplo clique ou do
@@ -251,7 +257,7 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(
         .map_err(|error| format!("flush: {error}"))
 }
 
-pub fn run(options: TuiOptions) -> Result<(), String> {
+pub fn run(options: TuiOptions) -> Result<ExitAction, String> {
     let runtime = HerdrRuntime::connect(sheeps_herdr::HerdrConfig::default())?;
     run_with_runtime(Box::new(runtime), options)
 }

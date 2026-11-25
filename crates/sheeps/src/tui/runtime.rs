@@ -17,6 +17,10 @@ use super::state::next_run_id;
 #[cfg(test)]
 use std::collections::HashMap;
 #[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::sync::mpsc::{self, Sender};
 
 #[derive(Debug, Clone)]
@@ -103,6 +107,11 @@ pub trait RuntimePort: Send {
     fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String>;
     fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
     fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
+    /// Explicitly stop the runtime and its agents. Detaching the TUI must not
+    /// call this; only the quit confirmation does.
+    fn shutdown(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Runtime usado enquanto o adapter real (`sheeps-herdr`) não está ligado.
@@ -188,6 +197,7 @@ pub struct MockRuntime {
     sender: Sender<RuntimeEvent>,
     receiver: Option<Receiver<RuntimeEvent>>,
     last_snapshot: super::state::Snapshot,
+    shutdown_flag: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(test)]
@@ -201,7 +211,13 @@ impl MockRuntime {
             sender,
             receiver: Some(receiver),
             last_snapshot: snapshot,
+            shutdown_flag: None,
         }
+    }
+
+    pub fn with_shutdown_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.shutdown_flag = Some(flag);
+        self
     }
 
     fn ensure_session(&mut self, bot_id: BotId) -> Result<(), String> {
@@ -362,6 +378,13 @@ impl RuntimePort for MockRuntime {
             session.status = TerminalStatus::Blocked;
         }
         self.push_output(bot_id, message.into_bytes());
+        Ok(())
+    }
+
+    fn shutdown(&mut self) -> Result<(), String> {
+        if let Some(flag) = &self.shutdown_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
         Ok(())
     }
 }

@@ -198,12 +198,23 @@ pub enum Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
     None,
+    AppMenu,
     Palette,
     Search,
     Goto,
     Help,
     Menu,
     Approval,
+    Quit,
+    Settings,
+    About,
+}
+
+/// Why the TUI loop ended. Detach only closes the TUI; quit explicitly stops
+/// the runtime and its agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitAction {
+    Detach,
     Quit,
 }
 

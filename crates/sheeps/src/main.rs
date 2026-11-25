@@ -78,7 +78,14 @@ async fn run_tui(options: tui::TuiOptions) -> ExitCode {
         tokio::task::spawn_blocking(move || tui::run_with_runtime(Box::new(runtime), options))
             .await;
     match run {
-        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Ok(tui::ExitAction::Detach)) => {
+            println!("detached from the tui; the runtime and agents keep running.");
+            ExitCode::SUCCESS
+        }
+        Ok(Ok(tui::ExitAction::Quit)) => {
+            println!("sheeps stopped.");
+            ExitCode::SUCCESS
+        }
         Ok(Err(msg)) => {
             eprintln!("🐑 {msg}");
             ExitCode::from(2)
