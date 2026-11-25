@@ -1,0 +1,170 @@
+# rascunho de release do sheeps.
+#
+# não execute este workflow antes de revisar os pontos pendentes em
+# docs/engineering/install.md: versões de toolchain/actions, attestations,
+# assinatura do manifesto e aprovação da exceção nativa de macOS.
+#
+# todos os jobs usam instabox-medium. o runner é linux; macOS exige a exceção
+# de runner nativo aprovada (ADR 012) e não está habilitado neste rascunho.
+
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'tag existente no formato v0.1.0'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  installer-tests:
+    name: instalador
+    runs-on: instabox-medium
+    timeout-minutes: 15
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: testar install.sh com mocks
+        run: sh tests/install/run.sh
+
+      - name: shellcheck (se disponível)
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh install.sh tests/install/run.sh tests/install/mocks/*
+          else
+            echo 'shellcheck indisponível; pulando'
+          fi
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: installer-tests
+    runs-on: instabox-medium
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+          - target: aarch64-unknown-linux-musl
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: instalar rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: instalar cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: compilar
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cross build --locked --release --target "$TARGET" -p sheeps
+
+      - name: empacotar
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "dist/$TARGET"
+          cp "target/$TARGET/release/sheeps" "dist/$TARGET/sheeps"
+          tar -czf "sheeps-$TARGET.tar.gz" -C "dist/$TARGET" sheeps
+
+      - name: subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheeps-${{ matrix.target }}
+          path: sheeps-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: release draft
+    needs:
+      - installer-tests
+      - build
+    runs-on: instabox-medium
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: baixar artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sheeps-*
+          path: dist
+          merge-multiple: true
+
+      - name: validar tag
+        run: |
+          case "$RELEASE_TAG" in
+            v[0-9]*) ;;
+            *)
+              echo "tag inválida: $RELEASE_TAG" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: gerar manifesto
+        run: |
+          version="${RELEASE_TAG#v}"
+          {
+            printf '# sheeps release manifest v1\n'
+            printf '# version: %s\n' "$version"
+            for archive in dist/sheeps-*.tar.gz; do
+              sha256sum "$archive" | sed 's#  dist/#  #'
+            done
+          } > dist/sheeps-manifest.txt
+          cat dist/sheeps-manifest.txt
+
+      - name: smoke linux x86_64
+        run: |
+          mkdir -p smoke
+          tar -xzf dist/sheeps-x86_64-unknown-linux-musl.tar.gz -C smoke
+          ./smoke/sheeps --version
+
+      - name: attestation dos artefatos
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/sheeps-*.tar.gz
+            dist/sheeps-manifest.txt
+
+      - name: criar release draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "sheeps $RELEASE_TAG" \
+            --generate-notes \
+            dist/sheeps-*.tar.gz \
+            dist/sheeps-manifest.txt
+
+# macOS: quando a exceção nativa for aprovada, adicionar jobs com
+# runs-on: macos-latest gerando os mesmos nomes de asset:
+#   sheeps-x86_64-apple-darwin.tar.gz
+#   sheeps-aarch64-apple-darwin.tar.gz
+# o install.sh já reconhece os dois alvos. não habilite esses jobs sem a
+# aprovação explícita de custo/infraestrutura descrita em
+# docs/engineering/foundation.md §15.

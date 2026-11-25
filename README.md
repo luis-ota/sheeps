@@ -116,6 +116,7 @@ A entrega recomendada é incremental: **F0** sombra (só leitura e planos), **F1
 | [Onboarding e capataz](docs/product/onboarding-capataz.md) | Primeira execução, `bento`, permissões e fases | Proposta |
 | [Arquitetura do capataz](docs/architecture/capataz.md) | Grants, intent, planos, auditoria e isolamento | Proposta |
 | [Fundação de engenharia](docs/engineering/foundation.md) | Stack, repositório e qualidade | Proposta |
+| [Instalação e releases](docs/engineering/install.md) | Instalador POSIX, manifesto e artefatos | Rascunho |
 | [Questões em aberto](docs/open-questions.md) | Decisões que ainda dependem de validação | Em aberto |
 | [ADRs](docs/decisions/README.md) | Processo e decisões propostas | Proposta |
 
@@ -137,6 +138,33 @@ A entrega recomendada é incremental: **F0** sombra (só leitura e planos), **F1
 - marketplace genérico de bots;
 - interface gráfica ou aplicativo mobile;
 - promessa de sandbox completo ou segurança absoluta.
+
+## 📦 Instalar (previsto)
+
+> Ainda não há release publicada. O instalador e o workflow de release estão em
+> rascunho; até a primeira publicação, o comando abaixo retorna 404. Veja o
+> [contrato de instalação e artefatos](docs/engineering/install.md).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh
+```
+
+O instalador detecta linux/darwin e x86_64/aarch64, confere o SHA-256 contra o
+manifesto da release, instala atomicamente em `${SHEEPS_INSTALL_DIR:-$HOME/.local/bin}`
+e não usa `sudo`. Para simular sem rede nem escrita:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh -s -- --dry-run
+```
+
+Variáveis: `SHEEPS_INSTALL_DIR`, `SHEEPS_VERSION` e `SHEEPS_RELEASE_BASE_URL`.
+Flags: `--help`, `--version` (do instalador) e `--dry-run`.
+
+Testes do instalador, sem rede e sem compilar Rust:
+
+```bash
+sh tests/install/run.sh
+```
 
 ## 📥 Clonar
 

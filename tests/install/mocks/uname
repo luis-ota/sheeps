@@ -1,0 +1,15 @@
+#!/bin/sh
+# mock de uname para os testes do instalador.
+set -eu
+
+case ${1:-} in
+	-s)
+		printf '%s\n' "${MOCK_OS:-Linux}"
+		;;
+	-m)
+		printf '%s\n' "${MOCK_ARCH:-x86_64}"
+		;;
+	*)
+		printf '%s\n' "${MOCK_OS:-Linux}"
+		;;
+esac

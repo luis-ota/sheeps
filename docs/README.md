@@ -15,6 +15,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Onboarding e capataz](product/onboarding-capataz.md) — proposta: primeira execucao, `bento`, permissoes e fases F0–F3.
 - [Arquitetura do capataz](architecture/capataz.md) — proposta: grants, intent, planos, auditoria, isolamento e testes.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
+- [Instalacao e releases](engineering/install.md) — instalador POSIX e contrato de artefatos em rascunho.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
 - [Decisoes arquiteturais](decisions/) — processo e ADRs propostos.
 
@@ -42,3 +43,4 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 | Texto e nomes na UI | Minusculos; `bento` como nome padrao |
 | Licenca | Nao decidida |
 | Codigo executavel | Esqueleto Rust sem produto funcional |
+| Instalador e release | Rascunho; nenhuma release publicada |

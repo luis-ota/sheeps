@@ -1,0 +1,45 @@
+#!/bin/sh
+# mock de tar: simula a extração do binário sem ler o arquivo .tar.gz.
+set -eu
+
+tar_archive=''
+tar_dest=''
+
+while [ $# -gt 0 ]; do
+	case $1 in
+		-C)
+			shift
+			tar_dest=${1:-}
+			;;
+		*.tar.gz|*.tgz)
+			tar_archive=$1
+			;;
+	esac
+	shift
+done
+
+if [ -n "${MOCK_TAR_LOG:-}" ]; then
+	printf '%s\n' "$tar_archive" >>"$MOCK_TAR_LOG"
+fi
+
+[ -n "$tar_dest" ] || {
+	printf 'tar mock: -C ausente\n' >&2
+	exit 2
+}
+
+if [ "${MOCK_TAR_FAIL:-0}" = '1' ]; then
+	printf 'tar: unexpected end of file\n' >&2
+	exit 2
+fi
+
+if [ "${MOCK_TAR_SYMLINK:-0}" = '1' ]; then
+	ln -s /bin/sh "$tar_dest/sheeps"
+	exit 0
+fi
+
+if [ "${MOCK_TAR_BAD_LAYOUT:-0}" = '1' ]; then
+	printf '#!/bin/sh\n' >"$tar_dest/outro"
+	exit 0
+fi
+
+cp "${MOCK_PAYLOAD:-}/sheeps" "$tar_dest/sheeps"

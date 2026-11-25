@@ -1,0 +1,47 @@
+#!/bin/sh
+# mock de curl: copia fixtures locais em vez de acessar a rede.
+set -eu
+
+curl_url=''
+curl_out=''
+
+while [ $# -gt 0 ]; do
+	case $1 in
+		-o)
+			shift
+			curl_out=${1:-}
+			;;
+		https://*|http://*)
+			curl_url=$1
+			;;
+	esac
+	shift
+done
+
+[ -n "$curl_url" ] || {
+	printf 'curl mock: url ausente\n' >&2
+	exit 2
+}
+
+if [ -n "${MOCK_CURL_LOG:-}" ]; then
+	printf '%s\n' "$curl_url" >>"$MOCK_CURL_LOG"
+fi
+
+if [ "${MOCK_CURL_FAIL:-0}" = '1' ]; then
+	printf 'curl: (22) the requested url returned error: 404\n' >&2
+	exit 22
+fi
+
+[ -n "$curl_out" ] || {
+	printf 'curl mock: -o ausente\n' >&2
+	exit 2
+}
+
+curl_name=${curl_url##*/}
+curl_source="${MOCK_FIXTURES:-}/${curl_name}"
+if [ ! -f "$curl_source" ]; then
+	printf 'curl: (22) the requested url returned error: 404\n' >&2
+	exit 22
+fi
+
+cp "$curl_source" "$curl_out"

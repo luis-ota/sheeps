@@ -1,0 +1,10 @@
+#!/bin/sh
+# mock de sudo: registra qualquer chamada. o instalador não deve usar sudo.
+set -eu
+
+if [ -n "${MOCK_SUDO_LOG:-}" ]; then
+	printf 'sudo %s\n' "$*" >>"$MOCK_SUDO_LOG"
+fi
+
+printf 'sudo mock: chamada inesperada\n' >&2
+exit 1

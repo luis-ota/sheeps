@@ -13,6 +13,10 @@ check:
 test:
     cargo test --workspace
 
+# Instalador POSIX com curl/tar/uname mockados (sem rede, sem compilar Rust).
+install-test:
+    sh tests/install/run.sh
+
 # Roda o binário: `just run doctor` ou `just run --help`.
 run *args:
     cargo run -p sheeps -- {{args}}
