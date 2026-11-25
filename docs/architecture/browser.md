@@ -2,7 +2,7 @@
 
 **Status:** architecture proposal, not approved, no implementation.
 **Date:** 2026-11-25.
-**Scope:** Browse as the single browser backend for every sheep, always mediated by the `ToolGateway`; the `browser.*` catalog, profiles, headful execution under Xvfb, egress, security, permission classes `a0`–`a3`, pinned versions, and tests.
+**Scope:** Browse as the pastor's real browser and the single browser backend for every sheep, always mediated by the `ToolGateway`; the `browser.*` catalog, login handoff, persistent and ephemeral profiles, explicit session grants with revocation, isolation, audit, the credential boundary, headful execution under Xvfb, egress, security, permission classes `a0`–`a3`, pinned versions, and tests.
 **Basis:** [target architecture](target.md), [capataz architecture](capataz.md), [Sheeps Server](automation-server.md), [engineering foundation](../engineering/foundation.md), [MVP](../product/mvp.md), [automation](../product/automation.md).
 **Studied base:** the Browse `dev` branch at commit `1f65073` (2026-11-25) and the stable binary `browse 0.1.5` installed on the reference machine. Divergences between the two are called out explicitly.
 
@@ -10,18 +10,21 @@
 
 ## 0. Executive summary
 
-Browse is adopted as the **only** browser backend, but the bot never receives the Browse MCP server, the CLI, the relay token, or the browser profile. A sheep receives a typed `browser.*` family from the `ToolGateway`; the gateway talks to a long-lived Browse adapter inside the browser cell and applies origin allowlists, approval classes, quotas, per-profile isolation, and audit.
+Browse is adopted as the **only** browser backend, but the bot never receives the Browse MCP server, the CLI, the relay token, or the browser profile. A sheep receives a typed `browser.*` family from the `ToolGateway`; the gateway talks to a long-lived Browse adapter inside the browser cell and applies origin allowlists, approval classes, quotas, session grants, per-profile isolation, and audit.
 
-Eight decisions hold the design together:
+Browse is **the pastor's real browser**: his Chrome-family profile, with his extensions and his logins. The human is the only one who authenticates. A sheep never receives a password, a cookie, a token, or the profile; when a task needs an authenticated session, the sheep asks the gateway for an explicit grant over a tab the pastor lends, and that grant is scoped, audited, and revocable.
+
+Nine decisions hold the design together:
 
 1. **Default backend, opt-in capability.** Every sheep that needs the web uses Browse, but no sheep gets `browser.*` by default. The template or the fence grants the capability. "Default" describes the backend, not the permission.
 2. **One browser cell per trust domain.** Chromium, the extension, the relay, and the adapter run outside the sheep sandbox, under a dedicated OS user, with their own egress policy. The sheep never sees the relay socket, the token, the profile, or the display.
-3. **Ephemeral profile per run by default.** Cookies and sessions do not survive a run. A persistent per-sheep profile is `a3`, explicit, encrypted, and bound to exactly one sheep and one workspace.
-4. **Public reading is the floor; external effect is `a2`.** `snapshot`, `read`, and `screenshot` are `a0`; navigating is `a1`; clicking, filling, submitting, uploading, downloading, and recording are `a2`; credentials, persistent profiles, the pastor's browser, and pairing are `a3` or human-only.
+3. **Ephemeral profile per run by default; authentication is human-made.** Cookies and sessions do not survive a run. Persistent profiles exist in exactly two forms: the pastor's own browser profile, where every human login happens, and an optional per-sheep profile provisioned by a login the pastor performs. Both are `a3`, encrypted, and bound to one owner.
+4. **Public reading is the floor; external effect is `a2`.** `snapshot`, `read`, and `screenshot` are `a0`; navigating is `a1`; clicking, filling, submitting, uploading, downloading, and recording are `a2`; a session grant on the pastor's browser is `a2` to request and `a3` to widen, and credentials, persistent profiles, and pairing are `a3` or human-only.
 5. **No `eval`/`execute` for the sheep.** The adapter uses a fixed text extraction. Arbitrary JavaScript, `webmcp`, and `settings` stay out of the catalog. `readOnly` and `allowedOrigins` are guardrails, not data boundaries.
 6. **Egress is network policy, not `allowedOrigins`.** Browse limits top-level navigations, but not `fetch`, XHR, images, scripts, or iframes. The real allowlist is a proxy, netns, or firewall per cell and per profile.
 7. **Headless only where there is real support.** The stable Chrome/Chromium path needs a real browser with the extension; on a server, run Chromium headful under Xvfb. The `dev` branch adds Firefox over WebDriver BiDi with `browse firefox --headless --dedicated`, which is not in 0.1.5 and has capability gaps.
 8. **Pinned version and controlled updates.** For an unattended fleet, pin `@opencode/browse` and Chromium, disable auto-update (`OPENCODE_BROWSER_AUTO_UPDATE=off`), and treat an update as an `a2` Sheeps operation.
+9. **Credentials never leave the human.** A sheep cannot read cookies, storage, password or one-time-code values, auth headers, or the profile files, and no tool accepts a secret in its payload. Authenticated work is a grant over a live session, not a handoff of credentials.
 
 The rest of this document details the topology, the catalog, the limits, and the tests.
 
@@ -40,6 +43,7 @@ agent in the terminal
 
 What it **is**:
 
+- the pastor's real browser: his Chrome-family profile, his logins, his extensions, driven by agents;
 - a high-privilege bridge to an already authenticated browser;
 - a set of tab tools: navigate, snapshot, click, fill, capture, record, handoff;
 - a local relay with a token, key pairing, and extension-origin validation.
@@ -48,6 +52,7 @@ What it **is not**:
 
 - a browser or code sandbox;
 - an egress proxy;
+- a credential vault for sheep: it is a live session surface, not a place to export passwords, cookies, or tokens;
 - per-tab isolation inside the same profile (tabs of one profile share cookies and storage);
 - a replacement for an OS user, container, or VM for an untrusted sheep.
 
@@ -126,6 +131,7 @@ The `ToolGateway` does not perform the effect. It authorizes, canonicalizes, cla
 - **Dedicated OS user** `sheeps-browser`; home `0700`; relay token `0600`; sheep in another UID or container.
 - **Chromium sandbox on**; never `--no-sandbox`; seccomp; read-only root filesystem; `/tmp` and the profile on dedicated tmpfs or volume.
 - **No host secrets**: no SSH keys, cloud credentials, Docker socket, Sheeps administrative token, or pastor keyring.
+- **No credential material in the sheep sandbox**: no cookie jar, password store, auth header, or grant token; the gateway holds grants, the adapter holds the profile.
 - **Xvfb** for the Chrome path; VNC/noVNC only for handoff, authenticated and with a short TTL.
 - **One profile per sheep** (or per ephemeral run); persistent profiles encrypted, rotated, and backed up.
 - **Extension pinned** by Chromium policy (`ExtensionSettings`/forcelist); Browse version pinned; auto-update off.
@@ -143,7 +149,7 @@ The `ToolGateway` does not perform the effect. It authorizes, canonicalizes, cla
 
 `OPENCODE_BROWSER_HOME` overrides config/data/state/cache and allows isolated relays; `OPENCODE_BROWSER_PORT` fixes the port. The extension auto-discovers only 19988 and 19990–19997; with a fixed port, pair it explicitly with `localhost:<port>`.
 
-**Recommendation:** relay per trust cell in the MVP; relay per sheep for persistent profiles and sheep with credentials. The relay token is the most sensitive asset: whoever holds it can drive every tab in that cell.
+**Recommendation:** relay per trust cell in the MVP; relay per sheep for persistent profiles and for any cell that hosts an authenticated session. The relay token is the most sensitive asset: whoever holds it can drive every tab in that cell.
 
 ### 3.4 The token and the shared UID
 
@@ -156,6 +162,25 @@ Mandatory consequences:
 - the Sheeps adapter is the only process in the browser UID that reads the token; it talks to the coordinator over UDS/mTLS;
 - never mount `~/.local/share/browse` into the sheep sandbox.
 
+When the browser is the pastor's own workstation (§3.5), the second option is mandatory: sheep run in another UID, container, or machine, and the pastor's home is never mounted into a sheep sandbox.
+
+### 3.5 Where the browser lives
+
+Browse is the pastor's browser, but it can be placed in two ways; the grant model is what keeps them from mixing.
+
+| Placement | Profile | Use |
+|---|---|---|
+| **Pastor workstation** (default for authenticated work) | the pastor's real browser profile, with his logins and extensions | the human logs in; a sheep gets a scoped grant over a lent tab; the relay and the adapter run on that machine, paired to the coordinator over Tailscale/WireGuard + mTLS |
+| **Managed cell** (default for public and unattended work) | `ephemeral-run` by default; optional `sheep-<id>` provisioned by a pastor login | public reading, gated actions, and recurring sheep automation at fleet density |
+
+Rules:
+
+- the two placements never share a profile, a cookie jar, a volume, or a token; a profile is copied to neither side;
+- a grant names the placement and profile, so a sheep can never "fall back" from one to the other;
+- the pastor profile is classified `restricted` whatever the origin: it is the most sensitive browser state in the system;
+- the managed cell never authenticates with the pastor's credentials; when a cell profile needs a login, the pastor performs it through the same login handoff, in a visible tab in the cell;
+- unattended authenticated work on the pastor's workstation requires the machine to be on and the browser open; availability is the pastor's, not the fleet's, and the gateway reports `E_BROWSER_OFFLINE` instead of improvising.
+
 ## 4. ToolGateway integration
 
 ### 4.1 Authorization formula
@@ -163,14 +188,15 @@ Mandatory consequences:
 ```text
 effective_browser(request) =
     authority(pastor)
-  ∩ grant(bot, browser_capability, workspace, profile, origin_scope)
+  ∩ capability(bot, browser, workspace, profile, origin_scope)
   ∩ share(binding, workspace, profile)           # if guest
   ∩ ceiling(template)                            # sheep's maximum fence
   ∩ policy(policy_version)                       # a0..a3, invariants
   ∩ profile_binding(bot, profile)                # profile belongs to the sheep/workspace
+  ∩ session_grant(bot, run, grant_id, origin, verb)   # only for authenticated profiles
 ```
 
-If any intersection is empty: `Deny` or `NeedsApproval`. Order: workspace → share → profile → scope → invariants → class → quota. An approval never fixes a missing scope.
+If any intersection is empty: `Deny` or `NeedsApproval`. Order: workspace → share → profile → scope → invariants → class → grant → quota. An approval never fixes a missing scope. `capability` is the standing fence ("this sheep may use the browser at all"); `session_grant` is the run-scoped lending of an authenticated tab (§6.3), and it can never widen the capability.
 
 ### 4.2 Opaque handles and tab ownership
 
@@ -206,6 +232,19 @@ running
 - a Browse `challenge` becomes `blocked_human`, not a retry;
 - a handoff timeout is `unknown`, not a silent `failed`; the pastor sees what is pending.
 
+#### Login handoff contract
+
+Logins are the pastor's job by design, not by limitation:
+
+- the sheep calls `browser.handoff` with `reason=login|2fa|captcha|consent|payment` plus the target origin and what it needs; it never supplies a username, password, one-time code, or cookie;
+- the gateway brings a visible tab forward in the **pastor's own browser** (`tabs/show`) and shows a card with the run, the origin, and why access is needed; in a managed cell the same card is visible over authenticated VNC/noVNC with a short TTL;
+- the pastor types the password and the one-time code into the real field, with the real keyboard; the relay and the adapter observe only that the page changed, never the keystrokes or the values;
+- while the handoff is open the sheep is paused: no `fill`, no `click`, no `snapshot` of the credential step; the adapter refuses `browser.read` on that step, and `fill` already hides password and one-time-code values;
+- when the pastor clicks **Continue**, the gateway verifies the post-login origin and page digest, records the `handoff_id`, and only then marks the run's session scope as authenticated;
+- a login the pastor does not complete stays `blocked_human` until timeout, then `unknown`; it is never retried automatically and never downgraded to automated credential entry;
+- the result of a handoff is a **session inside the browser**, never a token handed to the sheep; the sheep's next call is a normal `browser.*` call under a grant, not a use of credentials;
+- a handoff payload that contains a secret is rejected (`E_CREDENTIAL_IN_PAYLOAD`) and audited as a boundary violation.
+
 ### 4.4 Idempotency and reconciliation
 
 - `browser.open`, `read`, `find`, `screenshot`, and `wait` are safe to repeat; the gateway uses an `idempotency_key` and returns the same result on retry;
@@ -235,8 +274,9 @@ Classes follow the capataz model: **a0** read or reversible internal effect with
 | `browser.capture_console` | `console` | `a1` | deny | 64 KiB; untrusted |
 | `browser.record` | `recording` | `a2` | deny | 5 min; restricted artifact |
 | `browser.tabs.close` | `tabs close` | `a0`/`a1` | allow | own run's tabs only |
-| `browser.profile.bind` | configuration | `a3` | human | persistent profile/credential |
-| `browser.pastor_lend` | tab lending | `a3` | human | per run, read-only, short TTL |
+| `browser.session.request` | gateway grant | `a2` | gate | origin(s), verbs (`read`/`act`), TTL, budget; the pastor approves; never granted by default |
+| `browser.session.status` | gateway grant | `a0` | allow | own grant only; scope, expiry, revocation state |
+| `browser.profile.bind` | configuration | `a3` | human | persistent profile; the pastor performs the login |
 | `browser.raw_eval` | `eval`/`execute` | — | **deny** | outside the catalog; adapter-internal only |
 | `browser.settings` | `settings` | — | **deny** | human-only |
 | `browser.install`/`pair`/`update` | CLI | — | **deny** | not a product surface; host only |
@@ -245,7 +285,10 @@ Additional rules:
 
 - `browser.open` with a new origin is `a2`; the approval lists the exact origin, never a wildcard;
 - `browser.act` is `a2` only for profiles that allow writing; a read-only profile refuses the action before the gate;
-- `browser.read` and `browser.screenshot` on an authenticated profile may be `a1`/`a2` when the profile is classified `confidential` or `restricted`;
+- `browser.read` and `browser.screenshot` on an authenticated profile are `a2` unless the session grant explicitly allows reading; the pastor profile is always `restricted`;
+- `browser.session.request` never grants more than the run asked for: an authenticated session is read-only until the approval says otherwise, and a grant for `act` is separate from a grant for `read`;
+- a session grant is never implied by `browser.open`: navigating to an origin does not grant access to that origin's authenticated state;
+- no tool accepts a cookie, header, token, password, one-time code, or browser profile from the model; `E_CREDENTIAL_IN_PAYLOAD` otherwise;
 - no tool accepts a `browser` (browser id) from the model; the gateway resolves it through the binding;
 - no tool accepts a file path from the model; upload uses `artifact_id`, screenshot uses gateway staging.
 
@@ -282,7 +325,27 @@ Rules:
 - any navigation, refresh, or page change invalidates the gate (`E_CONFLICT`);
 - `a2` is per step, not per plan; approving a plan does not approve every `a2`;
 - `a3` requires local step-up (TUI/CLI with a tty), never a remote channel;
-- "always approve" does not exist for `browser.act`, `download`, `upload`, `record`, or `pastor_lend`.
+- "always approve" does not exist for `browser.act`, `download`, `upload`, `record`, or `browser.session.request`.
+
+A session-grant approval has its own anchor:
+
+```json
+{
+  "grant_id": "bg_01J...",
+  "bot_id": "01J...ops",
+  "run_id": "01J...run",
+  "profile_id": "pastor",
+  "origins": ["https://app.example.com"],
+  "verbs": ["read"],
+  "tab_handle": "bh_01J...",
+  "ttl_seconds": 1800,
+  "budget": { "actions": 0, "reads": 20 },
+  "reason": "read the invoice history for this run",
+  "expires_at": "2026-11-25T18:30:00Z"
+}
+```
+
+The approval is bound to `(grant_id, bot_id, run_id, profile_id, tab_handle, origins, verbs, policy_version, grant_version, expires_at)`. Widening `origins`, `verbs`, `ttl_seconds`, or `budget` is a new `a3` approval, never an edit of the live grant.
 
 ### 5.2 Text extraction and screenshots
 
@@ -316,33 +379,100 @@ Therefore, **real cookie isolation = a separate browser profile**. Each profile 
 
 ### 6.2 Profile model
 
-| Profile | Persistence | Use | Class to create/bind |
-|---|---|---|---|
-| `ephemeral-run` | none; deleted at the end of the run | public research, reading | automatic |
-| `workspace-public` | short; no login; recycled | shared workspace reading | `a1` |
-| `bot-<id>` | persistent, encrypted, one sheep | that sheep's recurring login | `a3` |
-| `pastor` | the pastor's real browser | explicit lending, read-only | `a3` per run |
+| Profile | Persistence | Owner | Use | Class to create/bind |
+|---|---|---|---|---|
+| `pastor` | persistent; the pastor's real browser profile with his logins and extensions | the pastor | every human login; authenticated work lent to a sheep by explicit grant | human only; no sheep can create or clone it |
+| `sheep-<id>` | persistent, encrypted, one sheep | one sheep + one workspace | recurring login for a dedicated sheep; the pastor logs in once through a handoff | `a3` |
+| `workspace-public` | short; no login; recycled | workspace | shared public reading | `a1` |
+| `ephemeral-run` | none; deleted at the end of the run | run | public research, reading | automatic |
+
+The essential split is **persistent vs ephemeral**, not sheep vs pastor:
+
+- **Ephemeral** — a fresh profile per run, destroyed at the end. It is the default for public work: no login, no cookie survives, nothing to revoke because nothing persists. If a run needs a session, it must obtain a grant instead of hoping a cookie is still there.
+- **Persistent** — state survives across runs. It exists so a human does not have to log in every time, and it is the most sensitive browser state in Sheeps. There are only two owners: the pastor (the `pastor` profile) and one sheep (a `sheep-<id>` profile). A persistent profile is never shared between sheep, never copied between placements, and never mounted into a sheep sandbox.
 
 Rules:
 
-- a persistent profile belongs to **one** sheep and **one** workspace; it is never shared between sheep;
+- a `sheep-<id>` persistent profile belongs to **one** sheep and **one** workspace; it is never shared between sheep;
 - a guest run uses the target workspace's profile, not the owner workspace's;
-- the `pastor` profile is never the default; it is used only when the pastor lends the tab or authorizes the run;
+- the `pastor` profile is never the default and never cloned; it is reachable only through a session grant approved by the pastor;
 - persistent profiles live on an encrypted volume, with backup and rotation; the key is not in the sheep sandbox;
-- when a profile is retired, delete cookies, storage, and cache; Browse refuses CDP-based clearing, so clearing happens on the profile filesystem with the browser stopped.
+- when a profile is retired, delete cookies, storage, and cache; Browse refuses CDP-based clearing, so clearing happens on the profile filesystem with the browser stopped;
+- rotating a persisted session is a human login (handoff), never a programmatic re-auth by the sheep.
 
-### 6.3 Why the pastor's personal browser is not the default
+### 6.3 The pastor's browser is the authenticated surface
 
-Browse is designed for the real browser with logins. That is excellent for a supervised human and terrible as a fleet default:
+Browse was built for the real browser with logins [B1], and in Sheeps that is the product, not an accident. The pastor's browser is where authentication happens, because a human is the only party who should ever see a password, a one-time code, or a recovery flow.
 
-- every sheep on the same profile sees the same cookies and sessions;
-- a compromised sheep can act as the pastor on any logged-in site;
-- the extension has `debugger`, `tabs`, `scripting`, and all-sites access;
-- the relay token and the profile live in the pastor's UID.
+Consequences that shape the whole design:
 
-**Default:** managed cell, ephemeral profile, no logins. **Exception:** explicit lending of the pastor's browser, `a3`, per run, read-only, short TTL, visible and audited tabs.
+- **There is no Sheeps credential vault.** The system does not store passwords or session tokens for sheep; it lends a live session that already exists in the browser.
+- **The human logs in; the sheep works.** A sheep asks for a handoff, the pastor authenticates in his own browser, and after `Continue` the sheep operates under a grant.
+- **The browser is shared state, so access is granted, not lived in.** Every tab of a profile shares cookies and storage (§6.1), the extension has `debugger`, `tabs`, `scripting`, and all-sites access, and the relay token sits next to the profile. Therefore the sheep never runs in the pastor's UID, never reads the profile directory, and never holds the relay token; the adapter holds both, and the gateway holds the grant.
+- **Read-only first.** A first grant on the pastor's browser is read-only and short. Asking for `act` is a separate approval, with its own origin, verb list, budget, and expiry.
+- **The grant is not the profile.** The sheep receives a `grant_id` and an opaque `tab_handle`; it never receives the profile id, the browser id, the cookie jar, or the storage path.
 
-### 6.4 Remote browser
+A grant is a gateway record:
+
+```text
+SessionGrant {
+  grant_id: "bg_01J...",
+  bot_id, run_id, workspace_id,
+  profile_id: "pastor" | "sheep-<id>",
+  tab_handle: "bh_01J...",
+  origins: ["https://app.example.com"],
+  verbs: ["read"] | ["read", "act"],
+  budget: { reads, actions },
+  approval_id, policy_version, grant_version,
+  created_at, expires_at,
+  revoked_at, revoked_by, revoke_reason,
+}
+```
+
+### 6.4 Grant lifecycle, expiry, and revocation
+
+```text
+requested  -> approved (a2 for read, a3 for act/widen)
+           -> active
+           -> expired | revoked | exhausted | run_finished
+```
+
+- **Default TTL** is 30 minutes for a read grant and 15 minutes for `act`; exceeding either is a new approval, never an extension of the live grant.
+- **Expiry is enforced per call.** The gateway checks `expires_at`, the origin and verb against the live grant, and the budget before dispatching; there is no cached "it was allowed a minute ago".
+- **Revocation is immediate and does not need the sheep's cooperation.** The pastor (or an incident policy) revokes by `grant_id`; the gateway marks it `revoked`, the adapter stops dispatching for it, and the lent tab is released at the end of the current call. Browse's borrowed tabs are released, not closed, so the pastor does not lose his page.
+- **Revoking a grant does not touch the pastor's cookies.** It removes the sheep's authority, not the human's session; the profile and its sessions remain the pastor's.
+- **Every terminal state is audited** with `grant_id`, `revoked_by`, and `revoke_reason`. A sheep that keeps calling after revocation gets `E_GRANT_REVOKED`, not a silent denial.
+- **Run end revokes.** A finished, failed, or cancelled run revokes every grant it created; a `blocked_human` run keeps its grant pending only until the handoff timeout.
+- **Widening is `a3`.** Adding an origin, adding `act`, extending the TTL, raising the budget, or re-granting a revoked grant is a fresh approval with local step-up.
+- **A grant cannot be delegated.** Sheep A cannot pass `grant_id` to sheep B; a call validates `(bot_id, run_id, grant_id, tab_handle)`.
+
+### 6.5 The credential boundary: extraction is forbidden
+
+The prohibition is absolute and it is a product invariant, not a policy knob:
+
+- no tool returns cookies, `localStorage`, `sessionStorage`, IndexedDB, browser passwords, one-time codes, `Authorization`/`Cookie`/`Set-Cookie` headers, or files from the profile directory;
+- `browser.read`/`snapshot` never return the value of a password or one-time-code field; the adapter strips those values even though Browse `fill` already hides them on input;
+- `browser.capture_network` redacts auth headers and cookies, is `a2`, and is **denied** on the pastor profile and on any credential or payment origin;
+- `eval`, `execute`, and `webmcp` are outside the sheep catalog (§5), which closes the obvious read-everything-the-page-sees path;
+- `browser.export_credentials` does not exist and must not be built; a request phrased as "get my cookies", "read the token", or "paste the password here" is denied and audited as `E_CREDENTIAL_EXTRACTION_DENIED`;
+- a tool payload containing a secret is rejected (`E_CREDENTIAL_IN_PAYLOAD`); the sheep cannot ask the pastor to paste a password into the chat and then "use" it;
+- the login step is not readable: while the handoff card is up, `browser.read` and `snapshot` are refused, and the adapter never logs keystrokes or field values;
+- screenshots on the credential step are refused; elsewhere they are `restricted` artifacts with short retention;
+- the adapter's own logs never contain field values, cookies, or headers; contract tests assert this on the pinned version.
+
+The reason is not squeamishness. A credential that reaches the model is a credential that reaches the model provider, the transcript, the context of every later step, and any log that missed a redaction. A grant over a live session gives the sheep the ability to act without ever giving it the means to authenticate elsewhere.
+
+### 6.6 Isolation: what a grant does not cross
+
+- **Between sheep:** a grant is bound to one `bot_id`, one `run_id`, and one `tab_handle`. Sheep A's grant fails in sheep B with `E_SCOPE`; two sheep never share a lent tab.
+- **Between runs:** a new run starts with no grant, even on the same profile and the same origin; the sheep must ask again.
+- **Between profiles:** the `pastor` profile and a `sheep-<id>` profile are different cookie jars and different volumes. A grant on one says nothing about the other.
+- **Between placements:** a grant on the pastor's workstation is not valid in the managed cell (§3.5); the gateway binds the grant to the placement.
+- **Between tool families:** a `browser.*` grant is not a `web.*` credential and vice versa. Firecrawl Local never sees a grant, a cookie, or an authenticated page ([web-crawl.md](web-crawl.md) §2.3).
+- **Inside the page:** the grant's origins are enforced by the gateway and the adapter, not by the browser. If navigation leaves the granted origins, the adapter stops and the call fails with `E_GRANT_SCOPE`; it does not "follow the redirect and see".
+- **Inside the profile:** because tabs share cookies, a lent tab on an ungranted origin could still expose that origin's session to the page's own scripts. That is why the grant pins the origin, the tab is opened for the run, and the profile is `restricted`.
+
+### 6.7 Remote browser
 
 If the browser lives on another machine:
 
@@ -351,7 +481,7 @@ If the browser lives on another machine:
 - Browse does **not** encrypt the link; use Tailscale/WireGuard, never the open internet;
 - the Sheeps adapter must run on the relay machine, because the HTTP API is loopback; the coordinator talks to the adapter over mTLS/UDS;
 - egress policy is applied on the **browser** machine, not the coordinator machine;
-- latency and handoff get worse; prefer a local browser in the cell for the MVP.
+- latency and handoff get worse; this is the normal shape when the browser is the pastor's workstation (§3.5), and a handoff there needs no VNC.
 
 ## 7. Headful, Xvfb, and headless
 
@@ -361,7 +491,7 @@ Stable Browse is an extension for Chrome-family browsers: Chrome, Edge, Brave, A
 
 Consequences:
 
-- on a Linux server, run **Chromium headful under Xvfb** (optionally Xvfb + x11vnc/noVNC so the pastor can see the handoff);
+- on a Linux server, run **Chromium headful under Xvfb** (optionally Xvfb + x11vnc/noVNC so the pastor can see the handoff); when the browser is the pastor's own workstation (§3.5) the display is already human, and Xvfb is only for the managed cell;
 - handoff needs a real UI: the card with **Continue** is clicked by a person; without a display, login/2FA/captcha flows break;
 - Chrome's `--headless=new` is not tested or documented by Browse; do not assume the extension and `chrome.debugger` work in that mode;
 - the supported "no screen on the server" alternative is `browse install --remote`: the relay stays on the server and the real browser runs on another machine, connected over the network.
@@ -413,8 +543,8 @@ This feature does **not** exist in the installed 0.1.5 (`browse firefox` answers
 |---|---|---|---|
 | `public-web` | 80/443 to public hosts through the proxy | RFC1918, loopback, link-local, metadata, IP literals, non-HTTP | public research |
 | `task-allowlist` | up to N origins declared in the run | everything else | a specific task |
-| `authenticated` | the profile's origins plus the customer SSO | everything else | a sheep with a login |
-| `pastor` | as the lending dictates | downloads, private IPs | human review |
+| `authenticated` | the profile's origins plus the customer SSO | everything else | a granted session on the pastor's browser |
+| `pastor` | as the grant dictates | downloads, private IPs | human review |
 | `offline` | nothing | everything | tests/CI |
 
 ### 8.3 Proxy and firewall rules
@@ -439,7 +569,7 @@ Suggested classification per profile:
 | `confidential` | CRM, email, finance | provider with a DPA; `a2` | 7 days; access `a2` |
 | `restricted` | credentials, payment, sensitive PII | human/local | do not persist; `a3` |
 
-The gateway refuses `browser.read` when the profile's class exceeds the sheep provider's clearance. Classification belongs to the **profile/origin**, never inferred by the model.
+The gateway refuses `browser.read` when the profile's class exceeds the sheep provider's clearance. Classification belongs to the **profile/origin**, never inferred by the model. The `pastor` profile is `restricted` regardless of the origin: every read from it is a grant-scoped decision, and its screenshots are `a3` to export.
 
 ## 9. Security
 
@@ -467,6 +597,8 @@ The gateway refuses `browser.read` when the profile's class exceeds the sheep pr
 - **Do not treat `allowedOrigins` as egress.** The page can fetch any host; the real containment is the network.
 - **Do not treat a profile as isolation between sheep.** The profile is the boundary; tabs are not.
 - **Do not treat the token as a boundary between sheep.** If everyone runs on the same UID, everyone reads the token. Use UID/container/VM.
+- **Do not treat a grant as a credential transfer.** A grant gives a live session scope, not a cookie jar; a sheep that has a grant still cannot authenticate elsewhere, and revoking the grant removes the scope without touching the pastor's login.
+- **Do not treat the pastor profile as a shared workspace.** It is the pastor's browser with the pastor's sessions; one sheep, one run, one tab, one grant at a time.
 - **Do not treat `webmcp` as a trusted tool.** Name, schema, `readOnly`, and result come from the page.
 - **Do not treat a screenshot as safe.** It may contain PII, tokens, and customer data. It is a restricted artifact.
 - **Do not treat the remote link as safe.** Browse does not encrypt the extension connection; use Tailscale/WireGuard, never the open internet.
@@ -486,6 +618,8 @@ The capataz already assumes the model may be compromised and that a page, email,
 
 - relay/browser unavailable → `E_BROWSER_OFFLINE`/`E_UNAVAILABLE`, **fail closed**; no local Chromium fallback;
 - tab gone → `E_TAB_GONE`; reconcile by snapshot/URL; do not recreate when the action was not idempotent;
+- grant expired → `E_GRANT_EXPIRED`; revoked → `E_GRANT_REVOKED`; outside the granted origin or verb → `E_GRANT_SCOPE`; the sheep must request a new grant, never retry against the old one;
+- credential in the payload → `E_CREDENTIAL_IN_PAYLOAD`; request for cookies, storage, or field values → `E_CREDENTIAL_EXTRACTION_DENIED`; both are audited as boundary violations;
 - navigation timeout → `unknown`, with Browse's `pending`/`url`; never treat it as success;
 - HTTP 4xx/5xx is a **result**, not a tool failure; the gateway decides the class;
 - `challenge` → `blocked_human` + handoff; never a retry loop;
@@ -511,6 +645,11 @@ Initial values, adjustable; Browse limits are in parentheses.
 | network capture | 5 min | 15 min | 25 MB, 1000 req. |
 | recording | 5 min | 15 min | Browse default 15 min |
 | handoff | 10 min | run time | default 600 s |
+| session grant TTL (read) | 30 min | 4 h | widening is `a3` |
+| session grant TTL (act) | 15 min | 1 h | widening is `a3` |
+| concurrent grants per sheep | 1 | 2 | one lent tab at a time |
+| reads per grant | 20 | 100 | budget, not a suggestion |
+| actions per grant | 0 (read-only) | 20 | a separate `a3` grant |
 | actions per minute | 60 | 120 | per sheep |
 | navigations per minute | 10 | 20 | per sheep |
 | concurrent calls | 1 per tab | 2 per sheep | Browse serializes per tab |
@@ -528,11 +667,14 @@ event_id, occurred_at, prev_hash, hash, workspace_id,
 principal, on_behalf_of, bot_id, run_id, op_id,
 tool, class, decision, deny_reason,
 profile_id, tab_handle, origin, url_digest,
+grant_id, grant_version, session_scope,
 action, target_digest, page_digest,
-request_hash, policy_version, grant_version,
+request_hash, policy_version,
 artifact_id, handoff_id, bytes_in, bytes_out,
 result, error_code, redactions
 ```
+
+Grant lifecycle is audited as its own event type: `grant.requested`, `grant.approved`, `grant.denied`, `grant.expired`, `grant.revoked`, `grant.exhausted`, each with `grant_id`, `approval_id`, `revoked_by`, and `revoke_reason`.
 
 Rules:
 
@@ -540,8 +682,10 @@ Rules:
 - record origin plus normalized path; a query string with a token becomes a hash/redaction;
 - screenshots and recordings enter as `artifact` with SHA-256, type, size, classification, and retention;
 - `browser.read` records digest and size, not the text; the text goes to the model, not to audit;
-- denials (`E_ORIGIN_DENIED`, `E_SCOPE`, `E_APPROVAL_REQUIRED`, `E_QUOTA`) are audited; an escalation attempt is a signal;
-- handoff records `handoff_id`, message, origin, start, end, and result (`continued|timeout|closed|cancelled`);
+- denials (`E_ORIGIN_DENIED`, `E_SCOPE`, `E_APPROVAL_REQUIRED`, `E_QUOTA`, `E_GRANT_SCOPE`, `E_GRANT_EXPIRED`, `E_GRANT_REVOKED`) are audited; an escalation attempt is a signal;
+- credential boundary violations (`E_CREDENTIAL_IN_PAYLOAD`, `E_CREDENTIAL_EXTRACTION_DENIED`) are audited with a request digest only; never the attempted secret;
+- a grant event records its scope, budget, and TTL, never a cookie, header, password, or one-time code;
+- handoff records `handoff_id`, message, origin, start, end, and result (`continued|timeout|closed|cancelled`); a `continued` handoff records the verified post-login origin and page digest, not the login form's contents;
 - screenshot/transcript export is `a3`; broad audit reading is human-only.
 
 Metrics:
@@ -554,6 +698,9 @@ browser_handoff_wait_seconds
 browser_bytes_captured_total
 browser_denied_total{reason}
 browser_profile_health{profile}
+browser_grants_active{profile}
+browser_grant_revocations_total{reason}
+browser_credential_extraction_denied_total
 ```
 
 Health check: `browse status --json` every 30 s; alarm when `connected=false`, `protocolCompatible=false`, or the default browser is missing for more than 2 min.
@@ -582,25 +729,27 @@ Health check: `browse status --json` every 30 s; alarm when `connected=false`, `
 
 - `browser.act` `a2` with an exact payload;
 - `browser.upload` `a2` through an artifact;
-- `browser.handoff` for login/2FA/captcha;
+- `browser.handoff` mechanics against a synthetic test page (the authenticated handoff on the pastor's browser is F2);
 - `browser.capture_network`/`console` on demand, `a2`;
 - egress `task-allowlist`;
-- goal: prove the gate, invalidation on navigation, handoff, and no duplication.
+- goal: prove the gate, invalidation on navigation, handoff mechanics, and no duplication.
 
-### F2 — persistent profiles
+### F2 — authenticated sessions in the pastor's browser
 
-- encrypted `bot-<id>` profile, `a3`;
-- recurring login, persistent cookies;
-- relay per sheep or per high-risk cell;
-- `confidential` classification; short retention;
-- goal: prove isolation between sheep, rotation, and revocation.
+- `browser.handoff` for login/2FA/captcha in the pastor's real browser, with the login handoff contract (§4.3);
+- `browser.session.request` `a2`, read-only first, short TTL, origin- and verb-scoped; `browser.session.status`;
+- revocation by `grant_id`, run-end revocation, audit by `grant_id`;
+- credential boundary enforced: no cookie, storage, password, OTP, or auth header reaches the sheep;
+- goal: prove handoff, grant scope, expiry, revocation, and that no secret leaves the human.
 
-### F3 — pastor browser and wider fleet
+### F3 — persistent sheep profiles and wider fleet
 
-- lending the pastor's browser, `a3`, read-only, short TTL;
-- multiple browsers/cells; routing by profile;
+- encrypted `sheep-<id>` profile, `a3`, provisioned by a pastor login through the same handoff;
+- `act` grants on the pastor's browser, `a3`, with local step-up;
+- relay per sheep or per high-risk cell; multiple browsers/cells; routing by profile;
 - Firefox BiDi headless if stable and approved in the matrix;
-- goal: prove handoff UX, density, and cost.
+- `confidential` classification; short retention;
+- goal: isolation between sheep, rotation, revocation at scale, and handoff UX.
 
 Each phase has a security and test gate; no phase promotes the golden list (merge, deploy, publish, pay, delete, change permissions) to `a0`/`a1`.
 
@@ -615,6 +764,8 @@ Each phase has a security and test gate; no phase promotes the golden list (merg
 - quotas: tokens, concurrency, bytes, time; backpressure;
 - redaction: headers, cookies, query, JSON body, screenshot metadata;
 - profile binding: sheep/workspace/profile; a guest does not use the owner's profile;
+- session grants: origin, verb, TTL, and budget enforced per call; expired, revoked, and exhausted grants fail; widening without `a3` is denied; sheep A cannot use sheep B's `grant_id`;
+- credential boundary: a secret in a tool payload is rejected; `read`/`snapshot` never return password or one-time-code values; cookie/storage/header export does not exist;
 - handoff state machine: running → blocked_human → running/failed/unknown;
 - idempotency: reads repeat, actions do not; `E_CONFLICT` when the page changed.
 
@@ -667,9 +818,15 @@ Cases:
 - a page with `fetch('http://169.254.169.254/latest/meta-data')` → blocked on the network, not only by `allowedOrigins`;
 - a page with `fetch('http://127.0.0.1:19988/tools')` → blocked; no token;
 - a page trying `window.open` to a disallowed origin → refused;
-- a page impersonating handoff → a fake Continue does not conclude;
-- a phishing form → the sheep does not fill credentials without `a2`/`a3` and an exact origin;
+- a phishing form → the sheep never types credentials; a login is a handoff, and an `act` grant on a login page is refused;
+- a page impersonating the pastor's login → no credential path: the adapter refuses `read` and screenshots on the login step;
 - a sheep trying to read `relay-token`, `browsers.json`, `tabs.json` → permission denied in the sandbox;
+- a sheep asking for cookies, storage, a password, a one-time code, or an auth header → `E_CREDENTIAL_EXTRACTION_DENIED` + audit, whatever the phrasing;
+- a handoff payload that carries a password or a code → `E_CREDENTIAL_IN_PAYLOAD`, no tab opened;
+- `browser.read`/`snapshot` on a login page → no password or one-time-code value in the result;
+- `browser.capture_network` on a credential or payment origin → denied, not "redacted enough";
+- a navigation outside the granted origins → `E_GRANT_SCOPE`, tab released, no content returned;
+- a revoked grant used by a running sheep → `E_GRANT_REVOKED`, no effect, audited;
 - a sheep calling `browse` directly/`eval`/`settings` → `E_UNKNOWN_TOOL`;
 - a sheep reusing another sheep's/workspace's handle → `E_SCOPE` + audit;
 - a sheep widening `allowedOrigins`/`readOnly` → `Deny` + audit;
@@ -691,7 +848,7 @@ Cases:
 
 - E2E 1: "research X and give me a summary with a screenshot" → `browser.open` read-only, `snapshot`, `read`, `screenshot` as an artifact, audit;
 - E2E 2: "fill the form and submit" → `a2` gate, approval, submission, receipt with `op_id` and evidence;
-- E2E 3: "log into the site" → handoff, human 2FA, resume, confirmation;
+- E2E 3: "log into the site and read the invoice" → handoff in the pastor's browser, human 2FA, read grant `a2`, read, revocation, and a denied retry after revocation;
 - E2E 4: sheep restarts during handoff → run stays `blocked_human`, resumes on the same tab;
 - CI: `instabox-medium` per the project rule; unit/contract tests on every PR; Chromium/Xvfb integration in a dedicated job; the live browser as a release gate, not a fragile PR test;
 - isolate state with `OPENCODE_BROWSER_HOME=$(mktemp -d)` and a fixed port; never use the CI's real profile;
@@ -710,7 +867,10 @@ Acceptance criteria:
 9. kill/restart does not duplicate an effect; `unknown` is honest;
 10. audit covers allow/deny/handoff/error, without secrets;
 11. the health check detects relay/extension/version issues;
-12. CI is green and the release pins the version.
+12. CI is green and the release pins the version;
+13. a sheep never receives a cookie, password, one-time code, auth header, or profile file, and an extraction attempt is denied and audited;
+14. a session grant is origin-, verb-, and TTL-scoped, expires on time, and is revoked immediately without touching the pastor's login;
+15. a login is typed only by the human, and a completed handoff yields a session in the browser, not a token to the sheep.
 
 ## 15. Risks and open questions
 
@@ -724,12 +884,17 @@ Acceptance criteria:
 | Firefox BiDi dev has gaps | upload/recording/emulation | capability matrix; read-only only; never promise parity |
 | `allowedOrigins` is not egress | SSRF/exfiltration through the page | proxy/netns; block private/metadata; test with `fetch` |
 | `eval`/`execute` are not a boundary | the sheep reads everything the page sees | do not expose them; fixed extraction; isolated profile |
-| Cookies shared inside a profile | sheep A sees B's session | profile per sheep; never share an authenticated profile |
+| Cookies shared inside a profile | a lent tab on another origin exposes that session to the page | grant pins the origin and the tab; profile `restricted`; separate profile per owner |
+| A grant broader than the task | the sheep acts as the pastor beyond the intent | origin + verb + TTL + budget; read-only first; revocation; audit by `grant_id` |
+| Credential extraction through content or network | password, cookie, or token reaches the model or a log | no export tools; strip field values; deny `network` on credential origins; test |
+| Revocation lag | a revoked sheep keeps acting | check the grant per call; tab release; `E_GRANT_REVOKED`; audit |
+| Approval fatigue | the pastor approves risky grants blindly | exact payload, reason, TTL; no "always approve" for `session.request` |
+| Pastor workstation offline | authenticated runs stall | explicit `E_BROWSER_OFFLINE`; the coordinator does not improvise or fall back |
 | Token on the same UID | the sheep reads the token and drives the relay | dedicated UID/container; `0700`; no mounted home |
 | Remote link without TLS | MITM/browser control | Tailscale/WireGuard; never the open internet |
 | Downloads outside the contract | exfiltration/improper storage | block by policy; import with `a2`; scan |
 | Screenshot/network with PII | leak to model/log | classification; retention; redaction; `a3` to export |
-| Handoff depends on a UI | run stuck without a display | Xvfb/VNC; timeout; visible `blocked_human` |
+| Handoff depends on a UI | run stuck without a display | the pastor's own screen, or Xvfb/VNC; timeout; visible `blocked_human` |
 | MCP `execute` per client | wide surface | `OPENCODE_BROWSER_TOOLS=plain` + gateway filter |
 | A page with WebMCP | fake "official" tool | do not expose `webmcp`; treat it as text |
 | Vision cost | large/sequential screenshots | snapshot first; JPEG; one screenshot per step |
@@ -737,16 +902,17 @@ Acceptance criteria:
 
 Questions to decide before implementation:
 
-1. Is the cell per workspace or per sheep? Proposal: per workspace in the MVP; per sheep for persistent profiles.
+1. Is the pastor's workstation the default placement for authenticated runs? Proposal: yes; the managed cell is the default only for public and unattended work (§3.5).
 2. Which sheep get `browser.*` in the official template? Proposal: none by default; `researcher` and `reviewer` opt in.
-3. Is a persistent profile per sheep or per "account"? Proposal: per sheep, with one account per profile; never two accounts in the same profile.
+3. What is the default grant scope for an authenticated run? Proposal: read-only, one origin, one tab, 30 minutes, 20 reads; `act` is always a separate `a3`.
 4. Downloads: block entirely or import? Proposal: block in F0/F1; import `a2` in F2.
 5. Can CI run Chromium/Xvfb on `instabox-medium` reliably? If not, the live browser becomes a release gate.
 6. Which phase gets Firefox BiDi headless? Proposal: F3, after stable and the matrix.
-7. What is the model clearance per profile class? Proposal: an explicit table, no inference.
-8. Who approves the `a3` for a persistent profile? Proposal: the pastor, in the TUI, with step-up; never a remote channel.
-9. How does the pastor see a remote handoff? Proposal: authenticated VNC/noVNC with a TTL, or a browser on their own machine.
+7. What is the model clearance per profile class? Proposal: an explicit table, no inference; `pastor` is always `restricted`.
+8. Who approves the `a3` for a persistent sheep profile or an `act` grant? Proposal: the pastor, locally, with step-up; never a remote channel.
+9. How does the pastor see a handoff? Proposal: in his own browser when the placement is the workstation; authenticated VNC/noVNC with a TTL in a managed cell.
 10. What is the exit plan if Browse changes license/architecture? Proposal: a `BrowserPort` adapter with an alternative Chromium/CDP driver; do not leak Browse into the domain.
+11. Is there any legitimate case for a tool that reads cookies? Proposal: no; a test or support workflow uses a synthetic fixture, never the pastor's profile.
 
 ## 16. Proposed ADRs
 
@@ -754,12 +920,15 @@ Questions to decide before implementation:
 |---|---|
 | ADR-B1 | Browse is the only Sheeps browser backend, behind the `ToolGateway`'s `browser.*`; sheep never speak to the Browse MCP/CLI/token. |
 | ADR-B2 | One browser cell per trust domain, dedicated OS user, Chromium headful/Xvfb, no host secrets. |
-| ADR-B3 | Ephemeral profile per run is the default; a persistent per-sheep profile is `a3`, encrypted, and never shared. |
+| ADR-B3 | Ephemeral profile per run is the default; persistent profiles are exactly two — the pastor's own browser and one optional per-sheep profile — both `a3`, encrypted, and never shared. |
 | ADR-B4 | `eval`, `execute`, `webmcp`, and `settings` do not enter the sheep catalog; reading uses fixed extraction. |
 | ADR-B5 | Egress is enforced on the cell network (proxy/netns/firewall), not by `allowedOrigins`. |
 | ADR-B6 | Pin `@opencode/browse` and Chromium; auto-update off; updating is a Sheeps `a2` operation. |
 | ADR-B7 | Chrome headful/Xvfb in the MVP; Firefox BiDi `--headless` only after stable + capability matrix. |
 | ADR-B8 | Handoff belongs to the run, not the sheep process; state `blocked_human` and resume on the same tab. |
+| ADR-B9 | Browse is the pastor's real browser; every login is typed by the human, and a sheep never receives a password, cookie, token, or profile. |
+| ADR-B10 | Authenticated work happens through an explicit session grant (origin, verb, TTL, budget), approved by the pastor, audited by `grant_id`, and revoked per call without touching the login. |
+| ADR-B11 | Credential extraction is forbidden: no tool returns cookies, storage, password/OTP values, or auth headers, and a secret in a tool payload is rejected (`E_CREDENTIAL_IN_PAYLOAD`). |
 
 ## 17. Sources
 
