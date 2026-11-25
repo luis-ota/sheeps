@@ -294,7 +294,7 @@ fn synthetic_snapshot(bots: usize) -> Snapshot {
                 acceptance_criteria: vec!["critério sintético do bench".into()],
                 approval: (status == BotStatus::Blocked).then(|| Approval {
                     id: format!("apr-bench-{index}"),
-                    action: "ação sintética de benchmark".into(),
+                    action: "synthetic benchmark action".into(),
                     destination: "bench".into(),
                     payload: "{\"bench\":true}".into(),
                     expires_in: Duration::from_secs(60),

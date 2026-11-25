@@ -255,7 +255,7 @@ impl App {
                 }
                 self.bindings.insert(id, binding);
             }
-            Ok(None) => self.toast = Some("nenhum terminal ativo para este bot".into()),
+            Ok(None) => self.toast = Some("no active terminal for this bot".into()),
             Err(error) => {
                 let error = error.to_lowercase();
                 self.toast = Some(format!("terminal indisponível: {error}"))
@@ -608,7 +608,7 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
             self.prefix = true;
-            self.toast = Some("ctrl+b · aguardando comando".into());
+            self.toast = Some("ctrl+b · waiting for command".into());
             return;
         }
         if self.mode == Mode::Attach && self.overlay == Overlay::None {
@@ -963,7 +963,7 @@ impl App {
                 self.terminal_scroll = 0;
             }
             CommandId::CopySelection => {
-                self.toast = Some("cópia de seleção ainda não implementada".into())
+                self.toast = Some("selection copy not implemented yet".into())
             }
             CommandId::Approve => self.decide_approval(true),
             CommandId::Reject => self.decide_approval(false),
@@ -994,7 +994,7 @@ impl App {
                         self.selected_bot_id = previous
                             .filter(|id| self.snapshot.bots.iter().any(|bot| bot.id == *id))
                             .or_else(|| self.snapshot.bots.first().map(|bot| bot.id));
-                        self.toast = Some("runtime conectado".into());
+                        self.toast = Some("runtime connected".into());
                     }
                     Err(error) => {
                         self.runtime_error = Some(error.clone());
@@ -1057,7 +1057,7 @@ impl App {
         };
         let Some(approval) = bot.approval.clone() else {
             self.close_overlay();
-            self.toast = Some("nenhuma aprovação pendente para este bot".into());
+            self.toast = Some("no pending approval for this bot".into());
             return;
         };
         let result = if approve {
@@ -1069,9 +1069,9 @@ impl App {
         match result {
             Ok(()) => {
                 self.toast = Some(if approve {
-                    "aprovação enviada ao runtime".into()
+                    "approval sent to the runtime".into()
                 } else {
-                    "recusa enviada ao runtime".into()
+                    "rejection sent to the runtime".into()
                 });
                 self.needs_redraw = true;
             }
@@ -1083,7 +1083,7 @@ impl App {
     }
 
     fn send_input(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        let id = self.selected_bot_id.ok_or("nenhum bot selecionado")?;
+        let id = self.selected_bot_id.ok_or("no bot selected")?;
         self.runtime.send_input(id, bytes)
     }
 }

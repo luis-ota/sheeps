@@ -49,9 +49,8 @@ async fn main() -> ExitCode {
         }
         Some(Command::Tui { plain }) => {
             let options = tui::TuiOptions::from_plain(plain);
-            let runtime = tui::UnavailableRuntime::new(
-                "adapter sheeps-herdr ainda não conectado neste build",
-            );
+            let runtime =
+                tui::UnavailableRuntime::new("sheeps-herdr adapter not connected in this build");
             match tui::run_with_runtime(Box::new(runtime), options) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(msg) => {
