@@ -383,7 +383,7 @@ sheeps · first run                                      2/3
 - the value sits in brackets so the row is readable without color;
 - a selected row gets a `▸` and its value becomes a real click target that opens an inline picker (max 8 visible options, searchable);
 - `enter` on the screen accepts all four; `enter` inside the picker accepts one row and returns;
-- when there is no fallback, the row reads `fallback  [none]  no fallback cli available` and stays focusable but not confirmable.
+- when there is no fallback, the row reads `fallback  [none]  no fallback cli available` and stays focusable but not confirmable; a CLI that cannot serve the same tiers cannot be chosen as fallback.
 
 ### 11.5 activation
 
@@ -516,7 +516,7 @@ Every clickable target has a stable hit area recomputed on resize; hover and foc
 1. the first run never renders the panel: no sidebar, tabs, flock list, gate queue or activity before `setup_done`.
 2. arrival completes in **<= 1.2 s** and is skipped when motion is reduced; the static frame is identical to the final animation frame.
 3. the CLI list contains only authenticated CLIs; forcing an unauthenticated engine into the fixture leaves the list unchanged and surfaces it only behind `?`.
-4. the brain screen always has four rows with concrete defaults, and `enter` alone persists all four values.
+4. the brain screen always has four rows with concrete defaults, and `enter` alone persists all four values; a fallback CLI that cannot serve the same tiers is refused before it can be selected.
 5. no object exists before the confirmation card; denying it leaves zero sheep, zero extra channels and no orphan pasture.
 6. the suggestion card shows workspace, channels and sheep, and every item is editable by click and by keyboard without creating anything.
 7. bots-talking defaults to `no`; `yes` is scoped to shared channels, max 2 hops and never applies to `#flock`.
