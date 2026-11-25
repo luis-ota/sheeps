@@ -20,6 +20,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Arquitetura do capataz](architecture/capataz.md) — proposta: grants, intent, planos, auditoria, isolamento e testes.
 - [Browser architecture](architecture/browser.md) — proposal: Browse as the single browser backend for every sheep, mediated by `ToolGateway`, with `browser.*` tools, profiles, headful/Xvfb, egress, security, `a0`–`a3` classes, pinned versions, and tests.
 - [Web crawl architecture](architecture/web-crawl.md) — proposal: Firecrawl Local as a phase 2 `web.*` reading/crawl family, complementary to Browse, in an isolated cell with cloud fallback off; security, privacy, AGPL posture, and spike-to-MVP criteria.
+- [Web research architecture](architecture/web-research.md) — proposal: Exa for semantic discovery (`search.*`), Firecrawl Local for public reading and crawl (`web.*`), Browse for authenticated navigation (`browser.*`); routing policy, cost, cache, privacy, fallback, approvals, and tests.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
 - [Bot chat plan](engineering/bot-chat-plan.md) — proposal: M0–M6, durable queue, approvals, capabilities, reconciliation and tests.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
