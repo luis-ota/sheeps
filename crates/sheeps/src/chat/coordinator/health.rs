@@ -20,7 +20,10 @@ impl ChatCoordinator {
             AdapterHealth::Ready { .. } => {
                 self.notice = None;
                 for session in sessions {
-                    if session.connection != ChatConnection::Ok {
+                    // Adapter readiness only clears an unconfirmable state. A
+                    // session marked disconnected lost its terminal, and only a
+                    // successful dispatch can prove a new one exists.
+                    if session.connection == ChatConnection::Unknown {
                         let _ = self
                             .store
                             .set_chat_connection(session.id, ChatConnection::Ok, now);

@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use sheeps_core::chat::{
-    ActionStatus, ChatApproval, CommandEvidence, Manifest, Part, QueueState, SessionId,
-    SessionState,
+    ActionCommand, ActionStatus, ChatApproval, ChatApprovalId, Manifest, Part, QueueState,
+    SessionId, SessionState,
 };
 
 use sheeps_core::time::Timestamp;
@@ -85,15 +85,15 @@ pub struct RenderMessage {
 }
 
 /// Visible gate: replaces the composer.
+///
+/// It carries the typed command, never a proof. The proof is built by `draw`
+/// only when every command line really fits on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateView {
-    pub id: String,
-    pub evidence: CommandEvidence,
-    pub command: String,
-    pub cwd: String,
+    pub id: ChatApprovalId,
+    pub command: ActionCommand,
     pub risk: String,
     pub reason: Option<String>,
-    pub paths: Vec<String>,
     pub expires_in: String,
     pub index: u32,
     pub total: u32,
@@ -267,13 +267,10 @@ fn state_reason(state: SessionState) -> Option<String> {
 fn gate_view(gate: &ChatApproval, index: u32, total: u32, now: Timestamp) -> GateView {
     let remaining = gate.expires_at.as_millis().saturating_sub(now.as_millis());
     GateView {
-        id: gate.id.to_string(),
-        evidence: CommandEvidence::shown(gate.id, gate.command.clone()),
-        command: gate.command.display(),
-        cwd: gate.command.cwd.clone(),
+        id: gate.id,
+        command: gate.command.clone(),
         risk: gate.risk_class.word().to_owned(),
         reason: gate.reason.clone(),
-        paths: gate.command.paths.clone(),
         expires_in: format!("{}m", remaining / 60_000),
         index,
         total,

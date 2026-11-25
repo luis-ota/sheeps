@@ -19,8 +19,8 @@ pub mod timeline;
 pub mod turn;
 
 pub use adapter::{
-    AdapterError, AdapterErrorClass, AdapterHealth, ApprovalMode, Capabilities, ChatAdapter,
-    DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, InterruptMode, Manifest,
+    AdapterError, AdapterErrorClass, AdapterHealth, AdapterObservation, ApprovalMode, Capabilities,
+    ChatAdapter, DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, InterruptMode, Manifest,
     ManifestError, RequestedAction, StreamMode, TerminalBinding, TurnEndMode,
 };
 pub use flock::{flock_id_for_path, validate_flock_id};
@@ -32,7 +32,9 @@ pub use ids::{
     AuditId, ChatApprovalId, ChatEventId, ChatIdError, GrantId, MessageId, PartId, QueueItemId,
     SessionId, TurnId,
 };
-pub use policy::{AdapterSupport, CommandRule, Fence, FencePolicy, FenceVerdict, PolicyOutcome};
+pub use policy::{
+    AdapterSupport, AllowReason, CommandRule, Fence, FencePolicy, FenceVerdict, PolicyOutcome,
+};
 pub use queue::{
     AckEvidence, AckKind, DispatchBlock, QueueError, QueueItem, QueueState, QueueViolation,
     dispatch_guard, may_transition, validate_items,

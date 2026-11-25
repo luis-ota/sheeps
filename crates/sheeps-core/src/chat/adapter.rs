@@ -342,6 +342,24 @@ impl std::fmt::Display for AdapterError {
 
 impl std::error::Error for AdapterError {}
 
+/// What the adapter could prove about the open turn.
+///
+/// The observation is typed so the coordinator never maps an exit code to a
+/// verdict: `Exited` is evidence that the process ended, not that it
+/// succeeded, and `Lost` is an observation gap that closes the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterObservation {
+    /// The adapter can still see the turn in this state.
+    State(TurnState),
+    /// The terminal process ended with this code (known or unknown).
+    Exited {
+        /// Exit code reported by the core, when it reports one.
+        code: Option<i32>,
+    },
+    /// The adapter lost the terminal or the observation channel.
+    Lost,
+}
+
 /// Structured action requested by the adapter; policy runs before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestedAction {
@@ -370,9 +388,9 @@ pub trait ChatAdapter: Send {
     /// Writes the delivery and returns a receipt with evidence.
     fn send(&mut self, binding: &TerminalBinding, envelope: &DeliveryEnvelope) -> DeliveryReceipt;
 
-    /// Observes the turn without interpreting the screen. The returned state
-    /// is the single turn vocabulary; an exit code is never mapped to success.
-    fn observe(&mut self, binding: &TerminalBinding, nonce: &str) -> TurnState;
+    /// Observes the turn without interpreting the screen. A state is the single
+    /// turn vocabulary; an exit code is never mapped to success.
+    fn observe(&mut self, binding: &TerminalBinding, nonce: &str) -> AdapterObservation;
 
     /// Reads the tail for the turn log; not an authoritative transcript.
     fn read_tail(&mut self, binding: &TerminalBinding, lines: u64) -> Result<String, AdapterError>;

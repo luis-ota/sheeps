@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use sheeps_core::chat::{
-    ChatApproval, ChatApprovalId, CommandEvidence, Fence, FencePolicy, GateState, Manifest,
-    MessageId, Origin, Part, PartId, QueueState, SessionId, SessionState, TurnId,
+    ChatApproval, ChatApprovalId, Fence, FencePolicy, GateState, Manifest, MessageId, Origin, Part,
+    PartId, QueueState, SessionId, SessionState, TurnId,
 };
 use sheeps_core::ports::{Clock, IdGenerator, UlidIdGenerator};
 use sheeps_core::time::Timestamp;
@@ -59,7 +59,7 @@ pub enum SubmitResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionGate {
     Gated(ChatApprovalId),
-    Allowed(&'static str),
+    Allowed(sheeps_core::chat::AllowReason),
     Denied(&'static str),
 }
 
@@ -76,7 +76,10 @@ impl Clock for SystemClock {
     }
 }
 
-/// Local decision maker identity. The real uid is not spoofable by `$USER`.
+/// Local decision maker identity, taken from the real uid of the process.
+///
+/// There is no `$USER` fallback: an environment variable is spoofable, so a
+/// missing uid means the identity is unavailable, never a typed name.
 fn real_actor() -> String {
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         if let Some(line) = status.lines().find(|line| line.starts_with("Uid:")) {
@@ -87,11 +90,7 @@ fn real_actor() -> String {
             }
         }
     }
-    std::env::var("USER")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| format!("user:{value}"))
-        .unwrap_or_else(|| "uid:unknown".to_owned())
+    "uid:unavailable".to_owned()
 }
 
 /// The live coordinator of one chat session.
@@ -531,14 +530,5 @@ impl ChatCoordinator {
 
     pub fn role(&self) -> &str {
         &self.role
-    }
-
-    /// Human proof of a gate, for tests and for callers that decide from the
-    /// persisted snapshot instead of the live screen.
-    pub fn evidence_for(&mut self, id: ChatApprovalId) -> Result<CommandEvidence, String> {
-        self.store
-            .chat_approval(id)
-            .map(|approval| CommandEvidence::from_approval(&approval))
-            .map_err(|error| format!("gate: {error}"))
     }
 }

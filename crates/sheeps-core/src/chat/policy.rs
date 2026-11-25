@@ -3,7 +3,7 @@
 //! Nothing here takes a boolean that says "inside the fence". The declared
 //! root is a typed [`Fence`] and the verdict is computed from the command.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::chat::gate::{ActionCommand, ActionKind, Grant, RiskClass};
 use crate::error::{DomainError, DomainResult};
@@ -39,18 +39,28 @@ pub enum FenceVerdict {
 }
 
 /// Declared write scope of one flock. Commands must run inside it.
+///
+/// The root is canonicalized when it is declared. [`Fence::check`] resolves
+/// the command cwd, every path-like argument and the declared affected paths
+/// through the filesystem, so a symlink cannot be used to escape the root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fence {
-    root: String,
+    root: PathBuf,
+    root_display: String,
 }
 
+/// Path refs that name a non-filesystem concept and must not be resolved.
+const NON_PATH_REF_KINDS: &[&str] = &[
+    "branch", "env", "host", "url", "ref", "commit", "tag", "sha", "command",
+];
+
 impl Fence {
-    /// Declares the root. It must be absolute and free of `..`.
+    /// Declares the root. It must exist, be absolute and be free of `..`.
     pub fn new(root: impl Into<String>) -> DomainResult<Self> {
-        let root = root.into();
-        let path = Path::new(&root);
-        if root.is_empty()
-            || root.contains('\0')
+        let raw = root.into();
+        let path = Path::new(&raw);
+        if raw.is_empty()
+            || raw.contains('\0')
             || !path.is_absolute()
             || path
                 .components()
@@ -58,29 +68,142 @@ impl Fence {
         {
             return Err(DomainError::invalid_value("fence root"));
         }
-        Ok(Self { root })
+        let canonical =
+            std::fs::canonicalize(path).map_err(|_| DomainError::invalid_value("fence root"))?;
+        let root_display = canonical.to_string_lossy().into_owned();
+        Ok(Self {
+            root: canonical,
+            root_display,
+        })
     }
 
     /// Declared root, for audit and diagnostics.
     pub fn root(&self) -> &str {
-        &self.root
+        &self.root_display
     }
 
-    /// Computes the verdict for one command without touching the filesystem.
+    /// Computes the verdict for one command, resolving symlinks.
     pub fn check(&self, command: &ActionCommand) -> FenceVerdict {
         let cwd = Path::new(&command.cwd);
-        if !cwd.is_absolute()
+        if command.cwd.is_empty()
+            || command.cwd.contains('\0')
+            || !cwd.is_absolute()
             || cwd
                 .components()
                 .any(|component| component == Component::ParentDir)
         {
             return FenceVerdict::Outside;
         }
-        if cwd.starts_with(Path::new(&self.root)) {
-            FenceVerdict::Inside
-        } else {
-            FenceVerdict::Outside
+        let Ok(cwd) = std::fs::canonicalize(cwd) else {
+            return FenceVerdict::Outside;
+        };
+        if !cwd.starts_with(&self.root) {
+            return FenceVerdict::Outside;
         }
+        // The program itself is executed, not written; every other path-like
+        // argument must resolve inside the write scope.
+        for token in command.argv.iter().skip(1) {
+            let Some(candidate) = argv_path(token) else {
+                continue;
+            };
+            let Some(resolved) = resolve_from(&cwd, candidate) else {
+                return FenceVerdict::Outside;
+            };
+            if !resolved.starts_with(&self.root) {
+                return FenceVerdict::Outside;
+            }
+        }
+        for raw in &command.paths {
+            let Some(candidate) = path_ref_value(raw) else {
+                continue;
+            };
+            let Some(resolved) = resolve_from(&cwd, candidate) else {
+                return FenceVerdict::Outside;
+            };
+            if !resolved.starts_with(&self.root) {
+                return FenceVerdict::Outside;
+            }
+        }
+        FenceVerdict::Inside
+    }
+}
+
+/// Returns the path carried by an argv token, if any.
+fn argv_path(token: &str) -> Option<&str> {
+    if token.is_empty() || token == "-" || token.contains("://") {
+        return None;
+    }
+    let candidate = if let Some((flags, value)) = token.split_once('=') {
+        if flags.starts_with('-') { value } else { token }
+    } else {
+        token
+    };
+    looks_like_path(candidate).then_some(candidate)
+}
+
+/// Returns the path carried by an `ActionCommand::paths` entry, if any.
+///
+/// `branch:fix/retry` and `env:prod` are labels, not filesystem paths; only
+/// filesystem-shaped refs are resolved.
+fn path_ref_value(raw: &str) -> Option<&str> {
+    let (kind, value) = match raw.split_once(':') {
+        Some((kind, value)) => (kind, value),
+        None => ("", raw),
+    };
+    if NON_PATH_REF_KINDS.contains(&kind) {
+        return None;
+    }
+    looks_like_path(value).then_some(value)
+}
+
+fn looks_like_path(value: &str) -> bool {
+    value.starts_with('/')
+        || value == "."
+        || value == ".."
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.contains('/')
+}
+
+/// Resolves `raw` against `base`, following symlinks in every existing
+/// ancestor. A non-existent suffix is appended lexically after the deepest
+/// existing ancestor was canonicalized.
+fn resolve_from(base: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let candidate = Path::new(raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base.join(candidate)
+    };
+    let mut existing = joined.as_path();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(mut resolved) = std::fs::canonicalize(existing) {
+            for component in suffix.iter().rev() {
+                match Path::new(component).components().next() {
+                    Some(Component::Normal(name)) => resolved.push(name),
+                    Some(Component::CurDir) => {}
+                    Some(Component::ParentDir) => {
+                        if !resolved.pop() {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            return Some(resolved);
+        }
+        let last = existing.components().next_back()?;
+        suffix.push(match last {
+            Component::Normal(name) => name.to_os_string(),
+            Component::ParentDir => std::ffi::OsString::from(".."),
+            Component::CurDir => std::ffi::OsString::from("."),
+            Component::RootDir | Component::Prefix(_) => return None,
+        });
+        existing = existing.parent()?;
     }
 }
 
@@ -212,44 +335,127 @@ pub fn derive_action_kind(argv: &[String], declared: ActionKind) -> ActionKind {
 
 /// Derives the risk from argv. The declared class is a floor: argv can raise
 /// the risk but never lower it.
-pub fn derive_risk(argv: &[String], declared: RiskClass) -> RiskClass {
-    const DESTRUCTIVE: &[&str] = &[
-        "rm", "rmdir", "unlink", "drop", "reset", "push", "deploy", "publish", "chmod", "chown",
-        "chgrp", "sudo", "mkfs", "shutdown", "reboot", "truncate",
-    ];
-    const NETWORK: &[&str] = &[
-        "curl", "wget", "ssh", "scp", "rsync", "fetch", "clone", "install", "pull", "push",
-    ];
-    const READ: &[&str] = &[
-        "cat", "ls", "head", "tail", "grep", "rg", "stat", "diff", "status",
-    ];
-    let program = argv
-        .first()
-        .map(|token| {
-            std::path::Path::new(token)
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .unwrap_or(token.as_str())
-                .to_owned()
-        })
-        .unwrap_or_default();
-    let mut derived = if READ.contains(&program.as_str()) {
+const DESTRUCTIVE_TOKENS: &[&str] = &[
+    "rm", "rmdir", "unlink", "drop", "reset", "push", "deploy", "publish", "chmod", "chown",
+    "chgrp", "sudo", "mkfs", "shutdown", "reboot", "truncate",
+];
+const NETWORK_TOKENS: &[&str] = &[
+    "curl", "wget", "ssh", "scp", "rsync", "fetch", "clone", "install", "pull", "push",
+];
+const READ_TOKENS: &[&str] = &[
+    "cat", "ls", "head", "tail", "grep", "rg", "stat", "diff", "status",
+];
+const SHELL_PROGRAMS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+
+/// Program name without a directory prefix.
+fn program_name(token: &str) -> &str {
+    Path::new(token)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(token)
+}
+
+/// Risk of the argv seen literally.
+fn literal_risk(argv: &[String]) -> RiskClass {
+    let program = argv.first().map(|token| program_name(token)).unwrap_or("");
+    let mut derived = if READ_TOKENS.contains(&program) {
         RiskClass::Read
-    } else if NETWORK.contains(&program.as_str()) {
+    } else if NETWORK_TOKENS.contains(&program) {
         RiskClass::Network
     } else {
         RiskClass::Execute
     };
     for token in argv {
-        if DESTRUCTIVE.contains(&token.as_str()) {
-            derived = RiskClass::Destructive;
-            break;
+        if DESTRUCTIVE_TOKENS.contains(&token.as_str()) {
+            return RiskClass::Destructive;
         }
-        if NETWORK.contains(&token.as_str()) && derived < RiskClass::Network {
+        if NETWORK_TOKENS.contains(&token.as_str()) && derived < RiskClass::Network {
             derived = RiskClass::Network;
         }
     }
+    derived
+}
+
+/// Finds a shell `-c` command string in the arguments that follow a program.
+fn shell_command(args: &[String]) -> Option<&str> {
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--" {
+            return None;
+        }
+        let Some(flags) = argument.strip_prefix('-') else {
+            // First operand is a script file, not an inline command.
+            return None;
+        };
+        if !argument.starts_with("--") && flags.contains('c') {
+            return arguments.next().map(String::as_str);
+        }
+    }
+    None
+}
+
+/// Risk of an inline shell script. It is split conservatively, so a quoted
+/// `rm` inside `bash -c` is still seen as destructive.
+fn script_risk(script: &str) -> RiskClass {
+    let mut derived = RiskClass::Execute;
+    for raw in script.split(|character: char| {
+        character.is_whitespace()
+            || matches!(character, ';' | '&' | '|' | '(' | ')' | '`' | '\n' | '\r')
+    }) {
+        let token = raw.trim_matches(|character: char| matches!(character, '\'' | '"' | '\\'));
+        if token.is_empty() {
+            continue;
+        }
+        if DESTRUCTIVE_TOKENS.contains(&token) {
+            return RiskClass::Destructive;
+        }
+        if NETWORK_TOKENS.contains(&token) && derived < RiskClass::Network {
+            derived = RiskClass::Network;
+        }
+    }
+    derived
+}
+
+/// Derives the risk from argv, with the declared class acting as a floor.
+///
+/// Shell wrappers are opened: `bash -c`, `sh -c`, `sudo bash -c` and
+/// `env -i bash -c` are judged by the inline script, not by the shell name.
+pub fn derive_risk(argv: &[String], declared: RiskClass) -> RiskClass {
+    let mut derived = literal_risk(argv);
+    for (index, token) in argv.iter().enumerate() {
+        if !SHELL_PROGRAMS.contains(&program_name(token)) {
+            continue;
+        }
+        if let Some(script) = shell_command(&argv[index + 1..]) {
+            derived = derived.max(script_risk(script));
+        }
+    }
     derived.max(declared)
+}
+
+/// Why policy allowed an action. The reason is part of the audit trail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AllowReason {
+    /// An active grant authorized this exact command.
+    GrantUsed,
+    /// A flock allowlist rule covered the command.
+    RuleUsed,
+    /// The command only reads inside the declared fence.
+    ReadScope,
+    /// The command writes inside the declared fence.
+    WriteScope,
+}
+
+impl AllowReason {
+    /// Canonical stored word used in messages and audit.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::GrantUsed => "grant_used",
+            Self::RuleUsed => "rule_used",
+            Self::ReadScope => "read_scope",
+            Self::WriteScope => "write_scope",
+        }
+    }
 }
 
 /// Evaluation result.
@@ -257,8 +463,8 @@ pub fn derive_risk(argv: &[String], declared: RiskClass) -> RiskClass {
 pub enum PolicyOutcome {
     /// Allowed, with an auditable reason.
     Allow {
-        /// `grant_used`, `rule_used`, `read_scope`, `write_scope`.
-        reason: &'static str,
+        /// Typed reason, never a free-form string.
+        reason: AllowReason,
     },
     /// Needs a human decision.
     Gate {
@@ -306,7 +512,7 @@ pub fn evaluate(
         .any(|grant| grant.matches(command, now))
     {
         return PolicyOutcome::Allow {
-            reason: "grant_used",
+            reason: AllowReason::GrantUsed,
         };
     }
     if risk == RiskClass::Destructive || command.kind.is_always_gated() {
@@ -314,15 +520,15 @@ pub fn evaluate(
     }
     if policy.rules.iter().any(|rule| rule.matches(command)) {
         return PolicyOutcome::Allow {
-            reason: "rule_used",
+            reason: AllowReason::RuleUsed,
         };
     }
     match risk {
         RiskClass::Read => PolicyOutcome::Allow {
-            reason: "read_scope",
+            reason: AllowReason::ReadScope,
         },
         RiskClass::Write => PolicyOutcome::Allow {
-            reason: "write_scope",
+            reason: AllowReason::WriteScope,
         },
         RiskClass::Network | RiskClass::Execute => PolicyOutcome::Gate { risk },
         RiskClass::Destructive => PolicyOutcome::Gate { risk },
@@ -359,7 +565,8 @@ mod tests {
             60_000,
         )
         .unwrap();
-        let evidence = crate::chat::gate::CommandEvidence::from_approval(&approval);
+        let evidence =
+            crate::chat::gate::CommandEvidence::shown(approval.id, approval.command.clone());
         approval
             .approve(
                 GrantId::from_ulid(Ulid::new()),
@@ -371,23 +578,90 @@ mod tests {
             .unwrap()
     }
 
-    fn fence() -> Fence {
-        Fence::new("/repo").unwrap()
+    fn fence(root: &std::path::Path) -> Fence {
+        Fence::new(root.display().to_string()).unwrap()
+    }
+
+    fn exec_in(cwd: &std::path::Path, argv: &[&str]) -> ActionCommand {
+        ActionCommand::new(
+            ActionKind::Exec,
+            argv.iter().map(|arg| (*arg).to_string()).collect(),
+            cwd.display().to_string(),
+            Vec::new(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn fence_is_component_aware() {
-        let fence = fence();
-        assert_eq!(fence.check(&exec(&["true"])), FenceVerdict::Inside);
-        let mut sibling = exec(&["true"]);
-        sibling.cwd = "/repo2".into();
-        assert_eq!(fence.check(&sibling), FenceVerdict::Outside);
-        let mut escape = exec(&["true"]);
-        escape.cwd = "/repo/../etc".into();
+        let root = tempfile::tempdir().unwrap();
+        let sibling = tempfile::tempdir().unwrap();
+        let fence = fence(root.path());
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["true"])),
+            FenceVerdict::Inside
+        );
+
+        let mut outside = exec_in(root.path(), &["true"]);
+        outside.cwd = sibling.path().display().to_string();
+        assert_eq!(fence.check(&outside), FenceVerdict::Outside);
+
+        let mut escape = exec_in(root.path(), &["true"]);
+        escape.cwd = format!("{}/../etc", root.path().display());
         assert_eq!(fence.check(&escape), FenceVerdict::Outside);
-        let mut relative = exec(&["true"]);
+
+        let mut relative = exec_in(root.path(), &["true"]);
         relative.cwd = "repo".into();
         assert_eq!(fence.check(&relative), FenceVerdict::Outside);
+    }
+
+    #[test]
+    fn fence_resolves_symlinks_in_cwd_argv_and_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(outside.path().join("secret")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+        let fence = fence(root.path());
+
+        let mut via_link = exec_in(root.path(), &["true"]);
+        via_link.cwd = root.path().join("link").display().to_string();
+        assert_eq!(
+            fence.check(&via_link),
+            FenceVerdict::Outside,
+            "a cwd symlink must not escape the root"
+        );
+
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "link/secret"])),
+            FenceVerdict::Outside,
+            "an argv path through a symlink must be resolved"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "inside/file"])),
+            FenceVerdict::Inside
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "/etc/passwd"])),
+            FenceVerdict::Outside
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "../escape"])),
+            FenceVerdict::Outside
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "--out=link/secret"])),
+            FenceVerdict::Outside
+        );
+
+        let mut paths = exec_in(root.path(), &["true"]);
+        paths.paths = vec!["file:/etc/passwd".into()];
+        assert_eq!(fence.check(&paths), FenceVerdict::Outside);
+        paths.paths = vec!["branch:fix/retry".into(), "file:inside/x".into()];
+        assert_eq!(
+            fence.check(&paths),
+            FenceVerdict::Inside,
+            "branch labels are not filesystem paths"
+        );
     }
 
     #[test]
@@ -426,7 +700,7 @@ mod tests {
         assert_eq!(
             evaluate(&command, RiskClass::Read, &inside, &policy, now),
             PolicyOutcome::Allow {
-                reason: "read_scope"
+                reason: AllowReason::ReadScope
             }
         );
         assert_eq!(
@@ -463,7 +737,7 @@ mod tests {
                 Timestamp::from_millis(20)
             ),
             PolicyOutcome::Allow {
-                reason: "grant_used"
+                reason: AllowReason::GrantUsed
             }
         );
     }
@@ -518,6 +792,31 @@ mod tests {
     }
 
     #[test]
+    fn shell_wrappers_cannot_hide_a_destructive_command() {
+        for argv in [
+            argv(&["bash", "-c", "rm -rf /tmp/pasture"]),
+            argv(&["sh", "-c", "git push origin main"]),
+            argv(&["sudo", "bash", "-c", "rm -rf /tmp/pasture"]),
+            argv(&["env", "-i", "PATH=/bin", "bash", "-c", "rm -rf /"]),
+            argv(&["bash", "-lc", "chmod 777 /etc/shadow"]),
+        ] {
+            assert_eq!(
+                derive_risk(&argv, RiskClass::Read),
+                RiskClass::Destructive,
+                "{argv:?}"
+            );
+        }
+        assert_eq!(
+            derive_risk(&argv(&["bash", "-c", "cargo test"]), RiskClass::Read),
+            RiskClass::Execute
+        );
+        assert_eq!(
+            derive_risk(&argv(&["bash", "script.sh"]), RiskClass::Read),
+            RiskClass::Execute
+        );
+    }
+
+    #[test]
     fn action_kind_is_derived_from_argv() {
         assert_eq!(
             derive_action_kind(&argv(&["git", "push"]), ActionKind::Exec),
@@ -558,7 +857,7 @@ mod tests {
                 Timestamp::from_millis(20)
             ),
             PolicyOutcome::Allow {
-                reason: "grant_used"
+                reason: AllowReason::GrantUsed
             }
         );
     }

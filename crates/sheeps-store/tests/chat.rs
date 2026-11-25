@@ -352,7 +352,7 @@ fn gate_approval_issues_grant_and_chained_audit() {
                 approval_id,
                 scope: DecisionScope::Once,
                 decided_by: "tester".into(),
-                evidence: CommandEvidence::from_approval(&stored),
+                evidence: CommandEvidence::shown(stored.id, stored.command.clone()),
                 note: None,
                 decided_at: ts(4),
             },
@@ -425,7 +425,7 @@ fn gate_denied_without_grant_and_gate_expired() {
             DenyChatApproval {
                 approval_id,
                 decided_by: "tester".into(),
-                evidence: CommandEvidence::from_approval(&stored),
+                evidence: CommandEvidence::shown(stored.id, stored.command.clone()),
                 note: Some("not now".into()),
                 decided_at: ts(3),
             },
@@ -491,7 +491,7 @@ fn grant_does_not_apply_to_changed_command() {
         600_000,
     )
     .unwrap();
-    let evidence = CommandEvidence::from_approval(&approval);
+    let evidence = CommandEvidence::shown(approval.id, approval.command.clone());
     let outcome = {
         let approval_id = approval.id;
         store
@@ -602,7 +602,7 @@ fn grant_is_consumed_once_by_a_turn() {
         600_000,
     )
     .unwrap();
-    let evidence = CommandEvidence::from_approval(&approval);
+    let evidence = CommandEvidence::shown(approval.id, approval.command.clone());
     let approval_id = approval.id;
     store
         .request_chat_approval(
@@ -745,5 +745,144 @@ fn closed_turn_rejects_new_outcome() {
         store
             .finish_chat_turn(turn, TurnOutcome::Failed, None, None, ts(6))
             .is_err()
+    );
+}
+
+fn turn_approval(
+    store: &mut Store,
+    session: SessionId,
+    turn: TurnId,
+    now: u64,
+) -> (ChatApprovalId, ActionCommand) {
+    let command = ActionCommand::new(
+        ActionKind::Exec,
+        vec!["cargo".into(), "test".into()],
+        "/repo",
+        Vec::new(),
+    )
+    .unwrap();
+    let approval = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session,
+        Some(turn),
+        command.clone(),
+        RiskClass::Execute,
+        None,
+        "policy-1",
+        ts(now),
+        600_000,
+    )
+    .unwrap();
+    let approval_id = approval.id;
+    store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(now),
+        )
+        .unwrap();
+    (approval_id, command)
+}
+
+#[test]
+fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "cargo test", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let turn = turn_for(&mut store, session, item, 4);
+    let (approval_id, command) = turn_approval(&mut store, session, turn, 5);
+    let stored = store.chat_approval(approval_id).unwrap();
+    let evidence = CommandEvidence::shown(stored.id, stored.command.clone());
+    let outcome = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Turn,
+                decided_by: "tester".into(),
+                evidence,
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        )
+        .unwrap();
+    let grant = outcome.grant.unwrap();
+    assert_eq!(grant.turn_id, Some(turn), "the grant records its binding");
+    assert_eq!(grant.used_turn_id, None);
+
+    let other = TurnId::from_ulid(Ulid::new());
+    assert!(
+        store
+            .consume_grant_for("test-flock", session, &command, other, ts(7))
+            .unwrap()
+            .is_none(),
+        "another turn cannot spend a bound grant"
+    );
+    let consumed = store
+        .consume_grant_for("test-flock", session, &command, turn, ts(8))
+        .unwrap()
+        .expect("the bound turn can spend it");
+    assert_eq!(consumed.used_turn_id, Some(turn));
+}
+
+#[test]
+fn ending_a_turn_cancels_the_gates_it_was_waiting_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "cargo test", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let turn = turn_for(&mut store, session, item, 4);
+    let (approval_id, _) = turn_approval(&mut store, session, turn, 5);
+    assert_eq!(
+        store.get_chat_session(session).unwrap().state,
+        SessionState::Gate
+    );
+
+    store
+        .finish_chat_turn(
+            turn,
+            TurnOutcome::Unknown,
+            None,
+            Some("terminal_lost"),
+            ts(6),
+        )
+        .unwrap();
+    let cancelled = store.chat_approval(approval_id).unwrap();
+    assert_eq!(cancelled.state, sheeps_core::chat::GateState::Cancelled);
+    assert_eq!(
+        cancelled.decision_note.as_deref(),
+        Some("turn ended before decision")
+    );
+    assert_ne!(
+        store.get_chat_session(session).unwrap().state,
+        SessionState::Gate,
+        "a cancelled gate no longer holds the session"
+    );
+}
+
+#[test]
+fn boot_reconciliation_cancels_gates_of_an_already_closed_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "cargo test", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let turn = turn_for(&mut store, session, item, 4);
+    store
+        .finish_chat_turn(turn, TurnOutcome::Unknown, None, Some("crash"), ts(5))
+        .unwrap();
+    // Simulates a gate written before turn-end cancellation existed.
+    let (approval_id, _) = turn_approval(&mut store, session, turn, 6);
+    store.reconcile_chat(ts(7)).unwrap();
+    let cancelled = store.chat_approval(approval_id).unwrap();
+    assert_eq!(cancelled.state, sheeps_core::chat::GateState::Cancelled);
+    assert_eq!(
+        cancelled.decision_note.as_deref(),
+        Some("turn already closed")
     );
 }

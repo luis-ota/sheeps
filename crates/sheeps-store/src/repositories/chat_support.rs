@@ -35,7 +35,8 @@ pub(crate) const APPROVAL_COLUMNS: &str = "id, session_id, turn_id, action_kind,
      requested_at_ms, expires_at_ms, decided_at_ms, decided_by, decision_note";
 
 pub(crate) const GRANT_COLUMNS: &str = "id, approval_id, session_id, scope, command_hash, \
-     paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms, used_at_ms, used_turn_id";
+     paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms, used_at_ms, used_turn_id, \
+     turn_id";
 
 pub(crate) fn corrupt<E>(error: E) -> rusqlite::Error
 where
@@ -196,6 +197,10 @@ pub(crate) fn map_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
         used_at: row.get::<_, Option<i64>>(10)?.map(ts),
         used_turn_id: row
             .get::<_, Option<String>>(11)?
+            .map(|raw| parse_turn(&raw).map_err(corrupt))
+            .transpose()?,
+        turn_id: row
+            .get::<_, Option<String>>(12)?
             .map(|raw| parse_turn(&raw).map_err(corrupt))
             .transpose()?,
     })

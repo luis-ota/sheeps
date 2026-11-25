@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sheeps_core::chat::{
-    AckEvidence, AckKind, AdapterError, AdapterErrorClass, AdapterHealth, ChatAdapter,
-    DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, InterruptMode, Manifest, StreamMode,
-    TerminalBinding, TurnEndMode, TurnState,
+    AckEvidence, AckKind, AdapterError, AdapterErrorClass, AdapterHealth, AdapterObservation,
+    ChatAdapter, DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, InterruptMode, Manifest,
+    StreamMode, TerminalBinding, TurnEndMode, TurnState,
 };
 use sheeps_core::time::Timestamp;
 
@@ -99,7 +99,9 @@ impl SandboxConfig {
         for (key, value) in environment {
             wrapped.push(format!("{key}={value}"));
         }
-        wrapped.push("--".to_owned());
+        // `env [-i] [name=value]... utility [argument]...`: an explicit `--`
+        // before the assignments is not portable, so the assignments go
+        // straight after `-i` and the program follows them.
         wrapped.extend(argv.iter().cloned());
         wrapped
     }
@@ -341,11 +343,11 @@ impl ChatAdapter for HerdrChatAdapter {
         }
     }
 
-    fn observe(&mut self, binding: &TerminalBinding, nonce: &str) -> TurnState {
+    fn observe(&mut self, binding: &TerminalBinding, nonce: &str) -> AdapterObservation {
         let Some(expected_turn) = self.sent.get(nonce).copied() else {
             // No delivery of this nonce was accepted by this adapter process;
             // the observation cannot be attributed to the open turn.
-            return TurnState::Unknown;
+            return AdapterObservation::State(TurnState::Unknown);
         };
         let terminal = TerminalRef {
             core_id: binding.core_id.clone(),
@@ -354,29 +356,33 @@ impl ChatAdapter for HerdrChatAdapter {
         };
         let record = match self.runtime.block_on(self.port.get(&terminal)) {
             Ok(record) => record,
-            Err(HerdrError::UnknownTerminal(_)) => return TurnState::Unknown,
-            Err(_) => return TurnState::Unknown,
+            // A missing terminal or a broken channel means the adapter can no
+            // longer observe this session; the turn must close immediately.
+            Err(_) => return AdapterObservation::Lost,
         };
         if record.turn != expected_turn {
             // A later write opened another turn for the terminal; this nonce
             // can no longer prove what happened.
-            return TurnState::Unknown;
+            return AdapterObservation::State(TurnState::Unknown);
         }
         if record.state == TerminalState::Finished {
             // Exit code is evidence, never a verdict.
-            return TurnState::Unknown;
+            return AdapterObservation::Exited {
+                code: record.exit_code,
+            };
         }
         if record.state != TerminalState::Live {
-            return TurnState::Unknown;
+            return AdapterObservation::State(TurnState::Unknown);
         }
-        match status_of(&record) {
+        let state = match status_of(&record) {
             Some(TerminalStatus::Working) => TurnState::Running,
             // `done` is the provider's explicit declaration; `idle` is not.
             Some(TerminalStatus::Done) => TurnState::Succeeded,
             Some(TerminalStatus::Blocked) => TurnState::WaitingHuman,
             Some(TerminalStatus::Error) => TurnState::Failed,
             Some(TerminalStatus::Idle) | Some(TerminalStatus::Unknown) | None => TurnState::Unknown,
-        }
+        };
+        AdapterObservation::State(state)
     }
 
     fn read_tail(&mut self, binding: &TerminalBinding, lines: u64) -> Result<String, AdapterError> {
@@ -428,7 +434,47 @@ mod tests {
         assert_eq!(argv[0], "env");
         assert_eq!(argv[1], "-i");
         assert!(argv.contains(&format!("PATH={}", environment["PATH"])));
-        assert_eq!(argv[argv.len() - 2], "--");
+        assert!(!argv.iter().any(|token| token == "--"));
         assert_eq!(argv[argv.len() - 1], "opencode");
+    }
+
+    #[test]
+    fn sandbox_argv_actually_executes_with_a_cleared_environment() {
+        use std::collections::BTreeMap;
+
+        let sandbox = SandboxConfig {
+            prefix: vec!["env".into(), "-i".into()],
+            env_allowlist: vec!["PATH".into(), "SHEEPS_TEST_ONLY".into()],
+        };
+        let environment = BTreeMap::from([
+            (
+                "PATH".to_owned(),
+                "/usr/local/bin:/usr/bin:/bin:/bin".to_owned(),
+            ),
+            ("SHEEPS_TEST_ONLY".to_owned(), "injected".to_owned()),
+        ]);
+        let argv = sandbox.argv(
+            &[
+                "sh".into(),
+                "-c".into(),
+                r#"printf '%s|%s|%s' "$SHEEPS_TEST_ONLY" "${HOME-unset}" "${PATH-unset}""#
+                    .to_owned(),
+            ],
+            &environment,
+        );
+        let output = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .expect("the constructed argv must execute");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "injected|unset|/usr/local/bin:/usr/bin:/bin:/bin",
+            "only allowlisted variables survive `env -i`"
+        );
     }
 }

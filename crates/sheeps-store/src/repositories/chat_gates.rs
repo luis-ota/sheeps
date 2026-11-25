@@ -15,7 +15,7 @@ use ulid::Ulid;
 use super::chat_sessions::get_session;
 use super::chat_support::{
     APPROVAL_COLUMNS, GRANT_COLUMNS, append_audit, gate_error, insert_event, map_approval,
-    map_grant, ms, next_seq, parse_approval, parse_session, refresh_session_state,
+    map_grant, ms, next_seq, parse_approval, parse_session, parse_turn, refresh_session_state,
 };
 use crate::StoreError;
 use crate::chat_model::{
@@ -72,6 +72,136 @@ fn ensure_same_flock(
         ));
     }
     Ok(())
+}
+
+/// A pending gate selected for cancellation.
+struct PendingGate {
+    approval: ChatApprovalId,
+    session: SessionId,
+    turn: Option<TurnId>,
+}
+
+/// Pending gates selected by the given query, with the data needed to emit the
+/// cancellation event and audit record.
+fn pending_gates(
+    transaction: &rusqlite::Transaction<'_>,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<PendingGate>, StoreError> {
+    let mut statement = transaction.prepare(sql).map_err(StoreError::from_sqlite)?;
+    let rows = statement
+        .query_map(params, |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(StoreError::from_sqlite)?;
+    let mut gates = Vec::new();
+    for row in rows {
+        let (raw_approval, raw_session, raw_turn) = row.map_err(StoreError::from_sqlite)?;
+        gates.push(PendingGate {
+            approval: parse_approval(&raw_approval)?,
+            session: parse_session(&raw_session)?,
+            turn: raw_turn.map(|raw| parse_turn(&raw)).transpose()?,
+        });
+    }
+    Ok(gates)
+}
+
+/// Cancels pending gates and emits one event and one audit record per gate.
+/// The note explains why the human can no longer decide them.
+fn cancel_pending_gates(
+    transaction: &rusqlite::Transaction<'_>,
+    gates: Vec<PendingGate>,
+    note: &str,
+    now: Timestamp,
+) -> Result<u32, StoreError> {
+    let mut count = 0;
+    for PendingGate {
+        approval,
+        session,
+        turn,
+    } in gates
+    {
+        let changed = transaction.execute(
+            "UPDATE chat_approvals SET state = 'cancelled', decided_at_ms = ?2,
+                 decision_note = ?3
+             WHERE id = ?1 AND state = 'pending'",
+            rusqlite::params![approval.to_string(), ms(now), note],
+        )?;
+        if changed == 0 {
+            continue;
+        }
+        let seq = next_seq(transaction, session, now)?;
+        insert_event(
+            transaction,
+            sheeps_core::chat::ChatEventId::from_ulid(Ulid::new()),
+            session,
+            seq,
+            "approval.cancelled",
+            &serde_json::json!({
+                "approval_id": approval.to_string(),
+                "turn_id": turn.map(|turn| turn.to_string()),
+                "reason": note,
+            }),
+            now,
+        )?;
+        append_audit(
+            transaction,
+            format!("aud_{}", Ulid::new()),
+            now,
+            "system",
+            None,
+            "approval.cancelled",
+            &serde_json::json!({
+                "session_id": session.to_string(),
+                "approval_id": approval.to_string(),
+                "turn_id": turn.map(|turn| turn.to_string()),
+                "reason": note,
+            }),
+        )?;
+        refresh_session_state(transaction, session, now)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Cancels the pending gates a turn is waiting on. Called when that turn ends,
+/// so a gate never outlives the action window it belongs to.
+pub(crate) fn cancel_pending_gates_for_turn(
+    transaction: &rusqlite::Transaction<'_>,
+    turn: TurnId,
+    now: Timestamp,
+) -> Result<u32, StoreError> {
+    let gates = pending_gates(
+        transaction,
+        "SELECT id, session_id, turn_id FROM chat_approvals
+         WHERE state = 'pending' AND turn_id = ?1",
+        &[&turn.to_string()],
+    )?;
+    cancel_pending_gates(transaction, gates, "turn ended before decision", now)
+}
+
+/// Cancels pending gates whose turn is already closed. Covers rows written
+/// before the turn-end cancellation existed as well as a crash between the two
+/// updates.
+pub(crate) fn cancel_orphaned_turn_gates(
+    transaction: &rusqlite::Transaction<'_>,
+    now: Timestamp,
+) -> Result<u32, StoreError> {
+    let gates = pending_gates(
+        transaction,
+        "SELECT id, session_id, turn_id FROM chat_approvals
+         WHERE state = 'pending' AND turn_id IS NOT NULL
+         AND turn_id IN (
+             SELECT id FROM turns
+             WHERE state NOT IN ('pending', 'running', 'waiting_human')
+         )",
+        &[],
+    )?;
+    cancel_pending_gates(transaction, gates, "turn already closed", now)
 }
 
 impl Store {
@@ -179,8 +309,8 @@ impl Store {
         transaction.execute(
             "INSERT INTO grants(id, flock_id, session_id, approval_id, scope, command_hash,
                  paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms,
-                 used_at_ms, used_turn_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, NULL)",
+                 used_at_ms, used_turn_id, turn_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, NULL, ?11)",
             rusqlite::params![
                 grant.id.to_string(),
                 flock_id,
@@ -191,7 +321,8 @@ impl Store {
                 json_text(&grant.paths)?,
                 grant.issued_by,
                 ms(grant.issued_at),
-                ms(grant.expires_at)
+                ms(grant.expires_at),
+                grant.turn_id.map(|turn| turn.to_string())
             ],
         )?;
         let seq = next_seq(&transaction, approval.session_id, decision.decided_at)?;
@@ -367,10 +498,13 @@ impl Store {
             .hash()
             .map_err(|_| StoreError::InvalidValue("command hash".to_owned()))?;
         let transaction = self.transaction()?;
+        // A `turn` grant is only eligible in the turn it was bound to; the
+        // domain `consume` repeats the check after the row is loaded.
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND command_hash = ?2
              AND revoked_at_ms IS NULL AND used_at_ms IS NULL AND expires_at_ms > ?3
              AND (session_id = ?4 OR scope = 'flock')
+             AND (scope <> 'turn' OR turn_id = ?5)
              ORDER BY issued_at_ms LIMIT 1"
         );
         let Some(mut record) = super::find_optional(
@@ -381,6 +515,7 @@ impl Store {
                 &hash.to_string(),
                 &ms(now),
                 &session.to_string(),
+                &turn.to_string(),
             ],
             map_grant,
         )?

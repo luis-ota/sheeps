@@ -1,7 +1,7 @@
-//! Crash real: o processo morre entre transações e a reabertura reconcilia.
+//! Real crash: the process dies between transactions and reopening reconciles.
 //!
-//! O ponto de morte é escolhido pelo envio do modo; o processo filho usa o
-//! próprio binário de teste. Nenhum reenvio automático é observado.
+//! The death point comes from the mode environment variable; the child process
+//! uses the test binary itself. No automatic resend is ever observed.
 
 mod common;
 

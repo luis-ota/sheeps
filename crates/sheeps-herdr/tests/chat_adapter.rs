@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sheeps_core::chat::{
-    AckKind, AdapterHealth, ChatAdapter, DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest,
-    QueueItemId, SessionId, TerminalBinding, TurnId, TurnState,
+    AckKind, AdapterHealth, AdapterObservation, ChatAdapter, DeliveryEnvelope, DeliveryReceipt,
+    EnsureTerminalRequest, QueueItemId, SessionId, TerminalBinding, TurnId, TurnState,
 };
 use sheeps_herdr::chat::{ChatAdapterConfig, HerdrChatAdapter};
 use sheeps_herdr::model::{
@@ -27,7 +27,9 @@ struct FakeState {
     started: Option<bool>,
     status: Option<TerminalStatus>,
     exited: Option<i32>,
+    finished: bool,
     fail_spawn: bool,
+    lost: bool,
     turn: u64,
 }
 
@@ -44,7 +46,7 @@ impl FakePort {
     fn record(&self) -> TerminalRecord {
         let state = self.state.lock().unwrap();
         let turn = state.turn;
-        let terminal_state = if state.exited.is_some() {
+        let terminal_state = if state.finished || state.exited.is_some() {
             TerminalState::Finished
         } else {
             TerminalState::Live
@@ -82,7 +84,7 @@ impl FakePort {
             cols: 120,
             rows: 40,
             created_ms: 1,
-            finished_ms: state.exited.map(|_| 2),
+            finished_ms: (state.finished || state.exited.is_some()).then_some(2),
             status_ms: Some(2),
             screen: "exact".into(),
             argv: vec!["fake".into()],
@@ -106,7 +108,10 @@ impl HerdrPort for FakePort {
         Ok(TerminalRef::local("core-1", "t1"))
     }
 
-    async fn get(&self, _terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError> {
+    async fn get(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError> {
+        if self.state.lock().unwrap().lost {
+            return Err(HerdrError::UnknownTerminal(terminal.clone()));
+        }
         Ok(self.record())
     }
 
@@ -260,15 +265,30 @@ fn observation_does_not_invent_completion() {
     let binding = adapter.ensure_terminal(request()).unwrap();
     let _ = adapter.send(&binding, &envelope());
     port.state.lock().unwrap().status = Some(TerminalStatus::Working);
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::Running);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Running)
+    );
     port.state.lock().unwrap().status = Some(TerminalStatus::Done);
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::Succeeded);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Succeeded)
+    );
     port.state.lock().unwrap().status = Some(TerminalStatus::Idle);
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::Unknown);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Unknown)
+    );
     port.state.lock().unwrap().status = Some(TerminalStatus::Blocked);
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::WaitingHuman);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::WaitingHuman)
+    );
     port.state.lock().unwrap().status = Some(TerminalStatus::Error);
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::Failed);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Failed)
+    );
 }
 
 #[test]
@@ -279,15 +299,18 @@ fn observation_requires_the_sent_nonce_and_turn() {
     port.state.lock().unwrap().status = Some(TerminalStatus::Done);
     assert_eq!(
         adapter.observe(&binding, "never_sent"),
-        TurnState::Unknown,
+        AdapterObservation::State(TurnState::Unknown),
         "an observation without an accepted delivery proves nothing"
     );
     let _ = adapter.send(&binding, &envelope());
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::Succeeded);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Succeeded)
+    );
     port.state.lock().unwrap().turn = 7;
     assert_eq!(
         adapter.observe(&binding, "n_test"),
-        TurnState::Unknown,
+        AdapterObservation::State(TurnState::Unknown),
         "a later turn invalidates the correlation"
     );
 }
@@ -303,7 +326,42 @@ fn exit_zero_is_not_success() {
         state.exited = Some(0);
         state.status = None;
     }
-    assert_eq!(adapter.observe(&binding, "n_test"), TurnState::Unknown);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::Exited { code: Some(0) },
+        "an exit code is evidence, never a verdict"
+    );
+}
+
+#[test]
+fn exit_without_a_code_is_still_an_exit() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    let binding = adapter.ensure_terminal(request()).unwrap();
+    let _ = adapter.send(&binding, &envelope());
+    {
+        let mut state = port.state.lock().unwrap();
+        state.finished = true;
+        state.exited = None;
+        state.status = None;
+    }
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::Exited { code: None }
+    );
+}
+
+#[test]
+fn a_missing_terminal_is_a_lost_observation() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    let binding = adapter.ensure_terminal(request()).unwrap();
+    let _ = adapter.send(&binding, &envelope());
+    port.state.lock().unwrap().lost = true;
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::Lost
+    );
 }
 
 #[test]

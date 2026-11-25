@@ -165,27 +165,41 @@ fn header_line(active: &ActiveView, plain: bool, compact: bool) -> Line<'static>
     Line::from(Span::styled(text, accent(plain, Color::White)))
 }
 
+/// Every line that carries the exact command, its cwd and its affected paths.
+/// The same text is drawn and checked before a decision is proven possible.
+fn gate_command_lines(gate: &super::view::GateView) -> Vec<String> {
+    let mut lines = vec![
+        format!("$ {}", gate.command.display()),
+        format!(
+            "{} · risk: {} · expires in {}",
+            gate.command.cwd, gate.risk, gate.expires_in
+        ),
+    ];
+    if let Some(reason) = &gate.reason {
+        lines.push(format!("reason: {reason}"));
+    }
+    if !gate.command.paths.is_empty() {
+        lines.push(format!("touches: {}", gate.command.paths.join(", ")));
+    }
+    lines
+}
+
 fn gate_lines(
     active: &ActiveView,
     gate: &super::view::GateView,
     plain: bool,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![
-        Line::from(format!("$ {}", gate.command)),
-        Line::from(Span::styled(
-            format!(
-                "{} · risk: {} · expires in {}",
-                gate.cwd, gate.risk, gate.expires_in
-            ),
-            muted(plain),
-        )),
-    ];
-    if let Some(reason) = &gate.reason {
-        lines.push(Line::from(format!("reason: {reason}")));
-    }
-    if !gate.paths.is_empty() {
-        lines.push(Line::from(format!("touches: {}", gate.paths.join(", "))));
-    }
+    let mut lines: Vec<Line<'static>> = gate_command_lines(gate)
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| {
+            if index == 1 {
+                Line::from(Span::styled(text, muted(plain)))
+            } else {
+                Line::from(text)
+            }
+        })
+        .collect();
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "[a] approve once   [t] this turn   [f] this flock   [d] deny",
@@ -436,14 +450,24 @@ pub fn draw(
     let timeline_area = chunks[1];
     let input_area = chunks[2];
     let hint_area = chunks[3];
+    // The proof exists only when every command line was drawn whole: the argv,
+    // the cwd, the risk/expiry line and the affected paths. A truncated line
+    // means the human did not see the command, so no decision is possible.
     let visible_gate = snapshot.active.gate.as_ref().and_then(|gate| {
-        let command = format!("$ {}", gate.command);
-        (ui.mode == Mode::Gate
-            && input_area.height >= 3
-            && command.is_ascii()
-            && !command.chars().any(char::is_control)
-            && command.len() <= usize::from(input_area.width.saturating_sub(2)))
-        .then(|| gate.evidence.clone())
+        if ui.mode != Mode::Gate {
+            return None;
+        }
+        let inner_width = usize::from(input_area.width.saturating_sub(2));
+        let inner_height = usize::from(input_area.height.saturating_sub(2));
+        let lines = gate_command_lines(gate);
+        let fits = lines.len() <= inner_height
+            && lines.iter().all(|text| {
+                // `Line::width` is the same width ratatui uses to draw, so a
+                // proof is only emitted for text that really fits whole.
+                !text.chars().any(char::is_control)
+                    && Line::from(text.as_str()).width() <= inner_width
+            });
+        fits.then(|| sheeps_core::chat::CommandEvidence::shown(gate.id, gate.command.clone()))
     });
 
     frame.render_widget(
@@ -553,6 +577,7 @@ mod tests {
     use crate::chat::view::{ActiveView, GateView, Metric, QueueRow, RenderMessage, RenderPart};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use sheeps_core::chat::{ActionCommand, ActionKind, ChatApprovalId};
 
     fn snapshot() -> ChatSnapshot {
         let active = ActiveView {
@@ -604,17 +629,8 @@ mod tests {
         }
     }
 
-    fn test_evidence() -> sheeps_core::chat::CommandEvidence {
-        sheeps_core::chat::CommandEvidence::shown(
-            sheeps_core::chat::ChatApprovalId::from_ulid(ulid::Ulid::new()),
-            sheeps_core::chat::ActionCommand::new(
-                sheeps_core::chat::ActionKind::Exec,
-                vec!["true".into()],
-                "/repo",
-                Vec::new(),
-            )
-            .unwrap(),
-        )
+    fn test_command(argv: Vec<String>, cwd: &str, paths: Vec<String>) -> ActionCommand {
+        ActionCommand::new(ActionKind::Exec, argv, cwd, paths).unwrap()
     }
 
     fn ui(mode: Mode) -> UiState {
@@ -663,19 +679,20 @@ mod tests {
         snap.active.gate_count = 1;
         snap.active.state = sheeps_core::chat::SessionState::Gate;
         snap.active.gate = Some(GateView {
-            id: "appr_x".into(),
-            evidence: test_evidence(),
-            command: "git push origin fix/retry".into(),
-            cwd: "/dev/sheeps".into(),
+            id: ChatApprovalId::from_ulid(ulid::Ulid::new()),
+            command: test_command(
+                vec!["git".into(), "push".into(), "origin".into()],
+                "/dev/sheeps",
+                vec!["branch:fix/retry".into()],
+            ),
             risk: "network".into(),
             reason: Some("tests passed".into()),
-            paths: vec!["branch:fix/retry".into()],
             expires_in: "8m".into(),
             index: 1,
             total: 1,
         });
         let text = render_at(80, 24, &ui(Mode::Gate), &snap);
-        assert!(text.contains("gate appr_x"));
+        assert!(text.contains(&format!("gate {}", snap.active.gate.as_ref().unwrap().id)));
         assert!(text.contains("approve once"));
         assert!(!text.contains("compose"));
     }
@@ -684,13 +701,10 @@ mod tests {
     fn gate_decision_requires_a_fully_visible_command() {
         let mut snap = snapshot();
         snap.active.gate = Some(GateView {
-            id: "appr_x".into(),
-            evidence: test_evidence(),
-            command: "x".repeat(100),
-            cwd: "/repo".into(),
+            id: ChatApprovalId::from_ulid(ulid::Ulid::new()),
+            command: test_command(vec!["x".repeat(100)], "/repo", Vec::new()),
             risk: "execute".into(),
             reason: None,
-            paths: Vec::new(),
             expires_in: "1m".into(),
             index: 1,
             total: 1,
@@ -702,7 +716,8 @@ mod tests {
             .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
             .unwrap();
         assert_eq!(visible, None);
-        snap.active.gate.as_mut().unwrap().command = "[\"git\",\"status\"]".into();
+        snap.active.gate.as_mut().unwrap().command =
+            test_command(vec!["git".into(), "status".into()], "/repo", Vec::new());
         terminal
             .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
             .unwrap();
@@ -711,6 +726,41 @@ mod tests {
             .draw(|frame| visible = draw(&snap, &ui(Mode::Help), frame))
             .unwrap();
         assert_eq!(visible, None);
+    }
+
+    #[test]
+    fn gate_evidence_requires_the_cwd_and_paths_lines_to_fit() {
+        let mut snap = snapshot();
+        snap.active.gate = Some(GateView {
+            id: ChatApprovalId::from_ulid(ulid::Ulid::new()),
+            command: test_command(
+                vec!["git".into(), "push".into()],
+                "/repo",
+                vec![format!("file:{}", "p".repeat(120))],
+            ),
+            risk: "execute".into(),
+            reason: None,
+            expires_in: "1m".into(),
+            index: 1,
+            total: 1,
+        });
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut visible = None;
+        terminal
+            .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
+            .unwrap();
+        assert_eq!(
+            visible, None,
+            "a paths line that does not fit leaves the command unseen"
+        );
+
+        snap.active.gate.as_mut().unwrap().command =
+            test_command(vec!["git".into(), "push".into()], "/repo", Vec::new());
+        terminal
+            .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
+            .unwrap();
+        assert!(visible.is_some());
     }
 
     #[test]

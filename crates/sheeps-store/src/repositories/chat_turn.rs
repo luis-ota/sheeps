@@ -31,6 +31,10 @@ pub(crate) fn close_turn(
          WHERE id = ?1 AND state IN ('pending', 'running', 'waiting_human')",
         rusqlite::params![turn.id.to_string(), state.word(), ms(now), error_class],
     )?;
+    // A gate belongs to the turn that asked for the action. Once that turn is
+    // closed the human can no longer authorize it, so it is cancelled instead
+    // of staying visible and decidable.
+    super::chat_gates::cancel_pending_gates_for_turn(transaction, turn.id, now)?;
     Ok(())
 }
 

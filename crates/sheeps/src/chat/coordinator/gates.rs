@@ -6,8 +6,8 @@
 
 use sheeps_core::chat::policy::{derive_action_kind, derive_risk};
 use sheeps_core::chat::{
-    ActionCommand, AdapterSupport, ChatApproval, ChatApprovalId, CommandEvidence, DecisionKey,
-    FenceVerdict, PolicyOutcome, RiskClass,
+    ActionCommand, AdapterSupport, AllowReason, ChatApproval, ChatApprovalId, CommandEvidence,
+    DecisionKey, FenceVerdict, PolicyOutcome, RiskClass,
 };
 use sheeps_store::chat_model::{DecideChatApproval, DenyChatApproval, NewChatApproval};
 
@@ -37,10 +37,15 @@ impl ChatCoordinator {
             .running_chat_turn(self.session)
             .map_err(|error| format!("turn: {error}"))?;
         let grants = match &open_turn {
-            Some(_) => self
+            Some(turn) => self
                 .store
                 .active_grants(&self.flock_id, Some(self.session), now)
-                .map_err(|error| format!("grants: {error}"))?,
+                .map_err(|error| format!("grants: {error}"))?
+                .into_iter()
+                // A `turn` grant authorizes nothing outside the turn that asked
+                // for the action, even before the store sees the consumption.
+                .filter(|grant| grant.is_available_for(turn.id, now))
+                .collect(),
             // Without an open turn there is nothing to attach a consumed grant
             // to, so grants cannot authorize anything.
             None => Vec::new(),
@@ -58,7 +63,7 @@ impl ChatCoordinator {
                 Ok(ActionGate::Denied(reason))
             }
             PolicyOutcome::Allow { reason } => {
-                if reason == "grant_used" {
+                if reason == AllowReason::GrantUsed {
                     let Some(turn) = open_turn else {
                         return self.deny_without_turn(&command, risk, now);
                     };
@@ -70,7 +75,10 @@ impl ChatCoordinator {
                         return self.deny_without_turn(&command, risk, now);
                     }
                 }
-                self.system_message(&format!("action allowed by policy: {reason}"), None)?;
+                self.system_message(
+                    &format!("action allowed by policy: {}", reason.word()),
+                    None,
+                )?;
                 Ok(ActionGate::Allowed(reason))
             }
             PolicyOutcome::Gate { risk } => {

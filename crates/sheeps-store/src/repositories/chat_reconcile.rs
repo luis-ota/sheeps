@@ -195,6 +195,9 @@ impl Store {
             refresh_state(&transaction, session, now)?;
             report.turns_unknown += 1;
         }
+        // Gates of turns closed in an earlier boot can still be pending when
+        // this sweep starts; cancel them so nothing decidable outlives its turn.
+        super::chat_gates::cancel_orphaned_turn_gates(&transaction, now)?;
         transaction.commit()?;
         Ok(report)
     }

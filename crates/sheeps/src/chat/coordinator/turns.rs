@@ -1,7 +1,8 @@
 //! Turn polling: the adapter observation is the only source of a turn state.
 
-use sheeps_core::chat::{TurnId, TurnOutcome, TurnState};
+use sheeps_core::chat::{AdapterObservation, TurnId, TurnOutcome, TurnState};
 use sheeps_core::time::Timestamp;
+use sheeps_store::chat_model::ChatConnection;
 
 use super::{ChatCoordinator, TURN_TIMEOUT_MS};
 
@@ -25,7 +26,9 @@ impl ChatCoordinator {
                 .and_then(|value| serde_json::from_value(value.clone()).ok());
             let observation = match binding {
                 Some(binding) => self.adapter.observe(&binding, &turn.nonce),
-                None => TurnState::Unknown,
+                // Without a binding there is no terminal to observe; nothing
+                // about the open turn is provable anymore.
+                None => AdapterObservation::Lost,
             };
             let timed_out = turn.started_at.is_some_and(|started| {
                 now.as_millis().saturating_sub(started.as_millis()) > TURN_TIMEOUT_MS
@@ -33,16 +36,16 @@ impl ChatCoordinator {
             let previous_session = self.session;
             self.session = session.id;
             let result = match observation {
-                TurnState::Succeeded => {
+                AdapterObservation::State(TurnState::Succeeded) => {
                     self.finish_turn(turn.id, TurnOutcome::Succeeded, None, None)
                 }
-                TurnState::Failed => {
+                AdapterObservation::State(TurnState::Failed) => {
                     self.finish_turn(turn.id, TurnOutcome::Failed, None, Some("adapter_failed"))
                 }
-                TurnState::Cancelled => {
+                AdapterObservation::State(TurnState::Cancelled) => {
                     self.finish_turn(turn.id, TurnOutcome::Cancelled, None, None)
                 }
-                TurnState::WaitingHuman => {
+                AdapterObservation::State(TurnState::WaitingHuman) => {
                     if self.waiting_notified.insert(turn.id) {
                         match self.store.mark_chat_turn_waiting(turn.id, now) {
                             Ok(()) => self.system_message(
@@ -55,18 +58,45 @@ impl ChatCoordinator {
                         Ok(())
                     }
                 }
-                TurnState::Running | TurnState::Unknown | TurnState::Pending if timed_out => {
+                AdapterObservation::State(
+                    TurnState::Running | TurnState::Unknown | TurnState::Pending,
+                ) if timed_out => {
                     self.finish_turn(turn.id, TurnOutcome::Unknown, None, Some("turn_timeout"))
                 }
-                TurnState::Running | TurnState::Unknown | TurnState::Pending => {
+                AdapterObservation::State(
+                    TurnState::Running | TurnState::Unknown | TurnState::Pending,
+                ) => {
                     // An ack deadline confirms nothing; it only avoids inventing.
                     Ok(())
                 }
+                // The process ended. The code is recorded as evidence, never
+                // translated into success or failure, and the session is gone.
+                AdapterObservation::Exited { code } => {
+                    self.disconnect(session.id, now).and_then(|()| {
+                        self.finish_turn(turn.id, TurnOutcome::Unknown, code, Some("process_exit"))
+                    })
+                }
+                // The terminal or the observation channel is gone; the turn
+                // closes now instead of waiting for a deadline.
+                AdapterObservation::Lost => self.disconnect(session.id, now).and_then(|()| {
+                    self.finish_turn(turn.id, TurnOutcome::Unknown, None, Some("terminal_lost"))
+                }),
             };
             self.session = previous_session;
             result?;
         }
         Ok(())
+    }
+
+    fn disconnect(
+        &mut self,
+        session: sheeps_core::chat::SessionId,
+        now: Timestamp,
+    ) -> Result<(), String> {
+        self.store
+            .set_chat_connection(session, ChatConnection::Disconnected, now)
+            .map(|_| ())
+            .map_err(|error| format!("connection: {error}"))
     }
 
     pub(crate) fn finish_turn(
