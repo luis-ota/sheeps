@@ -7,6 +7,7 @@
 
 mod detect;
 mod prompt;
+pub(crate) mod screen;
 mod write;
 
 use std::fs;

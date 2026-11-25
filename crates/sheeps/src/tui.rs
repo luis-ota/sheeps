@@ -8,16 +8,16 @@
 
 #![allow(dead_code)] // Runtime port interfaces and TUI flows land in stages.
 
-mod animation;
+pub(crate) mod animation;
 mod app;
 mod commands;
 mod herdr_runtime;
 mod input;
 mod leader;
 mod runtime;
-mod sheep;
-mod state;
-mod theme;
+pub(crate) mod sheep;
+pub(crate) mod state;
+pub(crate) mod theme;
 mod ui;
 
 pub mod bench;
@@ -47,12 +47,12 @@ pub use runtime::UnavailableRuntime;
 
 /// Guard RAII: a ordem de drop importa. Mouse, paste e focus são desligados
 /// antes de sair da alternate screen e restaurar o raw mode.
-struct TerminalGuard {
+pub(crate) struct TerminalGuard {
     active: bool,
 }
 
 impl TerminalGuard {
-    fn enter() -> Result<Self, String> {
+    pub(crate) fn enter() -> Result<Self, String> {
         enable_raw_mode().map_err(|error| format!("raw mode: {error}"))?;
         let guard = Self { active: true };
         let mut stdout = io::stdout();
@@ -97,12 +97,12 @@ impl Drop for TerminalGuard {
 
 /// Backend Crossterm com cursor opcional. Ratatui 0.30 consulta a posição após
 /// o draw; o cursor só é visível quando o CLI anexado o expõe.
-struct EmbeddedBackend<W: Write> {
+pub(crate) struct EmbeddedBackend<W: Write> {
     inner: ratatui::backend::CrosstermBackend<W>,
 }
 
 impl<W: Write> EmbeddedBackend<W> {
-    fn new(writer: W) -> Self {
+    pub(crate) fn new(writer: W) -> Self {
         Self {
             inner: ratatui::backend::CrosstermBackend::new(writer),
         }

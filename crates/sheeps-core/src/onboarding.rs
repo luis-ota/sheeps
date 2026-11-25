@@ -21,6 +21,8 @@ pub struct EngineSpec {
     pub binary: &'static str,
     /// Lowercase instruction shown when the engine is missing.
     pub install_hint: &'static str,
+    /// Exact command the human runs to authenticate the engine.
+    pub login_hint: &'static str,
 }
 
 /// Fixed supported order, alphabetical. Used as the final tie-break.
@@ -29,26 +31,31 @@ pub const SUPPORTED_ENGINES: &[EngineSpec] = &[
         id: "aider",
         binary: "aider",
         install_hint: "install the aider cli and add it to path",
+        login_hint: "aider --api-key <key>",
     },
     EngineSpec {
         id: "claude",
         binary: "claude",
         install_hint: "install the claude cli and add it to path",
+        login_hint: "claude login",
     },
     EngineSpec {
         id: "codex",
         binary: "codex",
         install_hint: "install the codex cli and add it to path",
+        login_hint: "codex login",
     },
     EngineSpec {
         id: "gemini",
         binary: "gemini",
         install_hint: "install the gemini cli and add it to path",
+        login_hint: "gemini login",
     },
     EngineSpec {
         id: "opencode",
         binary: "opencode",
         install_hint: "install the opencode cli and add it to path",
+        login_hint: "opencode auth login",
     },
 ];
 
@@ -788,6 +795,7 @@ mod tests {
             assert_eq!(spec.id, spec.id.to_lowercase());
             assert_eq!(spec.binary, spec.binary.to_lowercase());
             assert!(spec.install_hint.chars().all(|ch| !ch.is_uppercase()));
+            assert!(spec.login_hint.chars().all(|ch| !ch.is_uppercase()));
             assert!(is_supported_engine(spec.id));
         }
     }

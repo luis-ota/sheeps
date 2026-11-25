@@ -36,6 +36,18 @@ pub enum Command {
         #[arg(long)]
         scan_history: bool,
     },
+    /// Opens the dedicated first-run screen (onboarding).
+    Onboarding {
+        /// render the final frame directly, without the arrival animation
+        #[arg(long)]
+        no_motion: bool,
+        /// no color, no ornamental unicode and no animation
+        #[arg(long)]
+        plain: bool,
+        /// workspace path; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+    },
     /// Mostra um diagnóstico básico do ambiente (placeholder).
     Doctor,
     /// Abre a TUI interativa (estado vazio até o runtime real conectar).

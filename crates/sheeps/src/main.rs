@@ -22,8 +22,32 @@ async fn main() -> ExitCode {
 
     match cli.command {
         None => {
-            greeting();
-            ExitCode::SUCCESS
+            if onboarding::screen::is_pending() {
+                if !onboarding::screen::is_interactive() {
+                    greeting();
+                    eprintln!(
+                        "first run needs a terminal · run `sheeps onboarding` in a tty or `sheeps init --no-input`"
+                    );
+                    ExitCode::from(3)
+                } else {
+                    let options = onboarding::screen::ScreenOptions::from_flags(false, false, None);
+                    run_onboarding(options).await
+                }
+            } else if onboarding::screen::is_interactive() {
+                run_tui(false).await
+            } else {
+                greeting();
+                ExitCode::SUCCESS
+            }
+        }
+        Some(Command::Onboarding {
+            no_motion,
+            plain,
+            workspace,
+        }) => {
+            let options =
+                onboarding::screen::ScreenOptions::from_flags(no_motion, plain, workspace);
+            run_onboarding(options).await
         }
         Some(Command::Bench {
             samples,
@@ -63,30 +87,45 @@ async fn main() -> ExitCode {
             doctor().await;
             ExitCode::SUCCESS
         }
-        Some(Command::Tui { plain }) => {
-            let options = tui::TuiOptions::from_plain(plain);
-            let runtime = match open_tui_runtime().await {
-                Ok(runtime) => runtime,
-                Err(message) => {
-                    eprintln!("🐑 {message}");
-                    return ExitCode::from(2);
-                }
-            };
-            let run = tokio::task::spawn_blocking(move || {
-                tui::run_with_runtime(Box::new(runtime), options)
-            })
+        Some(Command::Tui { plain }) => run_tui(plain).await,
+    }
+}
+
+/// Runs the onboarding screen on a blocking worker so the terminal stays
+/// responsive to the async runtime's shutdown path.
+async fn run_onboarding(options: onboarding::screen::ScreenOptions) -> ExitCode {
+    let run = tokio::task::spawn_blocking(move || onboarding::screen::run(options)).await;
+    match run {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("🐑 onboarding thread failed: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Opens the real TUI panel (the screen that exists after `setup_done`).
+async fn run_tui(plain: bool) -> ExitCode {
+    let options = tui::TuiOptions::from_plain(plain);
+    let runtime = match open_tui_runtime().await {
+        Ok(runtime) => runtime,
+        Err(message) => {
+            eprintln!("🐑 {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let run =
+        tokio::task::spawn_blocking(move || tui::run_with_runtime(Box::new(runtime), options))
             .await;
-            match run {
-                Ok(Ok(())) => ExitCode::SUCCESS,
-                Ok(Err(msg)) => {
-                    eprintln!("🐑 {msg}");
-                    ExitCode::from(2)
-                }
-                Err(error) => {
-                    eprintln!("🐑 tui thread failed: {error}");
-                    ExitCode::from(2)
-                }
-            }
+    match run {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(msg)) => {
+            eprintln!("🐑 {msg}");
+            ExitCode::from(2)
+        }
+        Err(error) => {
+            eprintln!("🐑 tui thread failed: {error}");
+            ExitCode::from(2)
         }
     }
 }
