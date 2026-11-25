@@ -42,6 +42,10 @@ impl ReaderStore {
         &self.path
     }
 
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
     pub fn health(&self) -> Result<HealthReport, StoreError> {
         health::health(&self.connection)
     }

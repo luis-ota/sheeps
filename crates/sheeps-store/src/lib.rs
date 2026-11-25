@@ -10,6 +10,7 @@ pub mod connection;
 pub mod error;
 pub mod health;
 pub mod idempotency;
+pub mod memory;
 pub mod migrations;
 pub mod model;
 pub mod outbox;
@@ -20,6 +21,7 @@ pub mod writer;
 
 pub use error::StoreError;
 pub use health::HealthReport;
+pub use memory::{DEFAULT_CORE_BUDGET_TOKENS, MemoryProjectionReport};
 pub use model::*;
 pub use reader::{ReaderStore, probe, with_reader};
 pub use validation::Sha256Hash;
