@@ -192,9 +192,9 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
 fn draw_top(app: &App, area: Rect, buf: &mut Buffer) {
     let p = app.palette;
     let mode = match app.mode {
-        super::state::Mode::Navigate => "navegar",
-        super::state::Mode::Observe => "observar",
-        super::state::Mode::Attach => "anexar",
+        super::state::Mode::Navigate => "navigate",
+        super::state::Mode::Observe => "observe",
+        super::state::Mode::Attach => "attach",
     };
     let left = Line::from(vec![
         Span::styled(
@@ -238,13 +238,13 @@ fn draw_status(app: &App, area: Rect, buf: &mut Buffer) {
     let message = if let Some(message) = &app.toast {
         message.as_str()
     } else if app.mode == super::state::Mode::Attach {
-        "ctrl+b comandos · esc/q vão ao cli · ctrl+b esc desanexa"
+        "ctrl+b commands · esc/q go to cli · ctrl+b esc detaches"
     } else if app.runtime_error.is_some() {
-        "runtime indisponível · r tentar novamente · a tui não inventa dados"
+        "runtime unavailable · r retry · the tui does not invent data"
     } else if app.snapshot.connection != ConnectionState::Connected {
-        "conexão instável · r tentar novamente · estados desconhecidos não são sucesso"
+        "unstable connection · r retry · unknown states are not success"
     } else {
-        "↑↓ mover · enter abrir · a anexar · / buscar · ctrl+b comandos · ? ajuda"
+        "↑↓ move · enter open · a attach · / search · ctrl+b commands · ? help"
     };
     let message = if app.options.unicode {
         message.to_lowercase()
@@ -297,7 +297,7 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         p.muted()
     };
     let prompt = if app.search_query.is_empty() {
-        "/ buscar ovelhas".to_owned()
+        "/ search sheep".to_owned()
     } else {
         format!("/ {}", app.search_query.to_lowercase())
     };
@@ -308,11 +308,8 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         layer: HitLayer::Main,
     });
     if app.snapshot.bots.is_empty() {
-        Paragraph::new(Line::from(Span::styled(
-            "  aguardando runtime real",
-            p.muted(),
-        )))
-        .render(list, buf);
+        Paragraph::new(Line::from(Span::styled("  waiting for runtime", p.muted())))
+            .render(list, buf);
         return;
     }
     let rows = sidebar_rows(app);
@@ -426,18 +423,12 @@ fn sidebar_line(app: &App, row: &SidebarRow, selected: bool) -> Line<'static> {
             match section {
                 SidebarSection::Workspaces => {
                     if unicode {
-                        "  pastos"
+                        "  pastures"
                     } else {
                         "  workspaces"
                     }
                 }
-                SidebarSection::Private => {
-                    if unicode {
-                        "  privados"
-                    } else {
-                        "  private"
-                    }
-                }
+                SidebarSection::Private => "  private",
             },
             p.muted().add_modifier(Modifier::BOLD),
         )),
@@ -556,13 +547,13 @@ fn draw_empty_state(app: &App, area: Rect, buf: &mut Buffer) -> Rendered {
     let p = app.palette;
     let (detail, next) = match &app.runtime_error {
         Some(error) => (
-            format!("runtime real indisponível: {}", lower(error)),
-            "a tui aguarda o adapter sheeps-herdr; nenhum bot, terminal ou aprovação é simulado."
+            format!("runtime unavailable: {}", lower(error)),
+            "the tui waits for the sheeps-herdr adapter; no bot, terminal or approval is simulated."
                 .to_owned(),
         ),
         None => (
-            "aguardando o runtime real.".to_owned(),
-            "inicie um run no runtime para ver bots, aprovações e terminal aqui.".to_owned(),
+            "waiting for the real runtime.".to_owned(),
+            "start a run in the runtime to see bots, approvals and terminal here.".to_owned(),
         ),
     };
     let mut y = area.y;
@@ -590,9 +581,9 @@ fn draw_empty_state(app: &App, area: Rect, buf: &mut Buffer) -> Rendered {
             Span::raw("  "),
             Span::styled(
                 if app.options.unicode {
-                    format!("{} · capataz", state::DEFAULT_FOREMAN_NAME)
+                    format!("{} · foreman", state::DEFAULT_FOREMAN_NAME)
                 } else {
-                    format!("{} - capataz", state::DEFAULT_FOREMAN_NAME)
+                    format!("{} - foreman", state::DEFAULT_FOREMAN_NAME)
                 },
                 p.selected(p.mint),
             ),
@@ -607,7 +598,7 @@ fn draw_empty_state(app: &App, area: Rect, buf: &mut Buffer) -> Rendered {
         area.bottom().saturating_sub(y),
     );
     Paragraph::new(vec![
-        Line::from(Span::styled("nenhum bot conectado", p.selected(p.mint))),
+        Line::from(Span::styled("no bots connected", p.selected(p.mint))),
         Line::from(""),
         Line::from(Span::styled(detail, Style::new().fg(p.honey))),
         Line::from(Span::styled(next, p.muted())),
@@ -755,7 +746,7 @@ fn draw_bot_header(
         } else {
             Style::new().fg(p.honey).add_modifier(Modifier::BOLD)
         };
-        Paragraph::new(Line::from(Span::styled(" [ aprovar ] ", button))).render(rect, buf);
+        Paragraph::new(Line::from(Span::styled(" [ approve ] ", button))).render(rect, buf);
         hits.push(HitArea {
             rect,
             target: HitTarget::ApproveButton,
@@ -774,7 +765,7 @@ fn draw_terminal(
     let p = app.palette;
     if area.height < 3 || area.width < 10 {
         Paragraph::new(Line::from(Span::styled(
-            "terminal sem espaço — redimensione a janela.",
+            "terminal has no room — resize the window.",
             p.muted(),
         )))
         .render(area, buf);
@@ -785,8 +776,8 @@ fn draw_terminal(
         };
     }
     let mode_label = match app.mode {
-        super::state::Mode::Attach => "anexado",
-        super::state::Mode::Observe => "observar",
+        super::state::Mode::Attach => "attached",
+        super::state::Mode::Observe => "observe",
         super::state::Mode::Navigate => "cli",
     };
     let title = if app.options.unicode {
@@ -816,9 +807,9 @@ fn draw_terminal(
     let Some(session) = app.terminals.get_mut(&bot.id) else {
         Paragraph::new(vec![
             Line::from(""),
-            Line::from(Span::styled("nenhum terminal ativo", p.selected(p.mint))),
+            Line::from(Span::styled("no active terminal", p.selected(p.mint))),
             Line::from(Span::styled(
-                "pressione enter ou “anexar” para abrir o terminal do run.",
+                "press enter or “attach” to open the run terminal.",
                 p.muted(),
             )),
         ])
@@ -914,9 +905,9 @@ fn draw_terminal(
     }
     if app.terminal_scroll > 0 {
         let label = if app.options.unicode {
-            format!(" ↓ {} novas ", app.terminal_scroll)
+            format!(" ↓ {} new ", app.terminal_scroll)
         } else {
-            format!(" v {} novas ", app.terminal_scroll)
+            format!(" v {} new ", app.terminal_scroll)
         };
         let rect = Rect::new(
             inner.right().saturating_sub(label.len() as u16 + 1),
@@ -954,19 +945,15 @@ fn draw_actions(app: &App, bot: &BotView, area: Rect, buf: &mut Buffer, hits: &m
     let attached = app.mode == super::state::Mode::Attach;
     let items = if bot.approval.is_some() {
         vec![
-            (" [aprovar] ", HitTarget::ApproveButton, p.honey),
-            (" [recusar] ", HitTarget::RejectButton, p.coral),
-            (" [observar] ", HitTarget::ObserveButton, p.mint),
+            (" [approve] ", HitTarget::ApproveButton, p.honey),
+            (" [reject] ", HitTarget::RejectButton, p.coral),
+            (" [observe] ", HitTarget::ObserveButton, p.mint),
         ]
     } else {
         vec![
-            (" [observar] ", HitTarget::ObserveButton, p.mint),
+            (" [observe] ", HitTarget::ObserveButton, p.mint),
             (
-                if attached {
-                    " [desanexar] "
-                } else {
-                    " [anexar] "
-                },
+                if attached { " [detach] " } else { " [attach] " },
                 if attached {
                     HitTarget::ObserveButton
                 } else {
@@ -1032,27 +1019,20 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         height,
     );
     let (title, accent) = match overlay {
-        Overlay::Palette => ("paleta de comandos", p.mint),
-        Overlay::Search => ("buscar ovelhas", p.mint),
-        Overlay::Goto => ("ir para ovelha", p.mint),
+        Overlay::Palette => ("command palette", p.mint),
+        Overlay::Search => ("search sheep", p.mint),
+        Overlay::Goto => ("go to sheep", p.mint),
         Overlay::Help => (
             if app.options.unicode {
-                "ajuda · teclado e mouse"
+                "help · keyboard and mouse"
             } else {
-                "ajuda - teclado e mouse"
+                "help - keyboard and mouse"
             },
             p.lavender,
         ),
-        Overlay::Menu => ("menu de contexto", p.lavender),
-        Overlay::Approval => (
-            if app.options.unicode {
-                "aprovação necessária"
-            } else {
-                "aprovacao necessaria"
-            },
-            p.honey,
-        ),
-        Overlay::Quit => ("sair do sheeps?", p.honey),
+        Overlay::Menu => ("context menu", p.lavender),
+        Overlay::Approval => ("approval required", p.honey),
+        Overlay::Quit => ("leave sheeps?", p.honey),
         Overlay::None => ("", p.mint),
     };
     Block::default()
@@ -1182,9 +1162,9 @@ fn draw_filter_overlay(
         app.overlay_hit_targets.push(target);
     }
     let footer = match overlay {
-        super::state::Overlay::Palette => "^/v selecionar · enter executar · esc fechar",
-        super::state::Overlay::Search => "^/v selecionar · enter abrir · esc fechar",
-        _ => "^/v selecionar · enter abrir · esc fechar",
+        super::state::Overlay::Palette => "^/v select · enter run · esc close",
+        super::state::Overlay::Search => "^/v select · enter open · esc close",
+        _ => "^/v select · enter open · esc close",
     };
     let footer = if app.options.plain {
         footer.replace('·', "-")
@@ -1200,11 +1180,7 @@ fn draw_filter_overlay(
 fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
     let p = app.palette;
     let header = Line::from(Span::styled(
-        if app.options.unicode {
-            "navegação e comandos"
-        } else {
-            "navegacao e comandos"
-        },
+        "navigation and commands",
         Style::new().fg(p.mint).add_modifier(Modifier::BOLD),
     ));
     Paragraph::new(header).render(Rect::new(area.x, area.y, area.width, 1), buf);
@@ -1242,11 +1218,11 @@ fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
 
     let footer = vec![
         Line::from(Span::styled(
-            "anexado: esc/q e demais teclas vao ao cli.",
+            "attached: esc/q and other keys go to the cli.",
             Style::new().fg(p.honey),
         )),
         Line::from(Span::styled(
-            "prefixo global: ctrl+b. mouse e teclado tem paridade.",
+            "global prefix: ctrl+b. mouse and keyboard have parity.",
             p.muted(),
         )),
     ];
@@ -1290,7 +1266,7 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         app.overlay_hit_targets.push(target);
     }
     Paragraph::new(Line::from(Span::styled(
-        "esc fecha · use o registro único de comandos",
+        "esc closes · use the single command registry",
         p.muted(),
     )))
     .render(
@@ -1303,20 +1279,17 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
     let p = app.palette;
     let approval = app.selected_bot().and_then(|bot| bot.approval.clone());
     let Some(approval) = approval else {
-        Paragraph::new(Line::from(Span::styled(
-            "nenhuma aprovação pendente.",
-            p.muted(),
-        )))
-        .render(area, buf);
+        Paragraph::new(Line::from(Span::styled("no pending approval.", p.muted())))
+            .render(area, buf);
         return;
     };
     let lines = vec![
         Line::from(vec![
-            Span::styled("ação:      ", p.muted()),
+            Span::styled("action:      ", p.muted()),
             Span::styled(lower(&approval.action), p.panel()),
         ]),
         Line::from(vec![
-            Span::styled("destino:   ", p.muted()),
+            Span::styled("destination:   ", p.muted()),
             Span::styled(lower(&approval.destination), p.panel()),
         ]),
         Line::from(vec![
@@ -1330,7 +1303,7 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
             ),
         ]),
         Line::from(vec![
-            Span::styled("expira em: ", p.muted()),
+            Span::styled("expires in: ", p.muted()),
             Span::styled(
                 format!("{}s", approval.expires_in.as_secs()),
                 Style::new().fg(p.honey),
@@ -1338,7 +1311,7 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "a tela do cli não é autoridade para aprovar. confirme a ação estruturada acima.",
+            "the cli screen is not the authority to approve. confirm the structured action above.",
             p.muted(),
         )),
     ];
@@ -1348,10 +1321,10 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
     );
     let y = area.bottom().saturating_sub(2);
     for (x, label, target, color) in [
-        (area.x, " [a aprovar] ", HitTarget::ApproveButton, p.honey),
+        (area.x, " [a approve] ", HitTarget::ApproveButton, p.honey),
         (
             area.x + 15,
-            " [d recusar] ",
+            " [d reject] ",
             HitTarget::RejectButton,
             p.coral,
         ),
@@ -1385,12 +1358,12 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
         .count();
     Paragraph::new(vec![
         Line::from(Span::styled(
-            format!("há {active} ovelha(s) com trabalho ativo."),
+            format!("there are {active} sheep with active work."),
             p.panel(),
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "sair não encerra os runs; eles continuam no runtime.",
+            "leaving does not stop runs; they continue in the runtime.",
             p.muted(),
         )),
     ])
@@ -1400,8 +1373,8 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     );
     let y = area.bottom().saturating_sub(1);
     for (x, label, target) in [
-        (area.x, " [q sair] ", HitTarget::Quit),
-        (area.x + 11, " [esc continuar] ", HitTarget::OverlayBackdrop),
+        (area.x, " [q quit] ", HitTarget::Quit),
+        (area.x + 11, " [esc continue] ", HitTarget::OverlayBackdrop),
     ] {
         let rect = Rect::new(x, y, label.len() as u16, 1);
         Paragraph::new(Line::from(Span::styled(label, p.selected(p.honey)))).render(rect, buf);
@@ -1470,8 +1443,8 @@ mod tests {
         snapshot.bots[0].approval =
             (status == BotStatus::Blocked).then(|| crate::tui::runtime::Approval {
                 id: "apr_fixture_deploy".into(),
-                action: "publicar imagem sheeps:latest (fixture)".into(),
-                destination: "ghcr.io / ambiente de teste".into(),
+                action: "publish image sheeps:latest (fixture)".into(),
+                destination: "ghcr.io / test environment".into(),
                 payload: "{\"tag\":\"latest\",\"dry_run\":true}".into(),
                 expires_in: Duration::from_secs(184),
             });
@@ -1507,7 +1480,7 @@ mod tests {
                 let text = buffer_text(terminal.backend().buffer());
                 assert!(text.contains("workspaces"));
                 assert!(text.contains(status.label()));
-                assert!(text.contains("bom dia, mimosa"));
+                assert!(text.contains("good morning, mimosa"));
                 assert!(text.contains("terminal de teste"));
                 assert_eq!(app.mode, Mode::Navigate);
                 assert_eq!(
@@ -1585,7 +1558,7 @@ mod tests {
             .unwrap();
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("scroll"));
-        assert!(text.contains("novas"));
+        assert!(text.contains("new"));
     }
     #[test]
     fn blocked_expoe_acao_e_payload_no_overlay() {
@@ -1604,9 +1577,9 @@ mod tests {
             })
             .unwrap();
         let text = buffer_text(terminal.backend().buffer());
-        assert!(text.contains("publicar imagem"));
+        assert!(text.contains("publish image"));
         assert!(text.contains("dry_run"));
-        assert!(text.contains("expira em"));
+        assert!(text.contains("expires in"));
     }
 
     #[test]
@@ -1661,7 +1634,7 @@ mod tests {
 
         let mut app = App::new(
             Box::new(UnavailableRuntime::new(
-                "adapter sheeps-herdr ainda não conectado",
+                "sheeps-herdr adapter not connected yet",
             )),
             options(),
         );
@@ -1674,7 +1647,7 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer());
         assert_sem_maiusculas(&text, "estado vazio");
         assert!(text.contains("bento"), "mascote padrão deve ser bento");
-        assert!(text.contains("capataz"));
+        assert!(text.contains("foreman"));
     }
 
     #[test]
@@ -1761,7 +1734,7 @@ mod tests {
     fn estado_vazio_nao_expoe_dados_de_demonstracao() {
         let mut app = App::new(
             Box::new(UnavailableRuntime::new(
-                "adapter sheeps-herdr ainda não conectado",
+                "sheeps-herdr adapter not connected yet",
             )),
             options(),
         );
@@ -1782,15 +1755,15 @@ mod tests {
             })
             .unwrap();
         let text = buffer_text(terminal.backend().buffer());
-        assert!(text.contains("nenhum bot conectado"));
-        assert!(text.contains("adapter sheeps-herdr ainda não conectado"));
+        assert!(text.contains("no bots connected"));
+        assert!(text.contains("sheeps-herdr adapter not connected yet"));
         for fake in [
             "Mimosa",
             "Pudim",
             "cargo test",
             "terminal mock",
             "terminal de teste",
-            "Trabalhando",
+            "working",
         ] {
             assert!(
                 !text.contains(fake),

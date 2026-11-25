@@ -168,10 +168,10 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
 pub fn run_with_runtime(runtime: Box<dyn RuntimePort>, options: TuiOptions) -> Result<(), String> {
     let guard = TerminalGuard::enter()?;
     let backend = EmbeddedBackend::new(io::stdout());
-    let terminal = Terminal::new(backend).map_err(|error| format!("terminal Ratatui: {error}"))?;
+    let terminal = Terminal::new(backend).map_err(|error| format!("ratatui terminal: {error}"))?;
     let result = panic::catch_unwind(AssertUnwindSafe(|| run_loop(terminal, runtime, options)));
     drop(guard);
-    result.map_err(|_| "a TUI entrou em pânico; o terminal foi restaurado".to_owned())?
+    result.map_err(|_| "the tui panicked; the terminal was restored".to_owned())?
 }
 
 fn run_loop<B: Backend>(
@@ -248,7 +248,7 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(
 pub fn run(options: TuiOptions) -> Result<(), String> {
     run_with_runtime(
         Box::new(UnavailableRuntime::new(
-            "adapter sheeps-herdr ainda não conectado neste build",
+            "sheeps-herdr adapter not connected in this build",
         )),
         options,
     )

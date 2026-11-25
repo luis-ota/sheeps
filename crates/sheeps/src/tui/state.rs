@@ -42,13 +42,13 @@ impl BotStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Working => "trabalhando",
-            Self::Blocked => "precisa de você",
-            Self::Done => "pronta para revisão",
-            Self::Idle => "na pastagem",
-            Self::Failed => "precisa de ajuda",
-            Self::Preparing => "preparando",
-            Self::Unknown => "desconhecido",
+            Self::Working => "working",
+            Self::Blocked => "needs you",
+            Self::Done => "ready for review",
+            Self::Idle => "grazing",
+            Self::Failed => "needs help",
+            Self::Preparing => "preparing",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -124,13 +124,13 @@ impl BotStatus {
     pub fn header_message(self, name: &str) -> String {
         let name = name.to_lowercase();
         match self {
-            Self::Working => format!("{name} está trabalhando."),
-            Self::Blocked => format!("{name} precisa de você."),
-            Self::Done => format!("{name} terminou. revise o resultado."),
-            Self::Idle => format!("{name} está descansando."),
-            Self::Failed => format!("{name} encontrou um problema."),
-            Self::Preparing => format!("{name} está preparando o ambiente."),
-            Self::Unknown => format!("{name}: estado desconhecido; reconectando…"),
+            Self::Working => format!("{name} is working."),
+            Self::Blocked => format!("{name} needs you."),
+            Self::Done => format!("{name} finished. review the result."),
+            Self::Idle => format!("{name} is resting."),
+            Self::Failed => format!("{name} hit a problem."),
+            Self::Preparing => format!("{name} is preparing the environment."),
+            Self::Unknown => format!("{name}: unknown state; reconnecting…"),
         }
     }
 }
@@ -178,12 +178,12 @@ impl Accessory {
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "",
-            Self::Bow => "laço",
-            Self::Crown => "coroa",
-            Self::Flower => "flor",
-            Self::Headphones => "fones",
-            Self::TopHat => "cartola",
-            Self::WitchHat => "chapéu",
+            Self::Bow => "bow",
+            Self::Crown => "crown",
+            Self::Flower => "flower",
+            Self::Headphones => "headphones",
+            Self::TopHat => "top hat",
+            Self::WitchHat => "witch hat",
         }
     }
 }
@@ -284,19 +284,19 @@ pub enum ConnectionState {
 impl ConnectionState {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connected => "core conectado",
-            Self::Reconnecting => "reconectando",
-            Self::LostEvents => "eventos perdidos · reconciliando",
-            Self::Unavailable => "runtime indisponível",
+            Self::Connected => "core connected",
+            Self::Reconnecting => "reconnecting",
+            Self::LostEvents => "lost events · reconciling",
+            Self::Unavailable => "runtime unavailable",
         }
     }
 }
 
 pub fn greeting(hour: u32) -> &'static str {
     match hour {
-        5..=11 => "bom dia",
-        12..=17 => "boa tarde",
-        _ => "boa noite",
+        5..=11 => "good morning",
+        12..=17 => "good afternoon",
+        _ => "good evening",
     }
 }
 
@@ -344,7 +344,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
             ids[0],
             "Mimosa",
             BotStatus::Working,
-            "revisando auth",
+            "reviewing auth",
             Duration::from_secs(132),
             Accessory::Bow,
             "opencode",
@@ -353,7 +353,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
             ids[1],
             "Pudim",
             BotStatus::Blocked,
-            "aprovação de deploy",
+            "deploy approval",
             Duration::from_secs(58),
             Accessory::Flower,
             "codex",
@@ -362,7 +362,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
             ids[2],
             "Canela",
             BotStatus::Done,
-            "testes de integração",
+            "integration tests",
             Duration::from_secs(421),
             Accessory::Crown,
             "opencode",
@@ -371,7 +371,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
             ids[3],
             "Nuvem",
             BotStatus::Idle,
-            "sem tarefa ativa",
+            "no active task",
             Duration::ZERO,
             Accessory::Headphones,
             "claude",
@@ -380,7 +380,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
             ids[4],
             "Bolota",
             BotStatus::Unknown,
-            "sinal perdido",
+            "lost signal",
             Duration::ZERO,
             Accessory::TopHat,
             "opencode",
@@ -389,7 +389,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
             ids[5],
             "Amora",
             BotStatus::Preparing,
-            "preparando sandbox",
+            "preparing sandbox",
             Duration::from_secs(9),
             Accessory::WitchHat,
             "codex",
@@ -428,8 +428,8 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
                     },
                     ThreadView {
                         workspace: "ws-sheeps".into(),
-                        id: "geral".into(),
-                        name: "geral".into(),
+                        id: "general".into(),
+                        name: "general".into(),
                         kind: ThreadKind::Channel,
                         expanded: true,
                         bot_ids: vec![ids[1], ids[5]],
@@ -454,8 +454,8 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
                 expanded: true,
                 threads: vec![ThreadView {
                     workspace: "ws-labs".into(),
-                    id: "experimentos".into(),
-                    name: "experimentos".into(),
+                    id: "experiments".into(),
+                    name: "experiments".into(),
                     kind: ThreadKind::Channel,
                     expanded: true,
                     bot_ids: vec![ids[3]],
@@ -491,11 +491,11 @@ fn bot(
         seen: false,
         run_id: Some(next_run_id()),
         cost_usd: 0.12,
-        acceptance_criteria: vec!["testes passam".into(), "diff revisado".into()],
+        acceptance_criteria: vec!["tests pass".into(), "diff reviewed".into()],
         approval: (status == BotStatus::Blocked).then(|| super::runtime::Approval {
             id: "apr_fixture_deploy".into(),
-            action: "publicar imagem sheeps:latest (fixture)".into(),
-            destination: "ghcr.io / ambiente de teste".into(),
+            action: "publish image sheeps:latest (fixture)".into(),
+            destination: "ghcr.io / test environment".into(),
             payload: "{\"tag\":\"latest\",\"dry_run\":true}".into(),
             expires_in: Duration::from_secs(184),
         }),
@@ -538,12 +538,12 @@ mod tests {
 
     #[test]
     fn saudacao_respeita_faixas_do_dia() {
-        assert_eq!(greeting(5), "bom dia");
-        assert_eq!(greeting(11), "bom dia");
-        assert_eq!(greeting(12), "boa tarde");
-        assert_eq!(greeting(17), "boa tarde");
-        assert_eq!(greeting(18), "boa noite");
-        assert_eq!(greeting(3), "boa noite");
+        assert_eq!(greeting(5), "good morning");
+        assert_eq!(greeting(11), "good morning");
+        assert_eq!(greeting(12), "good afternoon");
+        assert_eq!(greeting(17), "good afternoon");
+        assert_eq!(greeting(18), "good evening");
+        assert_eq!(greeting(3), "good evening");
     }
 
     #[test]

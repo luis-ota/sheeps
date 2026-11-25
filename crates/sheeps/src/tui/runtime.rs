@@ -213,7 +213,7 @@ impl MockRuntime {
             .bots
             .iter()
             .find(|bot| bot.id == bot_id)
-            .ok_or("bot desconhecido")?;
+            .ok_or("unknown bot")?;
         let run_id = bot.run_id.unwrap_or_else(next_run_id);
         self.sessions.insert(
             bot_id,
@@ -241,13 +241,13 @@ impl MockRuntime {
     }
 
     fn intro(&self, bot_id: BotId) -> Result<Vec<u8>, String> {
-        let session = self.sessions.get(&bot_id).ok_or("terminal não vinculado")?;
+        let session = self.sessions.get(&bot_id).ok_or("terminal not bound")?;
         let snapshot = super::state::mock_snapshot(Some(bot_id));
         let bot = snapshot
             .bots
             .iter()
             .find(|bot| bot.id == bot_id)
-            .ok_or("bot desconhecido")?;
+            .ok_or("unknown bot")?;
         let name = bot.name.replace('&', "&&");
         let provider = bot.provider.replace('&', "&&");
         Ok(format!(
@@ -317,7 +317,7 @@ impl RuntimePort for MockRuntime {
     fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
         self.receiver
             .take()
-            .ok_or_else(|| "canal de eventos já possui um consumidor".to_owned())
+            .ok_or_else(|| "event channel already has a consumer".to_owned())
     }
 
     fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
@@ -335,7 +335,7 @@ impl RuntimePort for MockRuntime {
 
     fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String> {
         self.ensure_session(bot_id)?;
-        let session = self.sessions.get(&bot_id).ok_or("terminal não vinculado")?;
+        let session = self.sessions.get(&bot_id).ok_or("terminal not bound")?;
         let _ = self.sender.send(RuntimeEvent::Resized {
             bot_id,
             run_id: session.binding.run_id,
