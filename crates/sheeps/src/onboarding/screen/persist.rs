@@ -2,9 +2,11 @@
 //! screen.
 //!
 //! The draft lives in `onboarding.toml` and never creates a workspace,
-//! channel or sheep. The authoritative `config.toml` is written at activation
-//! (flock, workspace, pasture, engine, bento) and again when the human accepts
-//! the confirmation card (the team draft becomes `confirmed`).
+//! channel or sheep: it holds the single [`OnboardingState`], the brain choice,
+//! the one [`ModelPlan`], the project line and the one [`SetupProposal`]. The
+//! authoritative `config.toml` is written at activation (flock, workspace,
+//! pasture, engine, bento) and again, once, when the human accepts the
+//! confirmation card.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,109 +16,114 @@ use serde::{Deserialize, Serialize};
 use sheeps_core::Timestamp;
 use sheeps_core::config::{
     BentoConfig, DetectionSummary, EngineConfig, FlockConfig, PastureConfig, SetupConfig,
-    SetupSheepConfig, SheepsConfig, WorkspaceConfig,
+    SheepsConfig, WorkspaceConfig,
 };
 use sheeps_core::models::ModelPlan;
 use sheeps_core::onboarding::{
-    DetectionReport, DetectionSource, EngineScore, confidence_for, engine_spec, new_config_id,
-    normalize_slug,
+    DetectionReport, DetectionSource, EngineScore, OnboardingState, confidence_for, engine_spec,
+    is_config_id, is_supported_engine, new_config_id, normalize_slug,
 };
 use sheeps_core::proposal::{GitState, SetupProposal};
 
 use super::super::detect::LocalEnvironment;
 use super::super::write;
 
-/// One sheep of the persisted draft.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub(crate) struct DraftSheep {
-    pub name: String,
-    pub template: String,
-    pub fence: String,
-    pub channel: String,
-    pub cli: String,
-}
-
-impl Default for DraftSheep {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            template: String::new(),
-            fence: "read".to_owned(),
-            channel: String::new(),
-            cli: String::new(),
-        }
-    }
-}
-
 /// Everything onboarding needs to resume after `esc`, a reboot or a crash.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct Draft {
     pub arrival_seen: bool,
-    pub stage: Option<String>,
+    pub state: Option<OnboardingState>,
     pub flock_id: Option<String>,
     pub workspace_id: Option<String>,
     pub engine: Option<String>,
-    pub simple_model: Option<String>,
-    pub medium_model: Option<String>,
-    pub complex_model: Option<String>,
+    pub models: Option<ModelPlan>,
     pub fallback_cli: Option<String>,
     pub project: Option<String>,
-    pub workspace_name: Option<String>,
-    pub channels: Vec<String>,
-    pub sheep: Vec<DraftSheep>,
-    pub bots_talk: Option<bool>,
+    pub proposal: Option<SetupProposal>,
+    pub bots_asked: bool,
     pub adjust_rounds: u8,
     pub saved_at: Option<u64>,
 }
 
 impl Draft {
-    /// Copies the suggestion into the draft.
-    pub fn from_proposal(project: &str, proposal: &SetupProposal, bots_talk: Option<bool>) -> Self {
-        Self {
-            project: Some(project.to_owned()),
-            workspace_name: Some(proposal.workspace.clone()),
-            channels: proposal.channels.clone(),
-            sheep: proposal
-                .sheep
-                .iter()
-                .map(|sheep| DraftSheep {
-                    name: sheep.name.clone(),
-                    template: sheep.template.clone(),
-                    fence: sheep.fence.clone(),
-                    channel: sheep.channel.clone(),
-                    cli: sheep.cli.clone(),
-                })
-                .collect(),
-            bots_talk,
-            ..Self::default()
+    /// Checks every field that comes from an untrusted file. The draft is not
+    /// authoritative, but a corrupt draft must never drive a write.
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(id) = &self.flock_id {
+            validate_ulid(id, "flock id")?;
         }
+        if let Some(id) = &self.workspace_id {
+            validate_ulid(id, "workspace id")?;
+        }
+        if let Some(engine) = &self.engine {
+            validate_engine(engine)?;
+        }
+        if let Some(fallback) = &self.fallback_cli {
+            validate_engine(fallback)?;
+            if Some(fallback) == self.engine.as_ref() {
+                return Err("the fallback cli cannot be the brain cli".to_owned());
+            }
+        }
+        if let Some(models) = &self.models {
+            validate_model(&models.simple)?;
+            validate_model(&models.medium)?;
+            validate_model(&models.complex)?;
+        }
+        if let Some(project) = &self.project {
+            if project.chars().count() > 200 {
+                return Err("the project line is too long".to_owned());
+            }
+            if project.chars().any(char::is_control) {
+                return Err("the project line has a control character".to_owned());
+            }
+        }
+        if self.adjust_rounds > 3 {
+            return Err("the draft has more adjustment rounds than allowed".to_owned());
+        }
+        if let Some(proposal) = &self.proposal {
+            proposal.validate()?;
+        }
+        Ok(())
     }
+}
 
-    /// Proposal rebuilt from the draft, when it is complete.
-    pub fn proposal(&self) -> Option<SetupProposal> {
-        let workspace = self.workspace_name.clone()?;
-        if self.channels.is_empty() {
-            return None;
-        }
-        Some(SetupProposal {
-            workspace,
-            channels: self.channels.clone(),
-            sheep: self
-                .sheep
-                .iter()
-                .map(|sheep| sheeps_core::proposal::SetupSheep {
-                    name: sheep.name.clone(),
-                    template: sheep.template.clone(),
-                    fence: sheep.fence.clone(),
-                    channel: sheep.channel.clone(),
-                    cli: sheep.cli.clone(),
-                })
-                .collect(),
-            bots_talk: self.bots_talk.unwrap_or(false),
-        })
+impl TryFrom<&Draft> for Draft {
+    type Error = String;
+
+    fn try_from(draft: &Draft) -> Result<Self, String> {
+        draft.validate()?;
+        Ok(draft.clone())
     }
+}
+
+fn validate_ulid(id: &str, label: &str) -> Result<(), String> {
+    if is_config_id(id) {
+        Ok(())
+    } else {
+        Err(format!("the draft {label} is not a ulid"))
+    }
+}
+
+fn validate_engine(engine: &str) -> Result<(), String> {
+    if engine != engine.to_lowercase() || !is_supported_engine(engine) {
+        return Err(format!("the draft names an unknown engine `{engine}`"));
+    }
+    Ok(())
+}
+
+fn validate_model(model: &str) -> Result<(), String> {
+    if model.is_empty() || model.len() > 128 {
+        return Err("the draft has an empty or oversized model id".to_owned());
+    }
+    if !model.chars().all(|ch| {
+        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.' | ':')
+    }) {
+        return Err(format!(
+            "the draft model `{model}` has an invalid character"
+        ));
+    }
+    Ok(())
 }
 
 /// Resolved paths and the environment snapshot used by the screen.
@@ -174,10 +181,11 @@ impl Context {
             .unwrap_or_else(|| "sheeps".to_owned())
     }
 
-    /// Persists the draft and its resume point.
-    pub fn save_draft(&mut self, stage: &str) -> Result<(), String> {
-        self.draft.stage = Some(stage.to_owned());
+    /// Persists the draft and its resume point. The state comes from the
+    /// screen's single state machine.
+    pub fn save_draft(&mut self) -> Result<(), String> {
         self.draft.saved_at = Some(now().as_millis());
+        self.draft.validate()?;
         let encoded = toml::to_string_pretty(&self.draft)
             .map_err(|error| format!("could not encode the onboarding draft: {error}"))?;
         let contents = format!(
@@ -192,7 +200,7 @@ impl Context {
     pub fn activate(
         &mut self,
         engine: &str,
-        plan: &ModelPlan,
+        plan: Option<&ModelPlan>,
         fallback: Option<&str>,
         report: &DetectionReport,
         source: DetectionSource,
@@ -210,11 +218,11 @@ impl Context {
                 "refusing to write a bento config that grants destructive mutations".to_owned(),
             );
         }
+        let workspace = config.workspace.as_ref().map(|item| item.name.clone());
         config.setup = Some(SetupConfig {
-            state: "team_chat".to_owned(),
-            status: "draft".to_owned(),
+            state: OnboardingState::TeamChat,
             project: None,
-            workspace: config.workspace.as_ref().map(|item| item.name.clone()),
+            workspace,
             channels: Vec::new(),
             sheep: Vec::new(),
             bots_talk: false,
@@ -229,11 +237,14 @@ impl Context {
         if let Some(workspace) = self.existing.as_ref().and_then(|cfg| cfg.workspace.clone()) {
             self.draft.workspace_id = Some(workspace.id);
         }
-        self.save_draft("team_chat")
+        self.draft.state = Some(OnboardingState::TeamChat);
+        self.save_draft()
     }
 
-    /// Writes the confirmed team, only after the p1 card.
+    /// Writes the confirmed team, only after the p1 card. This is the single
+    /// write of the final state: nothing calls a second "mark done" step.
     pub fn confirm(&mut self, project: &str, proposal: &SetupProposal) -> Result<(), String> {
+        proposal.validate()?;
         let mut config = self
             .existing
             .clone()
@@ -242,50 +253,25 @@ impl Context {
             workspace.name = proposal.workspace.clone();
         }
         config.setup = Some(SetupConfig {
-            state: "setup_done".to_owned(),
-            status: "confirmed".to_owned(),
+            state: OnboardingState::Done,
             project: Some(project.to_owned()),
             workspace: Some(proposal.workspace.clone()),
             channels: proposal.channels.clone(),
-            sheep: proposal
-                .sheep
-                .iter()
-                .map(|sheep| SetupSheepConfig {
-                    name: sheep.name.clone(),
-                    template: sheep.template.clone(),
-                    fence: sheep.fence.clone(),
-                    channel: sheep.channel.clone(),
-                    cli: sheep.cli.clone(),
-                })
-                .collect(),
+            sheep: proposal.sheep.clone(),
             bots_talk: proposal.bots_talk,
             updated_at: Some(now()),
         });
         write::write_config(&self.config_path, &config, true)
             .map_err(|error| format!("could not write {}: {error}", self.config_path.display()))?;
         self.existing = Some(config);
-        self.save_draft("setup_done")
-    }
-
-    /// Records a resume point without touching the authoritative config.
-    pub fn mark_done(&mut self) -> Result<(), String> {
-        if let Some(config) = self.existing.as_mut() {
-            if let Some(setup) = config.setup.as_mut() {
-                setup.state = "setup_done".to_owned();
-            }
-        }
-        if let Some(config) = self.existing.as_ref() {
-            write::write_config(&self.config_path, config, true).map_err(|error| {
-                format!("could not write {}: {error}", self.config_path.display())
-            })?;
-        }
-        self.save_draft("setup_done")
+        self.draft.state = Some(OnboardingState::Done);
+        self.save_draft()
     }
 
     fn base_config(
         &self,
         engine: &str,
-        plan: &ModelPlan,
+        plan: Option<&ModelPlan>,
         fallback: Option<&str>,
         chosen: &EngineScore,
         report: &DetectionReport,
@@ -314,6 +300,10 @@ impl Context {
             machine: self.hostname.clone(),
             fence: "read".to_owned(),
         });
+        let mut bento = BentoConfig::f0(engine).with_fallback(fallback);
+        if let Some(plan) = plan {
+            bento = bento.with_models(plan);
+        }
         let confidence = report
             .confidence
             .unwrap_or_else(|| confidence_for(chosen.score, report.margin));
@@ -342,12 +332,7 @@ impl Context {
                 default: Some(engine.to_owned()),
                 detection: Some(detection),
             },
-            bento: Some(
-                BentoConfig::f0(engine)
-                    .with_models(plan)
-                    .with_fallback(fallback)
-                    .activate(),
-            ),
+            bento: Some(bento),
             ..existing
         }
     }
@@ -380,46 +365,57 @@ impl Context {
     }
 }
 
+/// Reads the local draft. A missing, unparseable or invalid draft is not an
+/// error: the draft is only a resume point, never authoritative, so onboarding
+/// starts fresh instead of writing from data it cannot trust.
 fn read_draft(path: &Path) -> Result<Draft, String> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Draft::default()),
+    let contents = match write::read_private(path) {
+        Ok(Some(contents)) => contents,
+        Ok(None) => return Ok(Draft::default()),
         Err(error) => return Err(format!("could not read {}: {error}", path.display())),
     };
-    toml::from_str(&contents).map_err(|error| {
-        format!(
-            "could not parse {}: {}",
-            path.display(),
-            error.to_string().to_lowercase()
-        )
-    })
+    let parsed: Draft = match toml::from_str(&contents) {
+        Ok(parsed) => parsed,
+        Err(_) => return Ok(Draft::default()),
+    };
+    Ok(Draft::try_from(&parsed).unwrap_or_default())
+}
+
+/// A git command with the system config, hooks and prompts disabled and a
+/// clean environment. Only the working tree status is read, never the network.
+fn git_command(path: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg("core.pager=cat")
+        .arg("-C")
+        .arg(path)
+        .env_clear()
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
 }
 
 /// Local Git state of the pasture. Reads only the working tree status with no
 /// network access; a missing `git` or a non-repository is `None`.
 pub(crate) fn git_state(path: &Path) -> Option<GitState> {
-    let inside = Command::new("git")
-        .args([
-            "-C",
-            &path.display().to_string(),
-            "rev-parse",
-            "--is-inside-work-tree",
-        ])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+    let inside = git_command(path)
+        .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .ok()?;
     if !inside.status.success() || String::from_utf8_lossy(&inside.stdout).trim() != "true" {
         return None;
     }
-    let status = Command::new("git")
-        .args(["-C", &path.display().to_string(), "status", "--porcelain"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+    let status = git_command(path)
+        .args(["status", "--porcelain"])
         .output()
         .ok()?;
     if !status.status.success() {
@@ -464,26 +460,163 @@ pub(crate) fn now() -> Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sheeps_core::onboarding::OnboardingState;
+    use sheeps_core::proposal::{GitState, SetupProposal, SetupSheep};
 
-    #[test]
-    fn draft_roundtrips_and_rebuilds_the_proposal() {
-        let proposal = SetupProposal::suggest(
+    fn proposal() -> SetupProposal {
+        SetupProposal::suggest(
             "a control plane",
             "sheeps",
             Some(GitState::Dirty),
             "opencode",
-        );
-        let mut draft = Draft::from_proposal("a control plane", &proposal, Some(false));
-        draft.stage = Some("proposal".to_owned());
-        let encoded = toml::to_string_pretty(&draft).expect("encode");
-        let decoded: Draft = toml::from_str(&encoded).expect("decode");
-        assert_eq!(decoded.proposal(), Some(proposal));
-        assert_eq!(decoded.stage.as_deref(), Some("proposal"));
+        )
     }
 
     #[test]
-    fn incomplete_draft_has_no_proposal() {
-        assert!(Draft::default().proposal().is_none());
+    fn draft_roundtrips_and_rebuilds_the_proposal() {
+        let draft = Draft {
+            state: Some(OnboardingState::Proposal),
+            engine: Some("opencode".to_owned()),
+            models: ModelPlan::defaults("opencode"),
+            project: Some("a control plane".to_owned()),
+            proposal: Some(proposal()),
+            bots_asked: true,
+            ..Draft::default()
+        };
+        draft.validate().expect("valid draft");
+        let encoded = toml::to_string_pretty(&draft).expect("encode");
+        let decoded: Draft = toml::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, draft);
+    }
+
+    #[test]
+    fn an_empty_draft_is_valid() {
+        Draft::default().validate().expect("empty draft");
+    }
+
+    #[test]
+    fn draft_rejects_unknown_engines_and_invalid_names() {
+        let mut draft = Draft {
+            engine: Some("../evil".to_owned()),
+            ..Draft::default()
+        };
+        assert!(draft.validate().is_err());
+
+        draft.engine = Some("opencode".to_owned());
+        draft.fallback_cli = Some("opencode".to_owned());
+        assert!(draft.validate().is_err());
+
+        draft.fallback_cli = None;
+        draft.project = Some("line\u{1b}[2J".to_owned());
+        assert!(draft.validate().is_err());
+
+        draft.project = None;
+        let mut bad = proposal();
+        bad.channels.push("bad name".to_owned());
+        draft.proposal = Some(bad);
+        assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn draft_rejects_a_foreign_fence_and_too_many_channels() {
+        let mut draft = Draft {
+            proposal: Some(proposal()),
+            ..Draft::default()
+        };
+        if let Some(proposal) = draft.proposal.as_mut() {
+            proposal.sheep[0].fence = "act".to_owned();
+        }
+        assert!(draft.validate().is_err());
+
+        if let Some(proposal) = draft.proposal.as_mut() {
+            proposal.sheep[0].fence = "read".to_owned();
+            proposal.channels = vec![
+                "sheeps".to_owned(),
+                "reviews".to_owned(),
+                "releases".to_owned(),
+                "ops".to_owned(),
+            ];
+        }
+        assert!(draft.validate().is_err());
+    }
+
+    #[test]
+    fn incomplete_proposal_is_rejected_by_validate() {
+        let mut bad = proposal();
+        bad.sheep[0].channel = "missing".to_owned();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn draft_limits_are_enforced() {
+        let long_project = Draft {
+            project: Some("a".repeat(201)),
+            ..Draft::default()
+        };
+        assert!(long_project.validate().is_err());
+
+        let too_many_rounds = Draft {
+            adjust_rounds: 4,
+            ..Draft::default()
+        };
+        assert!(too_many_rounds.validate().is_err());
+
+        let bad_id = Draft {
+            flock_id: Some("../etc/passwd".to_owned()),
+            ..Draft::default()
+        };
+        assert!(bad_id.validate().is_err());
+
+        let bad_model = Draft {
+            models: Some(ModelPlan {
+                simple: "Model With Space".to_owned(),
+                medium: "deepseek-v4.1-flash".to_owned(),
+                complex: "deepseek-v4-pro".to_owned(),
+            }),
+            ..Draft::default()
+        };
+        assert!(bad_model.validate().is_err());
+
+        let good_models = Draft {
+            models: Some(ModelPlan {
+                simple: "glm-5.3-flash".to_owned(),
+                medium: "deepseek-v4.1-flash".to_owned(),
+                complex: "deepseek-v4-pro".to_owned(),
+            }),
+            ..Draft::default()
+        };
+        good_models
+            .validate()
+            .expect("known model ids are accepted");
+    }
+
+    #[test]
+    fn an_untrusted_draft_is_discarded() {
+        let dir = std::env::temp_dir().join(format!(
+            "sheeps-onboarding-draft-{}-{}",
+            std::process::id(),
+            now().as_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let path = dir.join("onboarding.toml");
+
+        // An old schema with an unknown field and an invalid engine cannot
+        // drive a write; the screen starts fresh.
+        write_private(&path, "stage = \"welcome\"\nengine = \"../evil\"\n");
+        assert_eq!(read_draft(&path).unwrap(), Draft::default());
+
+        write_private(&path, "state = \"done\"\nengine = \"../evil\"\n");
+        assert_eq!(read_draft(&path).unwrap(), Draft::default());
+
+        write_private(&path, "state = \"done\"\nengine = \"opencode\"\n");
+        let draft = read_draft(&path).unwrap();
+        assert_eq!(draft.state, Some(OnboardingState::Done));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -496,5 +629,30 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(git_state(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes a draft-shaped file with the private mode the reader expects,
+    /// independent of the ambient umask.
+    fn write_private(path: &Path, contents: &str) {
+        std::fs::write(path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[test]
+    fn setup_sheep_is_serializable_once() {
+        let sheep = SetupSheep {
+            name: "scout".to_owned(),
+            template: "repo-scout".to_owned(),
+            fence: "read".to_owned(),
+            channel: "sheeps".to_owned(),
+            cli: "opencode".to_owned(),
+        };
+        let encoded = toml::to_string_pretty(&sheep).expect("encode");
+        let decoded: SetupSheep = toml::from_str(&encoded).expect("decode");
+        assert_eq!(decoded, sheep);
     }
 }

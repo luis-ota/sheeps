@@ -18,13 +18,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use sheeps_core::Timestamp;
 use sheeps_core::config::{
-    BentoConfig, DetectionSummary, EngineConfig, FlockConfig, PastureConfig, SheepsConfig,
-    WorkspaceConfig,
+    BentoConfig, DetectionSummary, EngineConfig, FlockConfig, PastureConfig, SetupConfig,
+    SheepsConfig, WorkspaceConfig,
 };
 use sheeps_core::onboarding::{
     Confidence, DEFAULT_BENTO_NAME, DetectionReport, DetectionSource, DetectionState, EngineScore,
-    confidence_for, engine_spec, is_supported_engine, new_config_id, normalize_slug,
-    supported_engine_ids,
+    OnboardingState, confidence_for, engine_spec, is_supported_engine, new_config_id,
+    normalize_slug, supported_engine_ids,
 };
 
 use detect::LocalEnvironment;
@@ -199,6 +199,11 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
             detection: Some(detection),
         },
         bento: Some(bento),
+        setup: Some(SetupConfig {
+            workspace: Some(workspace_name.clone()),
+            channels: vec![workspace_name.clone()],
+            ..SetupConfig::new(OnboardingState::Done)
+        }),
         ..SheepsConfig::default()
     };
 
@@ -610,7 +615,7 @@ fn report_error(options: &InitOptions, error: &InitError) {
             "reason": error.message(),
         }));
     } else {
-        eprintln!("sheeps init: {}", error.message());
+        eprintln!("sheeps init: {}", crate::sanitize::text(error.message()));
         if matches!(error, InitError::Blocked(_)) {
             eprintln!("supported engines: {}", supported_list());
         }

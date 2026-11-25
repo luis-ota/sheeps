@@ -4,6 +4,9 @@
 //! creates a workspace, channel or sheep. Only the confirmation card may hand
 //! the draft to the writer, and the writer is the only side effect.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::onboarding::{normalize_display_name, normalize_slug};
 
 /// At most three work channels in a suggestion (`#flock` is built in and is
@@ -33,8 +36,10 @@ impl GitState {
     }
 }
 
-/// One sheep in the draft.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One sheep in the draft. The same type is stored in the config and in the
+/// local draft; there is no second sheep shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetupSheep {
     /// Lowercase name, unique in the draft.
     pub name: String,
@@ -48,8 +53,10 @@ pub struct SetupSheep {
     pub cli: String,
 }
 
-/// The whole suggestion: one workspace, a channel list and a sheep list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The whole suggestion: one workspace, a channel list and a sheep list. The
+/// same type is the persisted team draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SetupProposal {
     /// Workspace display name, lowercase slug.
     pub workspace: String,
@@ -137,8 +144,84 @@ impl SetupProposal {
         self.sheep.iter().find(|sheep| sheep.name == name)
     }
 
-    /// Applies one edit to the draft. Never creates anything.
+    /// Applies one edit to the draft. The edit is applied to a clone, checked
+    /// against every invariant and only then committed, so a refused edit can
+    /// never leave half a rename behind.
     pub fn apply(&mut self, adjustment: &Adjustment) -> Result<(), String> {
+        let mut next = self.clone();
+        next.apply_inner(adjustment)?;
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    /// Checks every invariant of a first team draft.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.workspace.is_empty() {
+            return Err("the draft needs a workspace name".to_owned());
+        }
+        if normalize_display_name(&self.workspace).as_deref() != Some(self.workspace.as_str()) {
+            return Err("the workspace name is not a lowercase slug".to_owned());
+        }
+        if self.channels.is_empty() {
+            return Err("the draft needs one work channel".to_owned());
+        }
+        if self.channels.first() != Some(&self.workspace) {
+            return Err("the team channel must follow the workspace name".to_owned());
+        }
+        if self.channels.len() > MAX_CHANNELS {
+            return Err(format!(
+                "a first team has at most {MAX_CHANNELS} channels plus #flock"
+            ));
+        }
+        if self.sheep.len() > MAX_SHEEP {
+            return Err(format!("a first team has at most {MAX_SHEEP} sheep"));
+        }
+        if self.write_sheep() > MAX_WRITE_SHEEP {
+            return Err(format!(
+                "a first team has at most {MAX_WRITE_SHEEP} sheep with write"
+            ));
+        }
+        for (index, channel) in self.channels.iter().enumerate() {
+            if !is_channel_slug(channel) {
+                return Err(format!("`{channel}` is not a channel name"));
+            }
+            if self.channels[..index].contains(channel) {
+                return Err(format!("#{channel} appears twice in the draft"));
+            }
+        }
+        for (index, sheep) in self.sheep.iter().enumerate() {
+            if self.sheep[..index]
+                .iter()
+                .any(|other| other.name == sheep.name)
+            {
+                return Err(format!("`{}` appears twice in the draft", sheep.name));
+            }
+            if !self.channels.contains(&sheep.channel) {
+                return Err(format!(
+                    "`{}` posts in #{} outside the draft",
+                    sheep.name, sheep.channel
+                ));
+            }
+            if normalize_display_name(&sheep.name).as_deref() != Some(sheep.name.as_str()) {
+                return Err(format!("`{}` is not a lowercase sheep name", sheep.name));
+            }
+            if normalize_display_name(&sheep.template).as_deref() != Some(sheep.template.as_str()) {
+                return Err(format!("`{}` has an invalid template name", sheep.name));
+            }
+            if sheep.cli != sheep.cli.to_lowercase()
+                || !crate::onboarding::is_supported_engine(&sheep.cli)
+            {
+                return Err(format!("`{}` names an unknown engine", sheep.name));
+            }
+            if sheep.fence != "read" && sheep.fence != "write" {
+                return Err(format!("`{}` has an unknown fence", sheep.name));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_inner(&mut self, adjustment: &Adjustment) -> Result<(), String> {
         match adjustment {
             Adjustment::RenameWorkspace(to) => {
                 let to = normalize_display_name(to).ok_or_else(|| {
@@ -147,6 +230,13 @@ impl SetupProposal {
                 })?;
                 if to == self.workspace {
                     return Ok(());
+                }
+                if self
+                    .channels
+                    .iter()
+                    .any(|channel| channel == &to && channel != &self.workspace)
+                {
+                    return Err(format!("#{to} is already a channel in the draft"));
                 }
                 if let Some(channel) = self
                     .channels
@@ -178,6 +268,12 @@ impl SetupProposal {
             }
             Adjustment::DropChannel(raw) => {
                 let channel = channel_slug(raw)?;
+                if channel == self.workspace {
+                    return Err(
+                        "the team channel follows the workspace name; rename the workspace instead"
+                            .to_owned(),
+                    );
+                }
                 let before = self.channels.len();
                 self.channels.retain(|item| *item != channel);
                 if self.channels.len() == before {
@@ -202,9 +298,6 @@ impl SetupProposal {
                 if self.sheep.len() == before {
                     return Err(format!("`{name}` is not in the draft"));
                 }
-                if self.sheep.len() > MAX_SHEEP || self.write_sheep() > MAX_WRITE_SHEEP {
-                    return Err("the draft is over the first-team limits".to_owned());
-                }
                 Ok(())
             }
             Adjustment::RenameSheep { from, to } => {
@@ -212,6 +305,9 @@ impl SetupProposal {
                 let to = normalize_display_name(to).ok_or_else(|| {
                     "sheep names are one lowercase word; try `rename scout to mapper`".to_owned()
                 })?;
+                if from == to {
+                    return Ok(());
+                }
                 if self.sheep.iter().any(|sheep| sheep.name == to) {
                     return Err(format!("`{to}` is already in the draft"));
                 }
@@ -413,17 +509,11 @@ fn parse_drop(rest: &str) -> Result<Adjustment, String> {
 
 fn channel_slug(raw: &str) -> Result<String, String> {
     let value = raw.trim().trim_start_matches('#');
-    if value.is_empty() {
-        return Err("channel names are one lowercase word".to_owned());
-    }
-    let slug = normalize_slug(value);
-    if !value
-        .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '#'))
-    {
-        return Err(format!("`{value}` is not a channel name"));
-    }
-    Ok(slug)
+    normalize_display_name(value).ok_or_else(|| format!("`{value}` is not a channel name"))
+}
+
+fn is_channel_slug(value: &str) -> bool {
+    normalize_display_name(value).as_deref() == Some(value)
 }
 
 fn sheep_name(raw: &str) -> Result<String, String> {
@@ -572,6 +662,20 @@ mod tests {
         let error = proposal.set_sheep_channel("scout", "nope").unwrap_err();
         assert!(error.contains("#nope"));
         proposal.set_sheep_channel("scout", "sheeps").unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_unknown_engines_and_templates() {
+        let mut proposal = draft(None);
+        proposal.sheep[0].cli = "../evil".to_owned();
+        assert!(proposal.validate().is_err());
+
+        proposal.sheep[0].cli = "opencode".to_owned();
+        proposal.sheep[0].template = "../../escape".to_owned();
+        assert!(proposal.validate().is_err());
+
+        proposal.sheep[0].template = "repo-scout".to_owned();
+        proposal.validate().expect("defaults are valid");
     }
 
     #[test]

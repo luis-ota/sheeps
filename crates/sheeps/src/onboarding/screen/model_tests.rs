@@ -34,6 +34,11 @@ fn screen(auth: &[&str]) -> Screen {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let ctx = Context::synthetic(dir, None, Draft::default());
     let mut screen = Screen::new(ctx, false, true);
     screen.report = report(auth);
@@ -94,8 +99,8 @@ fn accepting_the_cli_and_the_tiers_writes_the_config() {
     screen.accept_brain();
     assert_eq!(screen.stage, Stage::Activating);
     let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("status = \"active\""));
-    assert!(config.contains("simple_model"));
+    assert!(config.contains("state = \"team_chat\""), "{config}");
+    assert!(config.contains("simple"));
     assert!(config.contains("deepseek-v4.1-flash"));
     assert!(!config.contains("api_key"));
 }
@@ -116,11 +121,11 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
     screen.input.text = "a terminal control plane".to_owned();
     screen.send_composer();
     assert_eq!(screen.stage, Stage::Proposal);
-    let proposal = screen.proposal.clone().expect("proposal");
+    let proposal = screen.proposal().cloned().expect("proposal");
     assert_eq!(proposal.sheep.len(), 1);
     let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("status = \"draft\""));
-    assert!(!config.contains("setup_done"));
+    assert!(config.contains("state = \"team_chat\""), "{config}");
+    assert!(!config.contains("state = \"done\""));
     assert!(!config.contains("scout"));
     screen.proposal_create();
     screen.answer_bots(false);
@@ -128,20 +133,30 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
         if screen.stage != Stage::SheepBrain {
             break;
         }
-        let cli = screen.proposal.as_ref().unwrap().sheep[screen.sheep_question]
+        let cli = screen.proposal().unwrap().sheep[screen.sheep_question]
             .cli
             .clone();
         screen.answer_sheep_cli(&cli);
-        let channel = screen.proposal.as_ref().unwrap().sheep[screen.sheep_question]
+        let channel = screen.proposal().unwrap().sheep[screen.sheep_question]
             .channel
             .clone();
         screen.answer_sheep_channel(&channel);
     }
     assert_eq!(screen.stage, Stage::Confirming);
     screen.confirm_create();
-    assert_eq!(screen.stage, Stage::Done);
+    assert_eq!(
+        screen.stage,
+        Stage::Done,
+        "confirm failed: {:?} · {:?}",
+        screen.problem,
+        screen
+            .messages
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>()
+    );
     let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("status = \"confirmed\""));
+    assert!(config.contains("state = \"done\""), "{config}");
     assert!(config.contains("channels"));
 }
 
@@ -150,13 +165,15 @@ fn denying_the_card_creates_no_team() {
     let mut screen = screen(&["opencode"]);
     screen.confirm_cli();
     screen.accept_brain();
+    screen.open_chat();
     screen.input.text = "a terminal control plane".to_owned();
     screen.send_composer();
     screen.deny_confirmation();
     assert_eq!(screen.stage, Stage::Proposal);
     let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("status = \"draft\""));
-    assert!(!config.contains("setup_done"));
+    assert!(config.contains("state = \"team_chat\""), "{config}");
+    assert!(!config.contains("state = \"done\""));
+    assert!(!config.contains("scout"));
 }
 
 #[test]
@@ -181,7 +198,7 @@ fn esc_twice_exits_and_keeps_the_resume_point() {
     screen.confirm_cli();
     screen.handle_key(key(KeyCode::Esc));
     assert!(!screen.quit);
-    assert!(screen.ctx.draft.stage.as_deref() == Some("brain"));
+    assert_eq!(screen.ctx.draft.state, Some(OnboardingState::Brain));
     screen.handle_key(key(KeyCode::Esc));
     assert!(screen.quit);
 }
@@ -231,7 +248,7 @@ fn keyboard_completes_the_whole_first_run() {
     screen.handle_key(key(KeyCode::Char('a')));
     assert_eq!(screen.stage, Stage::Done);
     let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("status = \"confirmed\""));
+    assert!(config.contains("state = \"done\""), "{config}");
     screen.handle_key(key(KeyCode::Enter));
     assert!(screen.quit);
 }
@@ -239,14 +256,14 @@ fn keyboard_completes_the_whole_first_run() {
 #[test]
 fn adjusting_renames_the_workspace_and_its_channel() {
     let mut screen = test_screen(Stage::Proposal);
-    screen.bots_answered = false;
+    screen.ctx.draft.bots_asked = false;
     screen.handle_key(key(KeyCode::Char('e')));
     assert_eq!(screen.stage, Stage::Adjusting);
     for ch in "rename the workspace to flocks".chars() {
         screen.handle_key(key(KeyCode::Char(ch)));
     }
     screen.handle_key(key(KeyCode::Enter));
-    let proposal = screen.proposal.as_ref().expect("proposal");
+    let proposal = screen.proposal().expect("proposal");
     assert_eq!(proposal.workspace, "flocks");
     assert!(proposal.channels.contains(&"flocks".to_owned()));
     assert!(!proposal.channels.contains(&"sheeps".to_owned()));
@@ -254,18 +271,53 @@ fn adjusting_renames_the_workspace_and_its_channel() {
 }
 
 #[test]
-fn every_stage_has_a_persisted_resume_name() {
-    for stage in [
+fn every_stage_maps_to_one_persisted_state() {
+    let stages = [
         Stage::Arriving,
         Stage::Welcome,
         Stage::CliSelect,
+        Stage::Blocked,
+        Stage::WaitingInput,
         Stage::Brain,
+        Stage::Activating,
         Stage::TeamChat,
+        Stage::Adjusting,
         Stage::Proposal,
+        Stage::BotsTalk,
+        Stage::SheepBrain,
+        Stage::SheepChannel,
+        Stage::Confirming,
+        Stage::Creating,
+        Stage::Done,
+    ];
+    let mut seen = Vec::new();
+    for stage in stages {
+        let state = stage.state();
+        assert!(!state.as_str().is_empty());
+        assert_eq!(state.as_str(), state.as_str().to_lowercase());
+        assert_eq!(Stage::from_state(state).state(), state);
+        if !seen.contains(&state) {
+            seen.push(state);
+        }
+    }
+    assert_eq!(seen.len(), 7, "every onboarding state is reachable");
+}
+
+#[test]
+fn only_the_text_stages_have_a_composer() {
+    assert!(Stage::TeamChat.has_composer());
+    assert!(Stage::Adjusting.has_composer());
+    for stage in [
+        Stage::Welcome,
+        Stage::CliSelect,
+        Stage::Brain,
+        Stage::Proposal,
+        Stage::BotsTalk,
+        Stage::SheepBrain,
+        Stage::SheepChannel,
         Stage::Confirming,
         Stage::Done,
     ] {
-        assert!(!stage.resume_name().is_empty());
-        assert_eq!(stage.resume_name(), stage.resume_name().to_lowercase());
+        assert!(!stage.has_composer(), "{stage:?} must not draw a composer");
     }
 }

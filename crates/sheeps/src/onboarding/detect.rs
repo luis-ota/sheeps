@@ -137,14 +137,17 @@ fn timestamp(value: SystemTime) -> Timestamp {
 
 fn find_binary(env: &LocalEnvironment, binary: &str) -> Option<PathBuf> {
     for dir in &env.path_dirs {
+        if !is_trusted_dir(dir) {
+            continue;
+        }
         let candidate = dir.join(binary);
-        if is_executable(&candidate) {
+        if is_trusted_executable(&candidate) {
             return Some(candidate);
         }
         #[cfg(windows)]
         for extension in ["exe", "cmd", "bat"] {
             let candidate = dir.join(format!("{binary}.{extension}"));
-            if candidate.is_file() {
+            if is_trusted_executable(&candidate) {
                 return Some(candidate);
             }
         }
@@ -152,8 +155,47 @@ fn find_binary(env: &LocalEnvironment, binary: &str) -> Option<PathBuf> {
     None
 }
 
-fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
+/// `PATH` entries must be absolute, resolve to a real directory, not be
+/// writable by group or others and be owned by this user or root. A relative or
+/// empty entry is ignored. A symlinked entry is checked after resolution.
+fn is_trusted_dir(dir: &Path) -> bool {
+    if !dir.is_absolute() {
+        return false;
+    }
+    let Ok(resolved) = fs::canonicalize(dir) else {
+        return false;
+    };
+    let Ok(metadata) = fs::metadata(&resolved) else {
+        return false;
+    };
+    if !metadata.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o022 != 0 {
+            return false;
+        }
+        if !owned_by_this_user(metadata.uid()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A candidate binary must resolve (a package-manager symlink is normal) to an
+/// absolute regular file that is executable, not writable by group or others
+/// and owned by this user or root. The `PATH` directory itself was already
+/// checked, so only this user or root can place the link.
+fn is_trusted_executable(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let Ok(resolved) = fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(metadata) = fs::metadata(&resolved) else {
         return false;
     };
     if !metadata.is_file() {
@@ -161,21 +203,41 @@ fn is_executable(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
+        use std::os::unix::fs::MetadataExt;
+        let mode = metadata.mode();
+        if mode & 0o111 == 0 || mode & 0o022 != 0 {
+            return false;
+        }
+        if !owned_by_this_user(metadata.uid()) {
+            return false;
+        }
     }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn owned_by_this_user(uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    uid == 0
+        || fs::metadata("/proc/self")
+            .map(|metadata| metadata.uid() == uid)
+            .unwrap_or(false)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn owned_by_this_user(_uid: u32) -> bool {
+    true
 }
 
 /// Runs `--version` with a hard deadline. The probe never reads prompts.
 fn probe_version(binary: &Path) -> Option<String> {
     let mut child = Command::new(binary)
         .arg("--version")
+        .env_clear()
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -527,6 +589,11 @@ mod tests {
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&bin).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let mut variables = BTreeMap::new();
         variables.insert("HOME".to_owned(), home.display().to_string());
         variables.insert("XDG_DATA_HOME".to_owned(), data.display().to_string());
@@ -601,6 +668,89 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let env = test_env(&root);
         assert!(!probe_is_available(&env, "opencode"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_and_empty_path_entries_are_ignored() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("sheeps-relative-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut env = test_env(&root);
+        let relative = root.join("bin/opencode");
+        write_executable(&relative, "#!/bin/sh\necho relative\n");
+        fs::set_permissions(root.join("bin"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        env.path_dirs = vec![PathBuf::from(""), PathBuf::from("bin")];
+        assert_eq!(find_binary(&env, "opencode"), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_writable_path_directory_is_ignored() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("sheeps-world-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let env = test_env(&root);
+        let bin = env.path_dirs[0].join("opencode");
+        write_executable(&bin, "#!/bin/sh\necho opencode 1.0.0\n");
+        fs::set_permissions(&env.path_dirs[0], fs::Permissions::from_mode(0o777)).unwrap();
+
+        assert!(find_binary(&env, "opencode").is_none());
+        assert!(!probe_is_available(&env, "opencode"));
+        fs::set_permissions(&env.path_dirs[0], fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_path_directory_is_checked_after_resolution() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("sheeps-link-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut env = test_env(&root);
+        let real = root.join("real-bin");
+        fs::create_dir_all(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&real.join("opencode"), "#!/bin/sh\necho opencode 1.0.0\n");
+        let link = root.join("linked-bin");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        env.path_dirs = vec![link];
+
+        assert!(find_binary(&env, "opencode").is_some());
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(find_binary(&env, "opencode").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_binary_resolves_only_to_a_trusted_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("sheeps-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let env = test_env(&root);
+        let real = env.path_dirs[0].join("real-opencode");
+        write_executable(&real, "#!/bin/sh\necho opencode 1.0.0\n");
+        std::os::unix::fs::symlink(&real, env.path_dirs[0].join("opencode")).unwrap();
+        assert!(find_binary(&env, "opencode").is_some());
+
+        // A link to a binary anyone can rewrite is refused.
+        let open = root.join("open-bin");
+        fs::create_dir_all(&open).unwrap();
+        let target = open.join("opencode");
+        write_executable(&target, "#!/bin/sh\necho opencode 1.0.0\n");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::remove_file(env.path_dirs[0].join("opencode")).unwrap();
+        std::os::unix::fs::symlink(&target, env.path_dirs[0].join("opencode")).unwrap();
+        assert!(find_binary(&env, "opencode").is_none());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

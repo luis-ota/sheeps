@@ -11,8 +11,8 @@ use ratatui::widgets::Widget;
 use sheeps_core::models::TIERS;
 
 use super::cards::{
-    bots_options, composer, confirm_card, overlay_detail, overlay_picker, proposal_card,
-    sheep_options,
+    CardMetrics, bots_options, composer, confirm_card, overlay_detail, overlay_picker,
+    proposal_card, sheep_options,
 };
 use super::chat::Message;
 use super::model::{Action, HitArea, Screen, Stage};
@@ -141,6 +141,7 @@ fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
             ("s skip", None),
             ("1 2 3 pick", None),
             ("4 fallback", Some(Action::FallbackRow)),
+            ("0 no fallback", Some(Action::FallbackClear)),
             ("? explain", Some(Action::ExplainBrain)),
             ("esc defer", Some(Action::Defer)),
         ],
@@ -368,7 +369,7 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
             text(palette)
         },
     );
-    let value = format!(" [{}]", screen.fallback.as_deref().unwrap_or("none"));
+    let value = format!(" [{}]", screen.fallback.as_deref().unwrap_or("no fallback"));
     let value_x = body.x + 4 + 10;
     canvas.put(
         value_x,
@@ -415,7 +416,7 @@ fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
         screen.unicode,
     );
     canvas.put(body.x + 15, body.y + 1, "bento is awake", accent(palette));
-    let fallback = screen.fallback.as_deref().unwrap_or("none");
+    let fallback = screen.fallback.as_deref().unwrap_or("no fallback");
     let detail = format!(
         "{} · {} · fallback {}",
         engine, screen.plan.medium, fallback
@@ -433,11 +434,11 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
     let palette = canvas.palette;
     let top = body.y;
     let width = body.width.saturating_sub(4).max(20) as usize;
-    // Interaction block is anchored above the footer.
-    let (card_height, options_height) = interaction_heights(screen);
-    let composer_height = 1;
+    // Interaction block is anchored above the footer, with one source of
+    // truth for its height.
+    let metrics = CardMetrics::for_screen(screen);
     let bottom = body.bottom();
-    let interaction_top = bottom.saturating_sub(card_height + options_height + composer_height + 1);
+    let interaction_top = bottom.saturating_sub(metrics.total() + 1);
     let timeline_bottom = interaction_top.saturating_sub(1);
     let height = timeline_bottom.saturating_sub(top) as usize;
     let lines = message_lines(&screen.messages, width);
@@ -455,7 +456,7 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
     }
     match screen.stage {
         Stage::Proposal => {
-            if let Some(proposal) = screen.proposal.as_ref() {
+            if let Some(proposal) = screen.proposal() {
                 proposal_card(
                     canvas,
                     proposal,
@@ -468,7 +469,7 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
             }
         }
         Stage::Confirming | Stage::Creating => {
-            if let Some(proposal) = screen.proposal.as_ref() {
+            if let Some(proposal) = screen.proposal() {
                 confirm_card(canvas, proposal, body.x + 2, interaction_top, width, hits);
             }
         }
@@ -478,7 +479,7 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
         }
         _ => {}
     }
-    if screen.stage.is_chat() {
+    if screen.stage.has_composer() {
         composer(
             canvas,
             screen,
@@ -558,25 +559,6 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
         lines.push(String::new());
     }
     lines
-}
-
-fn interaction_heights(screen: &Screen) -> (u16, u16) {
-    match screen.stage {
-        Stage::Proposal => {
-            let sheep = screen
-                .proposal
-                .as_ref()
-                .map(|proposal| proposal.sheep.len())
-                .unwrap_or(0);
-            ((sheep + 6) as u16, 0)
-        }
-        Stage::Confirming | Stage::Creating => (7, 0),
-        Stage::BotsTalk => (0, 1),
-        Stage::SheepBrain | Stage::SheepChannel => {
-            (0, (screen.sheep_options().len().min(6) + 1) as u16)
-        }
-        _ => (0, 0),
-    }
 }
 
 #[cfg(test)]

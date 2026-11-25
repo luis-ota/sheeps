@@ -3,10 +3,61 @@
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-use super::model::{Action, Detail, HitArea, PickerKind, Screen};
+use super::model::{Action, Detail, HitArea, PickerKind, Screen, Stage};
 use super::paint::{Canvas, accent, muted, text};
 use super::view::wrap;
 use crate::tui::theme::Palette;
+
+/// Height of the confirmation card, used by the card itself and by the layout.
+pub(super) const CONFIRM_CARD_HEIGHT: u16 = 7;
+
+/// Height of the suggestion card for a given number of sheep.
+pub(super) fn proposal_height(sheep: usize) -> u16 {
+    (sheep + 6) as u16
+}
+
+/// The single source of truth for the vertical footprint of the interaction
+/// block: the card, the option rows and the composer. The renderer decides
+/// where the timeline ends from these numbers, and the cards draw themselves
+/// with the same ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CardMetrics {
+    pub card: u16,
+    pub options: u16,
+    pub composer: u16,
+}
+
+impl CardMetrics {
+    pub(super) fn for_screen(screen: &Screen) -> Self {
+        let card = match screen.stage {
+            Stage::Proposal => proposal_height(
+                screen
+                    .proposal()
+                    .map(|proposal| proposal.sheep.len())
+                    .unwrap_or(0),
+            ),
+            Stage::Confirming | Stage::Creating => CONFIRM_CARD_HEIGHT,
+            _ => 0,
+        };
+        let options = match screen.stage {
+            Stage::BotsTalk => 1,
+            Stage::SheepBrain | Stage::SheepChannel => {
+                (screen.sheep_options().len().min(6) + 1) as u16
+            }
+            _ => 0,
+        };
+        let composer = if screen.stage.has_composer() { 1 } else { 0 };
+        Self {
+            card,
+            options,
+            composer,
+        }
+    }
+
+    pub(super) fn total(self) -> u16 {
+        self.card + self.options + self.composer
+    }
+}
 
 fn sheet(canvas: &mut Canvas<'_>, x: u16, y: u16, width: u16, title: &str) -> Rect {
     let palette = canvas.palette;
@@ -46,7 +97,7 @@ pub(super) fn proposal_card(
 ) -> u16 {
     let palette = canvas.palette;
     let width = (width as u16).min(72);
-    let height = (proposal.sheep.len() + 6) as u16;
+    let height = proposal_height(proposal.sheep.len());
     canvas.fill_rect(
         Rect::new(x, y, width, height),
         Style::new().bg(palette.panel),
@@ -121,7 +172,7 @@ pub(super) fn confirm_card(
 ) -> u16 {
     let palette = canvas.palette;
     let width = (width as u16).min(72);
-    let height = 7;
+    let height = CONFIRM_CARD_HEIGHT;
     canvas.fill_rect(
         Rect::new(x, y, width, height),
         Style::new().bg(palette.panel),

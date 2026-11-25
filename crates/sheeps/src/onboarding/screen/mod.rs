@@ -97,7 +97,7 @@ pub(crate) fn run(options: ScreenOptions) -> u8 {
     let ctx = match Context::load(options.workspace.clone()) {
         Ok(ctx) => ctx,
         Err(message) => {
-            eprintln!("sheeps onboarding: {message}");
+            eprintln!("sheeps onboarding: {}", crate::sanitize::text(&message));
             return EXIT_FAILURE;
         }
     };
@@ -121,7 +121,7 @@ fn run_loop(mut screen: Screen) -> u8 {
     let guard = match TerminalGuard::enter() {
         Ok(guard) => guard,
         Err(message) => {
-            eprintln!("sheeps onboarding: {message}");
+            eprintln!("sheeps onboarding: {}", crate::sanitize::text(&message));
             return EXIT_FAILURE;
         }
     };
@@ -129,7 +129,10 @@ fn run_loop(mut screen: Screen) -> u8 {
     let terminal = match Terminal::new(backend) {
         Ok(terminal) => terminal,
         Err(error) => {
-            eprintln!("sheeps onboarding: ratatui terminal: {error}");
+            eprintln!(
+                "sheeps onboarding: ratatui terminal: {}",
+                crate::sanitize::text(&error.to_string())
+            );
             return EXIT_FAILURE;
         }
     };
@@ -138,7 +141,7 @@ fn run_loop(mut screen: Screen) -> u8 {
     match result {
         Ok(Ok(())) => EXIT_OK,
         Ok(Err(message)) => {
-            eprintln!("sheeps onboarding: {message}");
+            eprintln!("sheeps onboarding: {}", crate::sanitize::text(&message));
             EXIT_FAILURE
         }
         Err(_) => {

@@ -131,7 +131,7 @@ fn clicking_a_cli_selects_and_double_click_confirms() {
 #[test]
 fn clicking_the_proposal_button_opens_the_bots_question() {
     let mut screen = test_screen(Stage::Proposal);
-    screen.bots_answered = false;
+    screen.ctx.draft.bots_asked = false;
     let (_, hits) = render(&screen);
     screen.publish_frame(Rect::new(0, 0, 80, 24), hits.clone());
     let button = hits

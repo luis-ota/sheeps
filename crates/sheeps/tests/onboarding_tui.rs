@@ -36,6 +36,15 @@ impl Fixture {
         for dir in [&home, &data, &bin, &config, &workspace] {
             fs::create_dir_all(dir).unwrap();
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Detection and the config writer refuse directories other users
+            // can write to, so the fixture is independent of the umask.
+            for dir in [&home, &data, &bin, &config, &workspace] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
         let fixture = Self {
             root,
             home,
@@ -173,9 +182,8 @@ fn the_first_run_screen_accepts_the_one_key_flow() {
     assert!(text.contains("bento is awake"), "activation missing");
 
     let config = fs::read_to_string(fixture.config_path()).expect("config written");
-    assert!(config.contains("status = \"active\""), "{config}");
     assert!(config.contains("[setup]"), "{config}");
-    assert!(config.contains("status = \"confirmed\""), "{config}");
+    assert!(config.contains("state = \"done\""), "{config}");
     assert!(config.contains("name = \"scout\""), "{config}");
     assert!(config.contains("cli = \"opencode\""), "{config}");
     assert!(!config.contains("super-secret-token"));

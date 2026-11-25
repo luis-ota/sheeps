@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::{Position, Rect};
 use sheeps_core::models::{ModelPlan, ModelTier, can_serve_tiers, options_for};
-use sheeps_core::onboarding::{DetectionReport, DetectionState, EngineScore};
+use sheeps_core::onboarding::{DetectionReport, DetectionState, EngineScore, OnboardingState};
 use sheeps_core::proposal::SetupProposal;
 
 use super::chat::{self, Message};
@@ -46,16 +46,31 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
-    /// Persisted resume name.
-    pub fn resume_name(self) -> &'static str {
+    /// The one persisted onboarding state this stage projects.
+    pub fn state(self) -> OnboardingState {
         match self {
-            Self::Arriving | Self::Welcome => "welcome",
-            Self::CliSelect | Self::Blocked | Self::WaitingInput => "cli_select",
-            Self::Brain | Self::Activating => "brain",
-            Self::TeamChat | Self::Adjusting => "team_chat",
-            Self::Proposal | Self::BotsTalk | Self::SheepBrain | Self::SheepChannel => "proposal",
-            Self::Confirming | Self::Creating | Self::Failed => "confirming",
-            Self::Done => "setup_done",
+            Self::Arriving | Self::Welcome => OnboardingState::Welcome,
+            Self::CliSelect | Self::Blocked | Self::WaitingInput => OnboardingState::CliSelect,
+            Self::Brain | Self::Activating => OnboardingState::Brain,
+            Self::TeamChat | Self::Adjusting => OnboardingState::TeamChat,
+            Self::Proposal | Self::BotsTalk | Self::SheepBrain | Self::SheepChannel => {
+                OnboardingState::Proposal
+            }
+            Self::Confirming | Self::Creating | Self::Failed => OnboardingState::Confirming,
+            Self::Done => OnboardingState::Done,
+        }
+    }
+
+    /// The stage that resumes at a persisted state.
+    pub fn from_state(state: OnboardingState) -> Self {
+        match state {
+            OnboardingState::Welcome => Self::Welcome,
+            OnboardingState::CliSelect => Self::CliSelect,
+            OnboardingState::Brain => Self::Brain,
+            OnboardingState::TeamChat => Self::TeamChat,
+            OnboardingState::Proposal => Self::Proposal,
+            OnboardingState::Confirming => Self::Confirming,
+            OnboardingState::Done => Self::Done,
         }
     }
 
@@ -69,29 +84,10 @@ impl Stage {
         }
     }
 
-    /// Whether the stage is a chat with the composer.
-    pub fn is_chat(self) -> bool {
-        matches!(
-            self,
-            Self::TeamChat
-                | Self::Adjusting
-                | Self::BotsTalk
-                | Self::SheepBrain
-                | Self::SheepChannel
-        )
-    }
-
-    fn from_resume(name: &str) -> Option<Self> {
-        match name {
-            "welcome" => Some(Self::Welcome),
-            "cli_select" => Some(Self::CliSelect),
-            "brain" => Some(Self::Brain),
-            "team_chat" => Some(Self::TeamChat),
-            "proposal" => Some(Self::Proposal),
-            "confirming" => Some(Self::Confirming),
-            "setup_done" => Some(Self::Done),
-            _ => None,
-        }
+    /// Whether this stage has a text field to type in. Selection screens
+    /// (`bots talk`, per-sheep rows) do not, so they never draw a composer.
+    pub fn has_composer(self) -> bool {
+        matches!(self, Self::TeamChat | Self::Adjusting)
     }
 }
 
@@ -292,6 +288,7 @@ pub(crate) enum Action {
     Defer,
     Tier(ModelTier),
     FallbackRow,
+    FallbackClear,
     PickerRow(usize),
     PickerClose,
     ProposalCreate,
@@ -362,14 +359,9 @@ pub(crate) struct Screen {
     pub fallback: Option<String>,
     pub brain_focus: usize,
     pub picker: Option<Picker>,
-    pub project: String,
-    pub proposal: Option<SetupProposal>,
-    pub bots_talk: bool,
-    pub bots_answered: bool,
     pub sheep_question: usize,
     pub sheep_phase: SheepPhase,
     pub sheep_focus: usize,
-    pub adjust_rounds: u8,
     pub messages: Vec<Message>,
     pub input: TextInput,
     pub timeline_scroll: usize,
@@ -410,17 +402,9 @@ impl Screen {
             .or_else(|| ctx.draft.engine.clone())
             .or_else(|| report.recommended_id().map(str::to_owned));
         let mut degraded_models = false;
-        let plan = match (
-            &ctx.draft.simple_model,
-            &ctx.draft.medium_model,
-            &ctx.draft.complex_model,
-        ) {
-            (Some(simple), Some(medium), Some(complex)) => ModelPlan {
-                simple: simple.clone(),
-                medium: medium.clone(),
-                complex: complex.clone(),
-            },
-            _ => match engine.as_deref().and_then(ModelPlan::defaults) {
+        let plan = match ctx.draft.models.clone() {
+            Some(plan) => plan,
+            None => match engine.as_deref().and_then(ModelPlan::defaults) {
                 Some(plan) => plan,
                 None => {
                     degraded_models = true;
@@ -428,31 +412,19 @@ impl Screen {
                 }
             },
         };
-        let fallback = ctx
-            .draft
-            .fallback_cli
-            .clone()
-            .filter(|value| value != "none")
-            .or_else(|| {
-                engine.as_ref().and_then(|brain| {
-                    cli_ids
-                        .iter()
-                        .find(|id| *id != brain && can_serve_tiers(id))
-                        .cloned()
-                })
-            });
-        let proposal = ctx.draft.proposal();
-        let bots_answered = ctx.draft.bots_talk.is_some();
-        let mut stage = ctx
-            .draft
-            .stage
-            .as_deref()
-            .and_then(Stage::from_resume)
-            .unwrap_or(if ctx.draft.arrival_seen {
-                Stage::Welcome
-            } else {
-                Stage::Arriving
-            });
+        let fallback = ctx.draft.fallback_cli.clone().or_else(|| {
+            engine.as_ref().and_then(|brain| {
+                cli_ids
+                    .iter()
+                    .find(|id| *id != brain && can_serve_tiers(id))
+                    .cloned()
+            })
+        });
+        let mut stage = match ctx.draft.state {
+            Some(state) => Stage::from_state(state),
+            None if ctx.draft.arrival_seen => Stage::Welcome,
+            None => Stage::Arriving,
+        };
         if matches!(stage, Stage::CliSelect) && cli_ids.is_empty() {
             stage = if report.state == DetectionState::Blocked {
                 Stage::Blocked
@@ -463,12 +435,25 @@ impl Screen {
         if matches!(stage, Stage::Brain) && engine.is_none() {
             stage = Stage::CliSelect;
         }
-        if matches!(stage, Stage::Proposal | Stage::Confirming) && proposal.is_none() {
+        if matches!(
+            stage,
+            Stage::Proposal | Stage::Confirming | Stage::BotsTalk | Stage::SheepBrain
+        ) && ctx.draft.proposal.is_none()
+        {
             stage = Stage::TeamChat;
         }
-        let project = ctx.draft.project.clone().unwrap_or_default();
-        let ctx_bots_talk = ctx.draft.bots_talk.unwrap_or(false);
-        let ctx_adjust_rounds = ctx.draft.adjust_rounds;
+        let confirmed = ctx
+            .existing
+            .as_ref()
+            .and_then(|config| config.setup.as_ref())
+            .is_some_and(|setup| setup.is_confirmed());
+        if stage == Stage::Done && !confirmed {
+            stage = if ctx.draft.proposal.is_some() {
+                Stage::Confirming
+            } else {
+                Stage::TeamChat
+            };
+        }
         let mut screen = Self {
             ctx,
             palette: crate::tui::theme::Palette::new(crate::tui::theme::ColorLevel::NoColor),
@@ -484,14 +469,9 @@ impl Screen {
             fallback,
             brain_focus: 0,
             picker: None,
-            project,
-            proposal,
-            bots_talk: ctx_bots_talk,
-            bots_answered,
             sheep_question: 0,
             sheep_phase: SheepPhase::Brain,
             sheep_focus: 0,
-            adjust_rounds: ctx_adjust_rounds,
             messages: Vec::new(),
             input: TextInput::default(),
             timeline_scroll: 0,
@@ -589,6 +569,15 @@ impl Screen {
             .collect()
     }
 
+    /// `0` on the brain screen: the brain runs alone, with no fallback. There
+    /// is no `none` row and no sentinel value.
+    pub fn clear_fallback(&mut self) {
+        self.fallback = None;
+        self.ctx.draft.fallback_cli = None;
+        self.toast = Some("no fallback cli".to_owned());
+        self.needs_redraw = true;
+    }
+
     /// Model options for one tier; the current model is always present.
     pub fn model_options(&self, tier: ModelTier) -> Vec<String> {
         let engine = self.engine.clone().unwrap_or_default();
@@ -610,19 +599,12 @@ impl Screen {
         };
         let options = match &picker.kind {
             PickerKind::Tier(tier) => self.model_options(*tier),
-            PickerKind::Fallback => {
-                let mut options = self.fallback_candidates();
-                options.push("none".to_owned());
-                options
-            }
+            PickerKind::Fallback => self.fallback_candidates(),
             PickerKind::SheepCli(_) => self.cli_ids.clone(),
-            PickerKind::SheepChannel(index) => {
-                let _ = index;
-                self.proposal
-                    .as_ref()
-                    .map(|proposal| proposal.channels.clone())
-                    .unwrap_or_default()
-            }
+            PickerKind::SheepChannel(_) => self
+                .proposal()
+                .map(|proposal| proposal.channels.clone())
+                .unwrap_or_default(),
         };
         let query = picker.query.to_lowercase();
         options
@@ -660,20 +642,45 @@ impl Screen {
 }
 
 impl Screen {
+    /// The one team draft. Everything that reads or edits the proposal goes
+    /// through here; the screen never keeps a second copy.
+    pub fn proposal(&self) -> Option<&SetupProposal> {
+        self.ctx.draft.proposal.as_ref()
+    }
+
+    /// The project line typed in the chat, or an empty string.
+    pub fn project_line(&self) -> String {
+        self.ctx.draft.project.clone().unwrap_or_default()
+    }
+
+    /// Whether the bots question was already answered.
+    pub fn bots_answered(&self) -> bool {
+        self.ctx.draft.bots_asked
+    }
+
+    /// Persists the draft with the single onboarding state of this stage.
+    pub(super) fn save_draft(&mut self) {
+        if self.stage != Stage::Failed {
+            self.ctx.draft.state = Some(self.stage.state());
+        }
+        let _ = self.ctx.save_draft();
+    }
+
     pub(super) fn seed_conversation(&mut self) {
         let stage = self.stage;
         self.messages = chat::team_chat_intro();
+        let project = self.project_line();
         match stage {
             Stage::Proposal | Stage::BotsTalk | Stage::SheepBrain | Stage::SheepChannel => {
-                if let Some(proposal) = self.proposal.clone() {
-                    if !self.project.is_empty() {
-                        self.messages.push(Message::human(self.project.clone()));
+                if let Some(proposal) = self.proposal().cloned() {
+                    if !project.is_empty() {
+                        self.messages.push(Message::human(project.clone()));
                         self.messages
-                            .push(chat::suggestion_message(&self.project, &proposal));
+                            .push(chat::suggestion_message(&project, &proposal));
                     }
                     self.messages.push(chat::bots_message(&proposal));
-                    if self.bots_answered {
-                        self.messages.push(Message::human(if self.bots_talk {
+                    if self.bots_answered() {
+                        self.messages.push(Message::human(if proposal.bots_talk {
                             "yes"
                         } else {
                             "no"
@@ -682,18 +689,18 @@ impl Screen {
                 }
             }
             Stage::Confirming | Stage::Creating | Stage::Failed => {
-                if let Some(proposal) = self.proposal.clone() {
-                    if !self.project.is_empty() {
-                        self.messages.push(Message::human(self.project.clone()));
+                if let Some(proposal) = self.proposal().cloned() {
+                    if !project.is_empty() {
+                        self.messages.push(Message::human(project.clone()));
                         self.messages
-                            .push(chat::suggestion_message(&self.project, &proposal));
+                            .push(chat::suggestion_message(&project, &proposal));
                     }
                     self.messages.push(chat::confirm_message(&proposal));
                 }
             }
             Stage::Done => {
-                if let Some(proposal) = &self.proposal {
-                    self.messages.push(chat::done_message(proposal));
+                if let Some(proposal) = self.proposal().cloned() {
+                    self.messages.push(chat::done_message(&proposal));
                 }
             }
             _ => {}
@@ -703,7 +710,7 @@ impl Screen {
     pub(super) fn mark_arrival_seen(&mut self) {
         if !self.ctx.draft.arrival_seen {
             self.ctx.draft.arrival_seen = true;
-            let _ = self.ctx.save_draft(self.stage.resume_name());
+            self.save_draft();
         }
     }
 
@@ -755,10 +762,6 @@ impl Screen {
         self.needs_redraw = true;
     }
 
-    pub(super) fn save_resume(&mut self, stage: &str) {
-        let _ = self.ctx.save_draft(stage);
-    }
-
     pub(super) fn fail(&mut self, message: String) {
         self.stage = Stage::Failed;
         self.problem = Some(format!("! {message}"));
@@ -790,6 +793,11 @@ pub(crate) fn test_screen(stage: Stage) -> Screen {
             .as_nanos()
     ));
     std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let ctx = Context::synthetic(dir, None, super::persist::Draft::default());
     let mut screen = Screen::new(ctx, false, true);
     let now = super::persist::now();
@@ -807,17 +815,22 @@ pub(crate) fn test_screen(stage: Stage) -> Screen {
     screen.report = assess(&evidence, now, 10);
     screen.cli_ids = authenticated_ids(&screen.report);
     screen.engine = Some("opencode".to_owned());
-    screen.plan = ModelPlan::defaults("opencode").expect("catalog");
+    let plan = ModelPlan::defaults("opencode").expect("catalog");
+    screen.plan = plan.clone();
     screen.fallback = Some("claude".to_owned());
-    screen.project = "a terminal control plane".to_owned();
-    screen.bots_answered = true;
-    screen.proposal = Some(SetupProposal::suggest(
-        &screen.project,
+    screen.ctx.draft.engine = Some("opencode".to_owned());
+    screen.ctx.draft.models = Some(plan);
+    screen.ctx.draft.fallback_cli = Some("claude".to_owned());
+    screen.ctx.draft.project = Some("a terminal control plane".to_owned());
+    screen.ctx.draft.bots_asked = true;
+    screen.ctx.draft.proposal = Some(SetupProposal::suggest(
+        "a terminal control plane",
         "sheeps",
         Some(GitState::Dirty),
         "opencode",
     ));
     screen.stage = stage;
+    screen.ctx.draft.state = Some(stage.state());
     screen.sync_selection();
     screen.setup_problem();
     screen.messages.clear();
