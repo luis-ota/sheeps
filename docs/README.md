@@ -12,9 +12,11 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Arquitetura alvo](architecture/target.md) — proposta consolidada, aguardando validacao.
 - [Produto e MVP](product/mvp.md) — proposta consolidada, aguardando validacao.
 - [Direcao de TUI](product/tui-direction.md) — requisito definido; pesquisa consolidada, design detalhado pendente.
+- [Bot chat](product/bot-chat.md) — proposal: interaction grammar, guarantees and the chat surface.
 - [Onboarding e capataz](product/onboarding-capataz.md) — proposta: primeira execucao, `bento`, permissoes e fases F0–F3.
 - [Arquitetura do capataz](architecture/capataz.md) — proposta: grants, intent, planos, auditoria, isolamento e testes.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
+- [Bot chat plan](engineering/bot-chat-plan.md) — proposal: M0–M6, durable queue, approvals, capabilities, reconciliation and tests.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
 - [Decisoes arquiteturais](decisions/) — processo e ADRs propostos.
 
