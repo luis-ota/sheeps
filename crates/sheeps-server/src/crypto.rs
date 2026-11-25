@@ -93,9 +93,24 @@ mod tests {
     #[test]
     fn changed_body_or_timestamp_fails() {
         let signature = sign(b"secret", 10, b"body").unwrap();
-        assert!(verify_any(b"secret", 10, b"body", &[signature.clone()]));
-        assert!(!verify_any(b"secret", 10, b"body!", &[signature.clone()]));
-        assert!(!verify_any(b"secret", 11, b"body", &[signature.clone()]));
+        assert!(verify_any(
+            b"secret",
+            10,
+            b"body",
+            std::slice::from_ref(&signature)
+        ));
+        assert!(!verify_any(
+            b"secret",
+            10,
+            b"body!",
+            std::slice::from_ref(&signature)
+        ));
+        assert!(!verify_any(
+            b"secret",
+            11,
+            b"body",
+            std::slice::from_ref(&signature)
+        ));
         assert!(!verify_any(b"other", 10, b"body", &[signature]));
     }
 
