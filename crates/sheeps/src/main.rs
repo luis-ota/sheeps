@@ -21,8 +21,34 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
-        // Like herdr itself: no subcommand opens the interactive TUI.
-        None => run_tui(tui::TuiOptions::from_plain(false)).await,
+        // Like herdr itself: no subcommand opens the interactive TUI. The very
+        // first run (no confirmed team yet) opens the dedicated onboarding
+        // screen instead, which owns the terminal until the team exists.
+        None => {
+            if onboarding::screen::is_pending() {
+                if !onboarding::screen::is_interactive() {
+                    greeting();
+                    eprintln!(
+                        "first run needs a terminal · run `sheeps onboarding` in a tty or `sheeps init --no-input`"
+                    );
+                    ExitCode::from(3)
+                } else {
+                    let options = onboarding::screen::ScreenOptions::from_flags(false, false, None);
+                    run_onboarding(options).await
+                }
+            } else {
+                run_tui(tui::TuiOptions::from_plain(false)).await
+            }
+        }
+        Some(Command::Onboarding {
+            no_motion,
+            plain,
+            workspace,
+        }) => {
+            let options =
+                onboarding::screen::ScreenOptions::from_flags(no_motion, plain, workspace);
+            run_onboarding(options).await
+        }
         Some(Command::Bench {
             samples,
             bots,
@@ -62,6 +88,19 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain)).await,
+    }
+}
+
+/// Runs the onboarding screen on a blocking worker so the terminal stays
+/// responsive to the async runtime's shutdown path.
+async fn run_onboarding(options: onboarding::screen::ScreenOptions) -> ExitCode {
+    let run = tokio::task::spawn_blocking(move || onboarding::screen::run(options)).await;
+    match run {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("🐑 onboarding thread failed: {error}");
+            ExitCode::from(2)
+        }
     }
 }
 
@@ -108,6 +147,23 @@ async fn open_tui_runtime() -> Result<tui::HerdrRuntime, String> {
         .await
         .map_err(|error| format!("herdr-core connection task failed: {error}"))?
         .map_err(|error| format!("herdr-core unavailable (hc): {error}"))
+}
+
+/// Opening message: what exists and what does not exist yet. Used when the
+/// first run has no terminal to host the onboarding screen.
+fn greeting() {
+    println!("🐑 sheeps v{} — control plane", env!("CARGO_PKG_VERSION"));
+    println!();
+    println!("The SQLite store is real and the TUI talks to the real herdr-core (hc) adapter.");
+    println!("Crates:");
+    println!("  - sheeps-core    independent domain");
+    println!("  - sheeps-herdr   real herdr-core JSON-RPC client (hc)");
+    println!("  - sheeps-store   SQLite persistence (WAL, migrations, lock)");
+    println!();
+    println!("Try:");
+    println!("  sheeps --help");
+    println!("  sheeps doctor");
+    println!("  sheeps onboarding");
 }
 
 /// Environment diagnostic — queries the real `hc` and opens the durable store.

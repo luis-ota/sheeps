@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
     name = "sheeps",
     version,
     about = "control plane in the terminal for teams of autonomous agents",
-    long_about = "Control plane in the terminal for teams of autonomous agents.\n\nRun without a subcommand to open the interactive TUI, the same as `sheeps tui`."
+    long_about = "Control plane in the terminal for teams of autonomous agents.\n\nRun without a subcommand to open the interactive TUI, the same as `sheeps tui`. On the very first run it opens the dedicated first-run screen instead."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -40,6 +40,18 @@ pub enum Command {
         /// count engine command names in the shell history (signal s6)
         #[arg(long)]
         scan_history: bool,
+    },
+    /// open the dedicated first-run screen (also opens on the first run of `sheeps`)
+    Onboarding {
+        /// render the final frame directly, without the arrival animation
+        #[arg(long)]
+        no_motion: bool,
+        /// no color, no ornamental unicode and no animation
+        #[arg(long)]
+        plain: bool,
+        /// workspace path; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
     },
     /// print a basic environment diagnostic
     Doctor,
@@ -104,6 +116,12 @@ mod tests {
                 .command,
             Some(Command::Init { .. })
         ));
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "onboarding"])
+                .expect("onboarding parses")
+                .command,
+            Some(Command::Onboarding { .. })
+        ));
     }
 
     #[test]
@@ -111,6 +129,7 @@ mod tests {
         let help = Cli::command().render_long_help().to_string();
         for expected in [
             "init",
+            "onboarding",
             "doctor",
             "tui",
             "bench",
