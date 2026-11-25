@@ -13,6 +13,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Produto e MVP](product/mvp.md) — proposta consolidada, aguardando validacao.
 - [Direcao de TUI](product/tui-direction.md) — requisito definido; pesquisa consolidada, design detalhado pendente.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
+- [Desempenho da TUI](engineering/tui-performance.md) — metas de p99 e medicao de 25/11/2026.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
 - [Decisoes arquiteturais](decisions/) — processo e ADRs propostos.
 
