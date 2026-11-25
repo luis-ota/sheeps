@@ -175,7 +175,11 @@ BEGIN SELECT RAISE(ABORT, 'memory identity is immutable'); END;
 
 CREATE TRIGGER memory_record_version_no_update BEFORE UPDATE ON memory_record_version
 BEGIN SELECT RAISE(ABORT, 'memory versions are immutable'); END;
+-- Versions may only be removed by purge, after the parent is already 'purged'.
 CREATE TRIGGER memory_record_version_no_delete BEFORE DELETE ON memory_record_version
+WHEN NOT EXISTS (
+    SELECT 1 FROM memory_record WHERE id = OLD.record_id AND status = 'purged'
+)
 BEGIN SELECT RAISE(ABORT, 'memory versions are immutable'); END;
 
 CREATE TRIGGER memory_event_no_update BEFORE UPDATE ON memory_event

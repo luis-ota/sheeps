@@ -17,7 +17,7 @@ use ulid::Ulid;
 
 use crate::StoreError;
 use crate::connection::{set_private_permissions, sync_directory};
-use crate::memory::records::{list_for_projection, timestamp_to_ms};
+use crate::memory::records::{list_for_projection, timestamp, timestamp_to_ms};
 use crate::writer::Store;
 
 /// Default memory budget for the frozen core, in approximate tokens.
@@ -60,7 +60,7 @@ impl Store {
             ));
         }
         let records = list_for_projection(self.connection(), scope)?;
-        let now = Timestamp::from_millis(crate::connection::now_ms());
+        let now = timestamp(crate::connection::now_ms())?;
         let entries = render_entries(&records);
         let content_hash = ContentHash::compute_bytes(entries.as_bytes());
         let markdown = render_document(scope, &records, &entries, content_hash, budget_tokens, now);

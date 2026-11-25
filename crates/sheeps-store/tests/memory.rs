@@ -633,3 +633,53 @@ fn reader_exposes_memory_and_episodes_after_writer_drops() {
         run_id
     );
 }
+
+#[test]
+fn forget_then_purge_removes_body_and_keeps_audit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let created = create(
+        &mut store,
+        "Retired host",
+        "The old host accepted root logins.",
+        MemoryStatus::Active,
+    );
+    let id = created.record.id;
+
+    let forgotten = store
+        .forget_memory(
+            id,
+            context(),
+            Some("retention"),
+            Timestamp::from_millis(200),
+        )
+        .expect("forget memory");
+    assert_eq!(forgotten.status, MemoryStatus::Tombstoned);
+    assert!(
+        search_text(&store, MemoryReadScope::workspace(workspace()), "root").is_empty(),
+        "tombstoned memory must leave the default search"
+    );
+
+    let purged = store
+        .purge_memory(
+            id,
+            context(),
+            Some("approved purge"),
+            Timestamp::from_millis(300),
+        )
+        .expect("purge memory");
+    assert_eq!(purged.status, MemoryStatus::Purged);
+    assert!(purged.subject.is_empty());
+    assert!(purged.body.is_empty());
+
+    let stored = store.get_memory(id).expect("load").expect("record kept");
+    assert_eq!(stored.status, MemoryStatus::Purged);
+    assert!(stored.body.is_empty());
+
+    let events = store.memory_events(id).expect("events");
+    assert_eq!(
+        events.last().map(|event| event.action),
+        Some(MemoryAction::Purged)
+    );
+    assert_eq!(events.len(), 3);
+}
