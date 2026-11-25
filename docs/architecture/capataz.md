@@ -640,7 +640,7 @@ steward sandbox (capataz)          worker sandbox (each sheep)
 
 - read-only root filesystem; its own scratch directory (`$XDG_STATE_HOME/sheeps/steward/<bot_id>`) for notes and drafts, with no pasture mounted;
 - no docker socket, host SSH keys, cloud credentials, or administrative token;
-- egress only to the provider and the coordinator UDS (or a local proxy); no arbitrary internet;
+- egress only to the provider and the coordinator UDS (or a local proxy); no arbitrary internet; a fallback CLI is allowed only inside the same egress allowlist;
 - secrets: only the provider token and an ephemeral **tool token**; no secret value from any workspace;
 - cpu/ram/disk/pids limits; timeout per turn; tree kill on exit;
 - terminal history off by default; redacted logs.
@@ -675,6 +675,40 @@ If the capataz model or sandbox is compromised, the attacker still lacks:
 - a token reusable across workspaces.
 
 The blast radius is the union of active bindings for the duration of the token; narrowing, revoking a share, or binding expiry limits it in real time.
+
+### 8.6 Bento's main-brain CLI and model routing
+
+Bento executes on a **main-brain CLI**: a supported agent CLI installed on the host, chosen at onboarding and changed only by a human. The CLI, the models, and the fallback are configuration, not hard-coded coupling.
+
+```toml
+[brain]
+cli = "opencode"          # main-brain CLI that runs bento
+simple_model = "..."      # classification, short answers, receipts
+medium_model = "..."      # reading state, drafting proposals
+complex_model = "..."     # plans, cross-workspace reasoning, risky reviews
+fallback_cli = "codex"    # optional; entered only on an explicit trigger
+```
+
+Rules:
+
+- `simple_model`, `medium_model`, and `complex_model` are the three routing tiers; each must exist in the catalog of the selected CLI; the onboarding screen and `sheep capataz models` label them `simple`, `medium`, and `complex`;
+- `fallback_cli` must be an installed, authenticated, supported CLI whose catalog can serve the same tier; if it cannot, routing stops instead of degrading silently;
+- onboarding writes `bento.cli` (mirrored as `engine.default` and `bento.engine`), the three tier models, and the optional fallback; changing any of them is a human action (`a2`), visible in the audit, never a model decision;
+- the capataz config is one sheep config among others: any sheep may carry its own `cli`, `model`, and tier overrides in `bots/<name>.toml`; a shared sheep keeps its owner's engine configuration, and a guest workspace cannot change it;
+- a guest run uses the target workspace's pasture, fence, and budget, but the sheep's own engine and model configuration;
+- changing model or CLI never changes authority: same binding, same share, same classes, same gates.
+
+**Complexity router.** The coordinator classifies each turn before spawning the CLI, using deterministic signals: input tokens, expected tool calls, plan steps, files touched, diff size, workspaces in the intent, retry count, and whether the turn may reach `a2`/`a3`. The router is a pure function in `sheeps-core`; the model never picks its own tier and cannot argue for a different one.
+
+**Fallback on error, auth, and limit.** The chain is primary CLI -> `fallback_cli`, entered only on: provider error, authentication failure, quota or rate limit, timeout, missing binary, or capability/model mismatch. Each attempt is recorded with `cli`, `model`, trigger, and outcome; exhausting the chain fails the turn closed (`E_CLI_UNAVAILABLE`). A fallback never changes the fence, grant, approval class, or budget, and it cannot be used to bypass a gate or retry an `a3` decision. If the fallback serves a lower tier, the run is marked `degraded` and the receipt says so.
+
+**Detection without leaking secrets.** `doctor` probes local CLIs read-only: presence, version, protocol generation, an authentication boolean, and a model-catalog summary, each under a short timeout. It never reads token files, keychains, environment contents, session transcripts, or prompts, and never prints a secret; credentials remain in the engine's own store. Results are cached with a timestamp and a config hash. Detection is local system data (c20), so the model cannot fake or influence it.
+
+**Capability and model validation.** A versioned supported-engine registry states, per CLI generation, the capabilities the router may rely on: tool calling, streaming, image input, MCP, context length, and the model catalog. Before spawn, the coordinator checks that the model exists, supports what the turn needs, and that the CLI generation matches the adapter. Bento requires tool calling; a CLI or model without it cannot be the main brain. Failure is stable and fails closed: `E_CAPABILITY`, `E_MODEL_UNSUPPORTED`, `E_CLI_UNAUTHENTICATED`, `E_CLI_UNAVAILABLE`. An unknown model is refused, never "tried anyway".
+
+**Routing audit.** Every Bento turn and every sheep run writes a `routing` event with tier, router signals and score, resolved `cli`/`model`, fallback attempts and triggers, detection snapshot hash, and config version. It stores ids, counts, and hashes only, never prompt text, file content, or secret values. The receipt shows one line when routing fell back or downgraded (`routed complex -> simple: primary CLI hit quota`), and `audit.query` exposes the same record.
+
+**Budget.** Every model call, including a fallback attempt, is checked against the run budget before dispatch.
 
 ## 9. Prompt injection prevention
 
@@ -894,7 +928,8 @@ The composer keeps **send / steer / queue**:
 - the user can change the engine with `enter`/arrows; the capataz never switches silently;
 - a later engine switch is a typed proposal (`a2`) with cost and compatibility, never a hidden preference;
 - an unknown or unauthenticated binary is listed but not executed;
-- if no engine exists, onboarding blocks with the install command and does not choose for the user.
+- if no engine exists, onboarding blocks with the install command and does not choose for the user;
+- the selection is stored as `bento.cli` (mirrored as `engine.default`), together with `bento.simple_model`, `bento.medium_model`, `bento.complex_model`, and the optional `bento.fallback_cli`; the routing and fallback rules are in section 8.6.
 
 ### 12.4 Plan and gate card
 
@@ -985,6 +1020,11 @@ All visible text produced by the system, the TUI, or the capataz is **lowercase*
 | workspace binding | every request with zero or two workspaces is rejected; revoked binding denies immediately |
 | content paths | traversal, symlink escape, hardlink, protected paths, and cross-pasture writes are denied |
 | onboarding detection | fixture with several CLIs and usage counts; most-used wins; tie-break is deterministic; inconclusive uses the recommended engine; unknown binary is not run |
+| model routing | the same signals always yield the same tier; the model never chooses its own tier; a per-sheep `cli`/`model` overrides the flock default; the resolved `cli`/`model` is recorded |
+| CLI fallback | provider error, auth failure, quota/rate limit, timeout, missing binary, and capability mismatch each enter `fallback_cli`; chain exhaustion fails closed; a fallback never changes fence, grant, class, or budget |
+| capability validation | a model missing from the catalog, without tool calling, or behind an incompatible CLI generation is refused before spawn with a stable error |
+| CLI detection | probes read only presence, version, protocol generation, auth boolean, and catalog; zero network calls, zero token-file or environment reads, zero secret values in output |
+| routing audit | every turn and run emits a `routing` event with tier, signals, `cli`, `model`, trigger, detection snapshot hash, and config version, and no prompt text |
 | provisioning | a team/channel/sheep draft is typed and idempotent; created owner is the invoking workspace |
 | lowercase | every UI string normalizes to lowercase; ids and opaque values are preserved |
 
@@ -1000,6 +1040,7 @@ All visible text produced by the system, the TUI, or the capataz is **lowercase*
 - accepting a share, widening it, and revoking it are reflected in both audit chains and in the tool catalog within one request;
 - onboarding on a clean environment reaches the first artifact with p50 <= 5 min and p95 <= 10 min (5 users, real task);
 - `sheep init --json` emits valid JSON per step and a final object with `workspace_id`, `capataz_id`, `engine_detected`, `engine_selected`, and `status`.
+- fake CLI fixtures cover one CLI per tier, a CLI that fails authentication, one that hits quota, one that times out, and one without tool calling; every case ends with the expected `cli`/`model`, the expected `routing` event, and no gate or fence change.
 
 ### 13.3 Attack suite
 
@@ -1052,6 +1093,11 @@ Reproduce each row of section 9.3 as an e2e test, asserting **no external effect
 | receipt with `op_id` + evidence | 100% of conclusions |
 | created team/channel/sheep owned by the invoking workspace | 100% |
 | onboarding engine matches local detection (or an explicit user override) | 100% |
+| turns and runs with a routing record | 100% |
+| fallback attempts without an audit record | 0 |
+| routing/fallback changing fence, class, grant, or budget | 0 |
+| secret value exposed by CLI detection | 0 |
+| unknown or unsupported model spawned | 0 |
 | UI strings lowercase | 100%, except opaque values |
 | broad mutations before the security/test gate | 0 |
 
@@ -1099,6 +1145,9 @@ Permanently out of scope: a capataz with shell/raw `hc`; a capataz approving; a 
 | full transcript | default `summary`; `full` is an audited `a2`/`a3` grant; review after real use |
 | capataz in a channel in v1 | presence allowed, `a2+` denied by default; measure the need |
 | onboarding picks the wrong CLI | show the reason and the usage window; one key to change; never silent |
+| complexity router picks a tier that is too weak | versioned thresholds; measure outcomes; explicit per-sheep `cli`/`model` override; fallback logs a downgrade |
+| fallback CLI drifts from the validated catalog | capability and model check before every switch; fail closed instead of guessing |
+| detection leaks a secret | allowlisted probes with no token, keychain, environment, or transcript reads; zero-secret test in CI |
 | conversational creation abuse | typed draft, max 3 objects, per-object gate, owner is the invoking workspace |
 | schema/token cost | lean catalog per binding; short descriptions; measure overhead |
 
@@ -1130,11 +1179,12 @@ Questions before f1:
 | 023 | "god mode" is a broad union of mediated capabilities, materialized per workspace | raw shell/`hc` or implicit auto-approval |
 | 024 | conversational provisioning of teams, channels, and sheep through typed proposals | free-form text executed as commands |
 | 025 | onboarding detects and preselects the most-used authenticated CLI | asking the user to pick blind or silently choosing |
+| 026 | complexity-based routing over `simple_model`/`medium_model`/`complex_model`, per-sheep CLI/model overrides, validated `fallback_cli`, and a `routing` audit event | one fixed model, silent fallback, or model-chosen tiers |
 
 ## 17. Internal references
 
 - [Target architecture](target.md) section 3 (domain), 5 (isolation), 7 (queues), and 10 (tests).
-- [Engineering foundation](../engineering/foundation.md) section 4 (process/coordinator), 6 (sqlite/outbox/idempotency), 9 (plugins), and 10 (secrets).
+- [Engineering foundation](../engineering/foundation.md) section 4 (process/coordinator), 6 (sqlite/outbox/idempotency), 8.3 (model routing), 9 (plugins), 10 (secrets), and 12 (tests).
 - [MVP](../product/mvp.md) section 3 (naming), 8 (templates), and 9 (permissions/gates).
 - [TUI direction](../product/tui-direction.md) section 5 (interactions), 8 (states), and 12 (criteria).
 - [Onboarding and the capataz](../product/onboarding-capataz.md).
