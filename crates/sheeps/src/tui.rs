@@ -13,6 +13,7 @@ mod app;
 mod commands;
 mod herdr_runtime;
 mod input;
+mod leader;
 mod runtime;
 mod sheep;
 mod state;

@@ -8,6 +8,7 @@ use ratatui::layout::{Position, Rect};
 use super::animation::Animation;
 use super::commands::{self, CommandContext, CommandId};
 use super::input::{self, Gesture, GestureNormalizer, HitMap, HitTarget, InputEvent};
+use super::leader::Leader;
 use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
 use super::state::{self, BotId, BotStatus, Mode, Overlay, Snapshot};
 use super::theme::{ColorLevel, Palette};
@@ -100,6 +101,11 @@ pub struct App {
     pub overlay_scroll: usize,
     pub overlay_entries: usize,
     pub overlay_hit_targets: Vec<HitTarget>,
+    /// Commands shown by the contextual menu, in presentation order.
+    pub menu_commands: Vec<CommandId>,
+    /// Pointer position that opened the context menu; `None` centers it.
+    pub menu_anchor: Option<Position>,
+    pub leader: Leader,
     pub prefix: bool,
     pub toast: Option<String>,
     pub quit: bool,
@@ -169,6 +175,9 @@ impl App {
             overlay_scroll: 0,
             overlay_entries: 0,
             overlay_hit_targets: Vec::new(),
+            menu_commands: Vec::new(),
+            menu_anchor: None,
+            leader: Leader::from_env_or_config(),
             prefix: false,
             toast: None,
             quit: false,
@@ -196,6 +205,15 @@ impl App {
             || bot.name.to_lowercase().contains(&query)
             || bot.task.to_lowercase().contains(&query)
             || bot.provider.to_lowercase().contains(&query)
+    }
+
+    pub fn leader_label(&self) -> &str {
+        self.leader.label()
+    }
+
+    /// Expand the `{leader}` placeholder used by shortcuts and help text.
+    pub fn with_leader(&self, text: &str) -> String {
+        text.replace("{leader}", self.leader.label())
     }
 
     pub fn select_first(&mut self) {
@@ -320,6 +338,17 @@ impl App {
     }
 
     pub fn open_overlay(&mut self, overlay: Overlay) {
+        let commands = if overlay == Overlay::Menu && self.menu_commands.is_empty() {
+            self.menu_for_target(&self.default_menu_target())
+        } else {
+            Vec::new()
+        };
+        if overlay != Overlay::Menu {
+            self.menu_commands.clear();
+            self.menu_anchor = None;
+        } else if !commands.is_empty() {
+            self.menu_commands = commands;
+        }
         if self.mode == Mode::Attach {
             self.overlay_before_attach = Some(overlay);
             self.mode = Mode::Observe;
@@ -337,16 +366,98 @@ impl App {
         let restore_attach = self.overlay_before_attach.take();
         self.overlay = Overlay::None;
         self.overlay_hit_targets.clear();
+        self.menu_commands.clear();
+        self.menu_anchor = None;
         if restore_attach.is_some() {
             self.mode = Mode::Attach;
+        }
+    }
+
+    fn default_menu_target(&self) -> Option<HitTarget> {
+        if matches!(self.mode, Mode::Attach | Mode::Observe) {
+            return Some(HitTarget::Terminal);
+        }
+        self.current_row().map(|row| row.target())
+    }
+
+    fn menu_for_target(&self, target: &Option<HitTarget>) -> Vec<CommandId> {
+        match target {
+            Some(HitTarget::Bot { .. }) => vec![
+                CommandId::Open,
+                CommandId::Attach,
+                CommandId::Observe,
+                CommandId::MarkSeen,
+                CommandId::Search,
+                CommandId::Palette,
+                CommandId::Help,
+            ],
+            Some(HitTarget::Workspace { .. }) => vec![
+                CommandId::ToggleWorkspace,
+                CommandId::Search,
+                CommandId::Palette,
+                CommandId::Help,
+            ],
+            Some(HitTarget::Thread { .. }) => vec![
+                CommandId::ToggleThread,
+                CommandId::Search,
+                CommandId::Palette,
+                CommandId::Help,
+            ],
+            Some(HitTarget::Terminal) => vec![
+                CommandId::Attach,
+                CommandId::Observe,
+                CommandId::ScrollUp,
+                CommandId::ScrollDown,
+                CommandId::PageUp,
+                CommandId::PageDown,
+                CommandId::Top,
+                CommandId::Bottom,
+                CommandId::CopySelection,
+                CommandId::Palette,
+                CommandId::Help,
+            ],
+            _ => vec![CommandId::Search, CommandId::Palette, CommandId::Help],
+        }
+    }
+
+    /// Open the context menu for the hit target under the pointer. The target
+    /// becomes the selection so every menu entry matches the keyboard
+    /// command for that row.
+    pub fn open_context_menu(&mut self, target: Option<HitTarget>, position: Position) {
+        if let Some(target) = &target {
+            self.focus_target(target);
+        }
+        self.menu_commands = self.menu_for_target(&target);
+        self.menu_anchor = Some(position);
+        self.open_overlay(Overlay::Menu);
+    }
+
+    fn focus_target(&mut self, target: &HitTarget) {
+        if let HitTarget::Bot { id } = target {
+            let raw_id = id.strip_prefix("dm:").unwrap_or(id);
+            if let Ok(id) = BotId::parse(raw_id) {
+                self.select_bot(id, false);
+            }
+            return;
+        }
+        let rows = ui::sidebar_rows(self);
+        if let Some(row) = rows.iter().find(|row| &row.target() == target) {
+            self.selected_row_id = Some(row.stable_id());
         }
     }
 
     pub fn handle_event(&mut self, event: InputEvent, now: Instant) {
         if let InputEvent::Mouse(mouse) = &event {
             let position = ratatui::layout::Position::new(mouse.column, mouse.row);
+            let is_right_click = matches!(
+                mouse.kind,
+                crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Right)
+                    | crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Right)
+                    | crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Right)
+            );
             if self.mode == Mode::Attach
                 && self.overlay == Overlay::None
+                && !is_right_click
                 && !mouse.modifiers.contains(KeyModifiers::CONTROL)
                 && self.hits.target_at(position) == Some(&HitTarget::Terminal)
             {
@@ -361,9 +472,9 @@ impl App {
                         if mouse.kind != crossterm::event::MouseEventKind::Moved {
                             self.needs_redraw = true;
                         }
+                        return;
                     }
                 }
-                return;
             }
         }
         if let Some(gesture) = self.normalizer.normalize(event, &self.hits, now) {
@@ -552,6 +663,11 @@ impl App {
                 true
             }
             Gesture::Hover(target) => {
+                if self.overlay != Overlay::None {
+                    if let Some(HitTarget::OverlayEntry { index }) = &target {
+                        self.overlay_selected = *index;
+                    }
+                }
                 self.hover = target;
                 self.sidebar_resizing = false;
                 true
@@ -565,6 +681,16 @@ impl App {
                 self.sidebar_resizing = false;
                 self.handle_click(target, true);
                 true
+            }
+            Gesture::ContextMenu { target, position } => {
+                self.sidebar_resizing = false;
+                if self.overlay != Overlay::None {
+                    self.close_overlay();
+                    true
+                } else {
+                    self.open_context_menu(target, position);
+                    true
+                }
             }
             Gesture::Drag { target, position } => {
                 self.handle_drag(target, position);
@@ -583,11 +709,13 @@ impl App {
             }
             Gesture::FocusLost => {
                 self.normalizer.invalidate();
+                self.hover = None;
                 self.prefix = false;
                 self.animation.set_focused(false, Instant::now());
-                false
+                true
             }
             Gesture::FocusGained => {
+                self.normalizer.invalidate();
                 self.animation.set_focused(true, Instant::now());
                 true
             }
@@ -601,14 +729,18 @@ impl App {
         }
         if self.prefix {
             self.prefix = false;
+            if self.leader.matches(key) {
+                self.toast = None;
+                return;
+            }
             if let Some(Some(id)) = commands::resolve_prefixed(key) {
                 self.execute(id);
             }
             return;
         }
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
+        if self.leader.matches(key) {
             self.prefix = true;
-            self.toast = Some("ctrl+b · waiting for command".into());
+            self.toast = Some(format!("{} · waiting for command", self.leader.label()));
             return;
         }
         if self.mode == Mode::Attach && self.overlay == Overlay::None {
@@ -673,8 +805,7 @@ impl App {
                 KeyCode::Down => self.move_overlay(1),
                 KeyCode::Up => self.move_overlay(-1),
                 KeyCode::Enter => {
-                    if let Some(id) = commands::MENU_COMMANDS.get(self.overlay_selected) {
-                        let id = *id;
+                    if let Some(id) = self.menu_commands.get(self.overlay_selected).copied() {
                         self.close_overlay();
                         self.execute(id);
                     }
@@ -782,8 +913,7 @@ impl App {
             if let Some(index) = index {
                 self.overlay_selected = index;
                 if self.overlay == Overlay::Menu {
-                    if let Some(id) = commands::MENU_COMMANDS.get(index) {
-                        let id = *id;
+                    if let Some(id) = self.menu_commands.get(index).copied() {
                         self.close_overlay();
                         self.execute(id);
                     }
@@ -792,6 +922,11 @@ impl App {
                 }
                 return;
             }
+        }
+        // The first press already ran the single-click action. Only bots and
+        // the terminal have a meaningful double-click upgrade.
+        if double && !matches!(&target, HitTarget::Bot { .. } | HitTarget::Terminal) {
+            return;
         }
         match target {
             HitTarget::Bot { id } => {
@@ -904,8 +1039,8 @@ impl App {
                     let next = (current as i16 + delta)
                         .clamp(0, rows.len().saturating_sub(1) as i16)
                         as usize;
-                    if let Some(row) = rows.get(next) {
-                        self.activate_row(row, false);
+                    if let Some(row) = rows.get(next).cloned() {
+                        self.focus_row(&row);
                     }
                 }
             }
@@ -1037,12 +1172,23 @@ impl App {
             .and_then(|id| rows.iter().position(|row| &row.stable_id() == id))
             .unwrap_or(0) as i32;
         let next = (current + delta).clamp(0, rows.len() as i32 - 1) as usize;
-        self.selected_row_id = Some(rows[next].stable_id());
-        if let ui::SidebarRow::Bot { id } = &rows[next] {
-            let raw_id = id.strip_prefix("dm:").unwrap_or(id);
-            if let Ok(id) = BotId::parse(raw_id) {
-                self.select_bot(id, false);
+        if let Some(row) = rows.get(next).cloned() {
+            self.focus_row(&row);
+        }
+    }
+
+    /// Move the selection without toggling expansion, used by keyboard and
+    /// wheel navigation. Toggling stays on explicit activate/open commands.
+    fn focus_row(&mut self, row: &ui::SidebarRow) {
+        self.selected_row_id = Some(row.stable_id());
+        match row {
+            ui::SidebarRow::Bot { id } | ui::SidebarRow::PrivateChat { id } => {
+                let raw_id = id.strip_prefix("dm:").unwrap_or(id);
+                if let Ok(id) = BotId::parse(raw_id) {
+                    self.select_bot(id, false);
+                }
             }
+            _ => {}
         }
     }
 
@@ -1095,7 +1241,7 @@ mod tests {
     use crate::tui::runtime::MockRuntime;
 
     fn app() -> App {
-        App::new(
+        let mut app = App::new(
             Box::new(MockRuntime::new()),
             TuiOptions {
                 plain: true,
@@ -1104,7 +1250,10 @@ mod tests {
                 hour: Some(9),
                 color_level: ColorLevel::NoColor,
             },
-        )
+        );
+        // Tests must not depend on the developer's environment or config file.
+        app.leader = Leader::default();
+        app
     }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -1122,15 +1271,90 @@ mod tests {
     }
 
     #[test]
-    fn prefixo_ctrl_b_desanexa_sem_roubar_esc() {
+    fn leader_detaches_without_stealing_esc() {
         let mut app = app();
         app.select_first();
         app.execute(CommandId::Attach);
         app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(app.mode, Mode::Attach);
-        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        assert!(app.prefix);
         app.handle_key(key(KeyCode::Esc, KeyModifiers::CONTROL));
         assert_eq!(app.mode, Mode::Navigate);
+    }
+
+    #[test]
+    fn ctrl_b_is_not_captured_by_default() {
+        let mut app = app();
+        app.select_first();
+        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert!(!app.prefix, "ctrl+b must not open the leader prefix");
+        app.handle_key(key(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert_eq!(app.overlay, Overlay::None);
+        app.execute(CommandId::Attach);
+        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        assert!(!app.prefix, "attached CLI keeps ctrl+b");
+        assert_eq!(app.mode, Mode::Attach);
+        app.execute(CommandId::Detach);
+        app.handle_key(key(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert_eq!(app.overlay, Overlay::Goto);
+    }
+
+    #[test]
+    fn leader_menu_runs_the_context_action_from_keyboard() {
+        let mut app = app();
+        app.select_first();
+        app.handle_key(key(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert_eq!(app.overlay, Overlay::Menu);
+        assert_eq!(app.menu_commands.first(), Some(&CommandId::Open));
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Attach);
+    }
+
+    #[test]
+    fn context_menu_matches_keyboard_actions_per_target() {
+        let mut app = app();
+        app.select_first();
+        let bot = app.selected_bot().unwrap().id.to_string();
+        let cases = [
+            (
+                HitTarget::Workspace { id: "0".into() },
+                CommandId::ToggleWorkspace,
+            ),
+            (
+                HitTarget::Thread { id: "0:0".into() },
+                CommandId::ToggleThread,
+            ),
+            (HitTarget::Bot { id: bot }, CommandId::Open),
+            (HitTarget::Terminal, CommandId::ScrollUp),
+            (HitTarget::Background, CommandId::Search),
+        ];
+        for (target, expected) in cases {
+            app.open_context_menu(Some(target), Position::new(10, 5));
+            assert_eq!(app.overlay, Overlay::Menu);
+            assert!(
+                app.menu_commands.contains(&expected),
+                "menu for {expected:?} must expose its keyboard equivalent"
+            );
+            assert!(app.menu_anchor.is_some());
+            app.close_overlay();
+        }
+        app.open_context_menu(None, Position::new(10, 5));
+        assert!(app.menu_commands.contains(&CommandId::Help));
+    }
+
+    #[test]
+    fn wheel_on_sidebar_moves_selection_without_toggling() {
+        let mut app = app();
+        app.select_first();
+        let expanded = app.snapshot.workspaces[0].expanded;
+        app.handle_gesture(Gesture::Scroll {
+            target: Some(HitTarget::Workspace { id: "0".into() }),
+            delta: 1,
+        });
+        assert_eq!(app.snapshot.workspaces[0].expanded, expanded);
     }
 
     #[test]

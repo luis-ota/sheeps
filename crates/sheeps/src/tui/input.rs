@@ -110,6 +110,10 @@ pub enum Gesture {
     Hover(Option<HitTarget>),
     Click(HitTarget),
     DoubleClick(HitTarget),
+    ContextMenu {
+        target: Option<HitTarget>,
+        position: Position,
+    },
     Drag {
         target: HitTarget,
         position: Position,
@@ -124,16 +128,8 @@ pub enum Gesture {
     Tick,
 }
 
-#[derive(Debug, Clone)]
-struct PendingClick {
-    target: HitTarget,
-    position: Position,
-    deadline: Instant,
-}
-
 #[derive(Debug, Default)]
 pub struct GestureNormalizer {
-    pending: Option<PendingClick>,
     last_click: Option<(HitTarget, Instant)>,
     pressed: Option<(HitTarget, Position)>,
     hover: Option<HitTarget>,
@@ -141,27 +137,13 @@ pub struct GestureNormalizer {
 
 impl GestureNormalizer {
     pub fn invalidate(&mut self) {
-        self.pending = None;
         self.pressed = None;
         self.last_click = None;
         self.hover = None;
     }
 
+    /// Single clicks are delivered on press, so there is no pending deadline.
     pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(|click| click.deadline)
-    }
-
-    pub fn flush_expired(&mut self, now: Instant) -> Option<Gesture> {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|click| now >= click.deadline)
-        {
-            return self
-                .pending
-                .take()
-                .map(|click| Gesture::Click(click.target));
-        }
         None
     }
 
@@ -181,7 +163,7 @@ impl GestureNormalizer {
                 Some(Gesture::FocusLost)
             }
             InputEvent::FocusGained => Some(Gesture::FocusGained),
-            InputEvent::Tick => self.flush_expired(now).or(Some(Gesture::Tick)),
+            InputEvent::Tick => Some(Gesture::Tick),
             InputEvent::Mouse(mouse) => self.mouse(mouse, hits, now),
         }
     }
@@ -191,7 +173,6 @@ impl GestureNormalizer {
             .modifiers
             .contains(crossterm::event::KeyModifiers::CONTROL)
         {
-            self.pending = None;
             self.pressed = None;
             self.last_click = None;
             return None;
@@ -212,36 +193,41 @@ impl GestureNormalizer {
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pressed = target.clone().map(|target| (target, position));
-                // A seleção por clique simples acontece no Up. O duplo é
-                // reconhecido no segundo Down para atrasar apenas uma vez.
-                if let (Some(target), Some((last, last_time))) = (&target, &self.last_click) {
-                    if target == last && now.duration_since(*last_time) <= DOUBLE_CLICK {
-                        self.pending = None;
-                        self.last_click = None;
-                        return Some(Gesture::DoubleClick(target.clone()));
-                    }
+                self.hover = target.clone();
+                let target = target?;
+                // Selection and button actions happen on press so a click is
+                // never perceived as lost while waiting for a timer. The
+                // second press within the threshold upgrades to a double
+                // click without replaying the single action.
+                let double = self.last_click.as_ref().is_some_and(|(last, last_time)| {
+                    last == &target && now.duration_since(*last_time) <= DOUBLE_CLICK
+                });
+                if double {
+                    self.last_click = None;
+                    Some(Gesture::DoubleClick(target))
+                } else {
+                    self.last_click = Some((target.clone(), now));
+                    Some(Gesture::Click(target))
                 }
-                None
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.pressed = None;
+                self.last_click = None;
+                self.hover = target.clone();
+                Some(Gesture::ContextMenu { target, position })
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                let (pressed_target, pressed_position) = self.pressed.take()?;
-                self.pressed = None;
-                if pressed_position != position || target.as_ref() != Some(&pressed_target) {
-                    self.pending = None;
-                    self.last_click = None;
-                    return None;
+                self.pressed.take()?;
+                let changed = target != self.hover;
+                if changed {
+                    self.hover = target.clone();
+                    Some(Gesture::Hover(target))
+                } else {
+                    None
                 }
-                self.last_click = Some((pressed_target.clone(), now));
-                self.pending = Some(PendingClick {
-                    target: pressed_target.clone(),
-                    position,
-                    deadline: now + DOUBLE_CLICK,
-                });
-                Some(Gesture::Hover(target))
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let (pressed_target, pressed_position) = self.pressed.take()?;
-                self.pending = None;
                 self.last_click = None;
                 (pressed_position != position).then_some(Gesture::Drag {
                     target: pressed_target,
@@ -249,7 +235,7 @@ impl GestureNormalizer {
                 })
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                self.pending = None;
+                self.last_click = None;
                 let delta = if mouse.kind == MouseEventKind::ScrollUp {
                     -1
                 } else {
@@ -494,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn clique_simples_so_e_liberado_no_deadline() {
+    fn single_click_is_delivered_on_press() {
         let mut hits = HitMap::default();
         hits.publish(vec![HitArea {
             rect: Rect::new(0, 0, 8, 2),
@@ -506,7 +492,7 @@ mod tests {
         let down = mouse(MouseEventKind::Down(MouseButton::Left), 1, 0);
         assert_eq!(
             normalizer.normalize(InputEvent::Mouse(down), &hits, start),
-            None
+            Some(Gesture::Click(HitTarget::Bot { id: "a".into() }))
         );
         let up = mouse(MouseEventKind::Up(MouseButton::Left), 1, 0);
         assert_eq!(
@@ -515,20 +501,16 @@ mod tests {
                 &hits,
                 start + Duration::from_millis(10)
             ),
-            Some(Gesture::Hover(Some(HitTarget::Bot { id: "a".into() })))
-        );
-        assert_eq!(
-            normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(100)),
-            Some(Gesture::Tick)
+            None
         );
         assert_eq!(
             normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(500)),
-            Some(Gesture::Click(HitTarget::Bot { id: "a".into() }))
+            Some(Gesture::Tick)
         );
     }
 
     #[test]
-    fn segundo_clique_mesmo_alvo_vira_duplo_sem_simples() {
+    fn second_click_on_same_target_becomes_double_click() {
         let mut hits = HitMap::default();
         hits.publish(vec![HitArea {
             rect: Rect::new(0, 0, 8, 2),
@@ -537,19 +519,19 @@ mod tests {
         }]);
         let mut normalizer = GestureNormalizer::default();
         let start = Instant::now();
-        for offset in [0, 20, 100, 120] {
-            let time = start + Duration::from_millis(offset);
+        assert_eq!(
             normalizer.normalize(
                 InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1, 0)),
                 &hits,
-                time,
-            );
-            normalizer.normalize(
-                InputEvent::Mouse(mouse(MouseEventKind::Up(MouseButton::Left), 1, 0)),
-                &hits,
-                time,
-            );
-        }
+                start
+            ),
+            Some(Gesture::Click(HitTarget::Bot { id: "a".into() }))
+        );
+        normalizer.normalize(
+            InputEvent::Mouse(mouse(MouseEventKind::Up(MouseButton::Left), 1, 0)),
+            &hits,
+            start,
+        );
         assert_eq!(
             normalizer.normalize(
                 InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 1, 0)),
@@ -558,14 +540,37 @@ mod tests {
             ),
             Some(Gesture::DoubleClick(HitTarget::Bot { id: "a".into() }))
         );
+    }
+
+    #[test]
+    fn right_click_emits_context_menu_for_target_and_background() {
+        let mut hits = HitMap::default();
+        hits.publish(vec![HitArea {
+            rect: Rect::new(0, 0, 8, 2),
+            target: HitTarget::Bot { id: "a".into() },
+            layer: HitLayer::Main,
+        }]);
+        let mut normalizer = GestureNormalizer::default();
+        let down = mouse(MouseEventKind::Down(MouseButton::Right), 1, 0);
         assert_eq!(
-            normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_millis(900)),
-            Some(Gesture::Tick)
+            normalizer.normalize(InputEvent::Mouse(down), &hits, Instant::now()),
+            Some(Gesture::ContextMenu {
+                target: Some(HitTarget::Bot { id: "a".into() }),
+                position: Position::new(1, 0),
+            })
+        );
+        let background = mouse(MouseEventKind::Down(MouseButton::Right), 40, 9);
+        assert_eq!(
+            normalizer.normalize(InputEvent::Mouse(background), &hits, Instant::now()),
+            Some(Gesture::ContextMenu {
+                target: None,
+                position: Position::new(40, 9),
+            })
         );
     }
 
     #[test]
-    fn drag_cancela_clique() {
+    fn drag_after_press_emits_drag() {
         let mut hits = HitMap::default();
         hits.publish(vec![HitArea {
             rect: Rect::new(0, 0, 20, 5),
@@ -594,17 +599,16 @@ mod tests {
     }
 
     #[test]
-    fn resize_invalida_gestos() {
+    fn resize_invalidate_gestures() {
         let mut normalizer = GestureNormalizer {
-            pending: Some(PendingClick {
-                target: HitTarget::Terminal,
-                position: Position::ORIGIN,
-                deadline: Instant::now(),
-            }),
-            ..GestureNormalizer::default()
+            pressed: Some((HitTarget::Terminal, Position::ORIGIN)),
+            last_click: Some((HitTarget::Terminal, Instant::now())),
+            hover: Some(HitTarget::Terminal),
         };
         normalizer.normalize(InputEvent::Resize, &HitMap::default(), Instant::now());
-        assert!(normalizer.pending.is_none());
+        assert!(normalizer.pressed.is_none());
+        assert!(normalizer.last_click.is_none());
+        assert!(normalizer.hover.is_none());
     }
 
     #[test]

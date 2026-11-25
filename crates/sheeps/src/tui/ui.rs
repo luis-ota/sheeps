@@ -154,7 +154,8 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
         Constraint::Length(1),
     ])
     .areas(area);
-    draw_top(app, top, frame.buffer_mut());
+    let mut hits = Vec::new();
+    draw_top(app, top, frame.buffer_mut(), &mut hits);
     draw_status(app, status, frame.buffer_mut());
 
     let sidebar_width = sidebar_width_for(body.width, app.sidebar_width, app.sidebar_visible);
@@ -166,7 +167,6 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
         let [main] = Layout::horizontal([Constraint::Min(1)]).areas(body);
         [Rect::default(), main]
     };
-    let mut hits = Vec::new();
     if sidebar_visible {
         draw_sidebar(app, sidebar, frame.buffer_mut(), &mut hits);
         app.last_sidebar_width = sidebar.width;
@@ -189,7 +189,7 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
     terminal
 }
 
-fn draw_top(app: &App, area: Rect, buf: &mut Buffer) {
+fn draw_top(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     let p = app.palette;
     let mode = match app.mode {
         super::state::Mode::Navigate => "navigate",
@@ -227,25 +227,35 @@ fn draw_top(app: &App, area: Rect, buf: &mut Buffer) {
         Span::styled("[ctrl+k]", p.muted()),
     ]);
     let width = right.width().min(area.width.saturating_sub(14) as usize) as u16;
-    Paragraph::new(right).render(
-        Rect::new(area.right().saturating_sub(width), area.y, width, 1),
-        buf,
+    let rect = Rect::new(area.right().saturating_sub(width), area.y, width, 1);
+    Paragraph::new(right).render(rect, buf);
+    let palette_hit = Rect::new(
+        rect.right().saturating_sub(8).max(rect.x),
+        rect.y,
+        8.min(rect.width),
+        1,
     );
+    hits.push(HitArea {
+        rect: palette_hit,
+        target: HitTarget::Palette,
+        layer: HitLayer::Main,
+    });
 }
 
 fn draw_status(app: &App, area: Rect, buf: &mut Buffer) {
     let p = app.palette;
     let message = if let Some(message) = &app.toast {
-        message.as_str()
+        message.to_owned()
     } else if app.mode == super::state::Mode::Attach {
-        "ctrl+b commands · esc/q go to cli · ctrl+b esc detaches"
+        "{leader} commands · esc/q go to cli · {leader} esc detaches".to_owned()
     } else if app.runtime_error.is_some() {
-        "runtime unavailable · r retry · the tui does not invent data"
+        "runtime unavailable · r retry · the tui does not invent data".to_owned()
     } else if app.snapshot.connection != ConnectionState::Connected {
-        "unstable connection · r retry · unknown states are not success"
+        "unstable connection · r retry · unknown states are not success".to_owned()
     } else {
-        "↑↓ move · enter open · a attach · / search · ctrl+b commands · ? help"
+        "↑↓ move · enter open · a attach · / search · {leader} commands · ? help".to_owned()
     };
+    let message = app.with_leader(&message);
     let message = if app.options.unicode {
         message.to_lowercase()
     } else {
@@ -1001,23 +1011,27 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     Block::new()
         .style(Style::new().bg(p.pasture))
         .render(area, buf);
-    let width = if area.width >= 100 {
-        76
+    let rect = if overlay == Overlay::Menu {
+        menu_rect(app, area)
     } else {
-        area.width.saturating_sub(4)
+        let width = if area.width >= 100 {
+            76
+        } else {
+            area.width.saturating_sub(4)
+        };
+        let height = match overlay {
+            Overlay::Help => 20.min(area.height.saturating_sub(2)),
+            Overlay::Approval => 14.min(area.height.saturating_sub(2)),
+            Overlay::Quit => 8.min(area.height.saturating_sub(2)),
+            _ => 18.min(area.height.saturating_sub(2)),
+        };
+        Rect::new(
+            (area.width.saturating_sub(width)) / 2,
+            (area.height.saturating_sub(height)) / 2,
+            width,
+            height,
+        )
     };
-    let height = match overlay {
-        Overlay::Help => 20.min(area.height.saturating_sub(2)),
-        Overlay::Approval => 14.min(area.height.saturating_sub(2)),
-        Overlay::Quit => 8.min(area.height.saturating_sub(2)),
-        _ => 18.min(area.height.saturating_sub(2)),
-    };
-    let rect = Rect::new(
-        (area.width.saturating_sub(width)) / 2,
-        (area.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    );
     let (title, accent) = match overlay {
         Overlay::Palette => ("command palette", p.mint),
         Overlay::Search => ("search sheep", p.mint),
@@ -1087,7 +1101,7 @@ fn draw_filter_overlay(
         super::state::Overlay::Palette => super::commands::COMMANDS
             .iter()
             .filter(|entry| entry.label.contains(&query_lower))
-            .map(|entry| (entry.label.to_owned(), entry.shortcut.to_owned()))
+            .map(|entry| (entry.label.to_owned(), app.with_leader(entry.shortcut)))
             .collect(),
         super::state::Overlay::Goto => app
             .snapshot
@@ -1198,8 +1212,8 @@ fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
         let row = index % body_rows;
         let label_width = column_width.saturating_sub(14) as usize;
         let label = truncate(entry.label, label_width);
-        let shortcut = entry
-            .shortcut
+        let shortcut = app
+            .with_leader(entry.shortcut)
             .replace('↑', "^")
             .replace('↓', "v")
             .replace('·', "-");
@@ -1222,7 +1236,7 @@ fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
             Style::new().fg(p.honey),
         )),
         Line::from(Span::styled(
-            "global prefix: ctrl+b. mouse and keyboard have parity.",
+            app.with_leader("global leader: {leader}. mouse and keyboard have parity."),
             p.muted(),
         )),
     ];
@@ -1237,13 +1251,43 @@ fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
     );
 }
 
+fn menu_rect(app: &App, area: Rect) -> Rect {
+    let width = 46
+        .min(area.width.saturating_sub(2))
+        .max(1)
+        .min(area.width.max(1));
+    let height = (app.menu_commands.len() as u16 + 3)
+        .min(area.height.saturating_sub(2))
+        .max(1);
+    let (x, y) = match app.menu_anchor {
+        Some(anchor) => (
+            anchor
+                .x
+                .saturating_add(1)
+                .max(area.x)
+                .min(area.right().saturating_sub(width)),
+            anchor
+                .y
+                .saturating_add(1)
+                .max(area.y)
+                .min(area.bottom().saturating_sub(height)),
+        ),
+        None => (
+            area.x + area.width.saturating_sub(width) / 2,
+            area.y + area.height.saturating_sub(height) / 2,
+        ),
+    };
+    Rect::new(x, y, width, height)
+}
+
 fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     let p = app.palette;
-    app.overlay_entries = super::commands::MENU_COMMANDS.len();
-    app.overlay_selected = app
-        .overlay_selected
-        .min(app.overlay_entries.saturating_sub(1));
-    for (index, id) in super::commands::MENU_COMMANDS.iter().enumerate() {
+    let commands = app.menu_commands.clone();
+    let capacity = area.height.saturating_sub(1) as usize;
+    let visible = commands.len().min(capacity);
+    app.overlay_entries = visible;
+    app.overlay_selected = app.overlay_selected.min(visible.saturating_sub(1));
+    for (index, id) in commands.iter().take(visible).enumerate() {
         let entry = super::commands::command(*id);
         let rect = Rect::new(area.x, area.y + index as u16, area.width, 1);
         let style = if index == app.overlay_selected {
@@ -1251,10 +1295,11 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         } else {
             p.panel()
         };
+        let shortcut = app.with_leader(entry.shortcut);
         Paragraph::new(Line::from(vec![
             Span::styled(format!("  {}", entry.label), style),
             Span::raw("  "),
-            Span::styled(entry.shortcut, p.muted()),
+            Span::styled(shortcut, p.muted()),
         ]))
         .render(rect, buf);
         let target = HitTarget::OverlayEntry { index };
@@ -1266,7 +1311,7 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         app.overlay_hit_targets.push(target);
     }
     Paragraph::new(Line::from(Span::styled(
-        "esc closes · use the single command registry",
+        "esc closes · click or enter runs",
         p.muted(),
     )))
     .render(
@@ -1580,6 +1625,203 @@ mod tests {
         assert!(text.contains("publish image"));
         assert!(text.contains("dry_run"));
         assert!(text.contains("expires in"));
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn hit_center(rect: Rect) -> Position {
+        Position::new(rect.x + rect.width / 2, rect.y + rect.height / 2)
+    }
+
+    #[test]
+    fn mouse_click_selects_sheep_from_drawn_hit_map() {
+        let (_, mut app) = render(120, 32, BotStatus::Working, options());
+        let selected = app.selected_bot_id;
+        let (id, position) = app
+            .hits
+            .areas()
+            .iter()
+            .find_map(|area| match &area.target {
+                HitTarget::Bot { id } => {
+                    let raw = id.strip_prefix("dm:").unwrap_or(id);
+                    let is_selected = selected.is_some_and(|selected| selected.to_string() == raw);
+                    (!is_selected).then(|| (raw.to_owned(), hit_center(area.rect)))
+                }
+                _ => None,
+            })
+            .expect("another sheep row is visible");
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                position.x,
+                position.y,
+            )),
+            Instant::now(),
+        );
+        assert_eq!(app.selected_bot().map(|bot| bot.id.to_string()), Some(id));
+        assert_eq!(app.mode, Mode::Navigate);
+    }
+
+    #[test]
+    fn right_click_opens_context_menu_for_every_visible_kind() {
+        let (_, mut app) = render(120, 32, BotStatus::Blocked, options());
+        let wanted: [fn(&HitTarget) -> bool; 4] = [
+            |target| matches!(target, HitTarget::Workspace { .. }),
+            |target| matches!(target, HitTarget::Thread { .. }),
+            |target| matches!(target, HitTarget::Bot { .. }),
+            |target| matches!(target, HitTarget::Terminal),
+        ];
+        for matcher in wanted {
+            let (target, position) = app
+                .hits
+                .areas()
+                .iter()
+                .find_map(|area| {
+                    matcher(&area.target).then(|| (area.target.clone(), hit_center(area.rect)))
+                })
+                .expect("visible target");
+            app.handle_event(
+                InputEvent::Mouse(mouse(
+                    MouseEventKind::Down(MouseButton::Right),
+                    position.x,
+                    position.y,
+                )),
+                Instant::now(),
+            );
+            assert_eq!(app.overlay, Overlay::Menu);
+            assert!(!app.menu_commands.is_empty());
+            assert_eq!(app.menu_anchor, Some(position));
+            assert!(app.menu_commands.iter().any(|id| match target {
+                HitTarget::Workspace { .. } => *id == CommandId::ToggleWorkspace,
+                HitTarget::Thread { .. } => *id == CommandId::ToggleThread,
+                HitTarget::Bot { .. } => *id == CommandId::Open,
+                HitTarget::Terminal => *id == CommandId::ScrollUp,
+                _ => false,
+            }));
+            app.close_overlay();
+        }
+    }
+
+    #[test]
+    fn context_menu_entries_are_clickable() {
+        let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options());
+        let terminal_position = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::Terminal)
+            .map(|area| hit_center(area.rect))
+            .expect("terminal area");
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Right),
+                terminal_position.x,
+                terminal_position.y,
+            )),
+            Instant::now(),
+        );
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let entry = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| matches!(&area.target, HitTarget::OverlayEntry { index: 0 }))
+            .map(|area| hit_center(area.rect))
+            .expect("first menu entry is a hit area");
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                entry.x,
+                entry.y,
+            )),
+            Instant::now(),
+        );
+        assert_eq!(app.overlay, Overlay::None);
+        assert_eq!(app.mode, Mode::Attach);
+    }
+
+    #[test]
+    fn divider_drags_with_pointer_and_sidebar_controls_are_hit_areas() {
+        let (_, mut app) = render(120, 32, BotStatus::Working, options());
+        let targets: Vec<_> = app
+            .hits
+            .areas()
+            .iter()
+            .map(|area| area.target.clone())
+            .collect();
+        assert!(targets.contains(&HitTarget::Palette));
+        assert!(targets.contains(&HitTarget::Search));
+        assert!(targets.contains(&HitTarget::SidebarDivider));
+        assert!(targets.contains(&HitTarget::AttachButton));
+        let divider = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::SidebarDivider)
+            .map(|area| area.rect)
+            .expect("divider area");
+        let before = app.sidebar_width;
+        let position = hit_center(divider);
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                position.x,
+                position.y,
+            )),
+            Instant::now(),
+        );
+        app.handle_event(
+            InputEvent::Mouse(mouse(
+                MouseEventKind::Drag(MouseButton::Left),
+                position.x + 4,
+                position.y,
+            )),
+            Instant::now(),
+        );
+        assert!(app.sidebar_width > before);
+    }
+
+    #[test]
+    fn right_click_on_empty_state_opens_background_menu() {
+        let mut app = App::new(
+            Box::new(UnavailableRuntime::new(
+                "sheeps-herdr adapter not connected yet",
+            )),
+            options(),
+        );
+        app.handle_event(
+            InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Right), 60, 20)),
+            Instant::now(),
+        );
+        assert_eq!(app.overlay, Overlay::Menu);
+        assert!(app.menu_commands.contains(&CommandId::Help));
+    }
+
+    #[test]
+    fn help_and_status_render_the_configured_leader() {
+        let mut app = App::new(Box::new(MockRuntime::new()), options());
+        app.leader = crate::tui::leader::Leader::parse("ctrl+b").expect("valid leader");
+        app.open_overlay(Overlay::Help);
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("ctrl+b"));
+        assert!(!text.contains("ctrl+space"));
     }
 
     #[test]
