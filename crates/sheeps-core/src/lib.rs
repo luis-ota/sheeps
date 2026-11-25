@@ -14,6 +14,7 @@ pub mod error;
 pub mod events;
 pub mod hash;
 pub mod ids;
+pub mod memory;
 pub mod model;
 pub mod onboarding;
 pub mod plugin;

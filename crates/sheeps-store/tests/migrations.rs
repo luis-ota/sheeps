@@ -75,3 +75,16 @@ fn quick_check_e_foreign_key_check_estao_disponiveis() {
         .unwrap();
     assert!(violation.is_none());
 }
+
+#[test]
+fn fts5_e_episodios_estao_no_schema() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrations().to_latest(&mut connection).unwrap();
+    let indexed: i64 = connection
+        .query_row("SELECT count(*) FROM memory_fts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(indexed, 0);
+    assert!(connection.table_exists(None, "memory_record").unwrap());
+    assert!(connection.table_exists(None, "episode").unwrap());
+    assert!(connection.table_exists(None, "memory_projection").unwrap());
+}
