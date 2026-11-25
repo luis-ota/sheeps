@@ -6,6 +6,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 
 - [Sintese da pesquisa](research/summary.md) — concluida.
 - [Pesquisa de concorrentes](research/competitors.md) — concluida.
+- [Business model](research/business-model.md) — unvalidated desk research: monetization, pricing hypotheses, go-to-market, risks and next steps; nothing implemented.
 - [Agent platform patterns](research/agent-platform-patterns.md) — pesquisa: Anomaly e Nous Research, padroes repetidos, lacunas e recomendacoes P0–P3.
 - [Estudo do herdr-core](research/herdr-core.md) — concluido.
 - [Interacao tecnica da TUI](research/tui-interaction.md) — mouse, teclado, resize e restore concluidos.
