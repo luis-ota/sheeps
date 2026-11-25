@@ -585,7 +585,12 @@ fn map_item(row: &Row<'_>) -> rusqlite::Result<WorkItem> {
 mod tests {
     use super::*;
 
-    fn new_item<'a>(key: &'a str, priority: u8, now: i64) -> NewWorkItem<'a> {
+    fn new_item<'a>(
+        key: &'a str,
+        priority: u8,
+        now: i64,
+        payload: &'a serde_json::Value,
+    ) -> NewWorkItem<'a> {
         NewWorkItem {
             workspace_id: "ws",
             automation_id: "auto",
@@ -596,7 +601,7 @@ mod tests {
             start_deadline_at_ms: Some(now + 900_000),
             deadline_at_ms: Some(now + 3_600_000),
             max_attempts: 3,
-            payload: &serde_json::json!({"sheep": "reviewer"}),
+            payload,
             now_ms: now,
         }
     }
@@ -604,8 +609,9 @@ mod tests {
     #[test]
     fn active_dedupe_returns_the_same_item() {
         let mut store = ServerStore::open_memory().unwrap();
-        let first = enqueue(&mut store, new_item("a", 1, 100)).unwrap();
-        let second = enqueue(&mut store, new_item("a", 1, 101)).unwrap();
+        let payload = serde_json::json!({"sheep": "reviewer"});
+        let first = enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
+        let second = enqueue(&mut store, new_item("a", 1, 101, &payload)).unwrap();
         assert_eq!(first.id(), second.id());
         assert!(matches!(second, EnqueueOutcome::Existing(_)));
         assert_eq!(store.count(crate::store::Table::WorkItems).unwrap(), 1);
@@ -614,7 +620,8 @@ mod tests {
     #[test]
     fn claim_issues_a_fence_and_a_second_claim_cannot_take_the_item() {
         let mut store = ServerStore::open_memory().unwrap();
-        enqueue(&mut store, new_item("a", 1, 100)).unwrap();
+        let payload = serde_json::json!({"sheep": "reviewer"});
+        enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let first = claim(&mut store, "worker-1", 110, 30_000)
             .unwrap()
             .expect("first claim");
@@ -630,7 +637,8 @@ mod tests {
     #[test]
     fn old_fence_cannot_finish_after_a_takeover() {
         let mut store = ServerStore::open_memory().unwrap();
-        enqueue(&mut store, new_item("a", 1, 100)).unwrap();
+        let payload = serde_json::json!({"sheep": "reviewer"});
+        enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let first = claim(&mut store, "worker-1", 110, 1_000).unwrap().unwrap();
         recover_expired(&mut store, 2_000).unwrap();
         let second = claim(&mut store, "worker-2", 2_010, 1_000)
@@ -663,7 +671,8 @@ mod tests {
     #[test]
     fn retryable_failure_requeues_with_backoff() {
         let mut store = ServerStore::open_memory().unwrap();
-        enqueue(&mut store, new_item("a", 1, 100)).unwrap();
+        let payload = serde_json::json!({"sheep": "reviewer"});
+        enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let claimed = claim(&mut store, "worker", 110, 30_000).unwrap().unwrap();
         let retry = fail(
             &mut store,
@@ -685,7 +694,8 @@ mod tests {
     #[test]
     fn queue_deadline_fails_without_starting() {
         let mut store = ServerStore::open_memory().unwrap();
-        let mut item = new_item("late", 1, 100);
+        let payload = serde_json::json!({"sheep": "reviewer"});
+        let mut item = new_item("late", 1, 100, &payload);
         item.start_deadline_at_ms = Some(150);
         enqueue(&mut store, item).unwrap();
         assert!(claim(&mut store, "worker", 200, 30_000).unwrap().is_none());

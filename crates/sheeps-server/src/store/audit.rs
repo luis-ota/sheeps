@@ -210,7 +210,11 @@ mod tests {
     use super::*;
     use crate::store::ServerStore;
 
-    fn entry<'a>(workspace: &'a str, action: &'a str) -> AuditEntry<'a> {
+    fn entry<'a>(
+        workspace: &'a str,
+        action: &'a str,
+        detail: &'a serde_json::Value,
+    ) -> AuditEntry<'a> {
         AuditEntry {
             workspace_id: workspace,
             actor: "system:test",
@@ -219,7 +223,7 @@ mod tests {
             object_kind: "delivery",
             object_id: "dlv_1",
             reason_code: None,
-            detail: &serde_json::json!({"bytes": 10}),
+            detail,
             occurred_at_ms: 1,
         }
     }
@@ -227,10 +231,11 @@ mod tests {
     #[test]
     fn chain_stays_valid_after_several_rows() {
         let mut store = ServerStore::open_memory().unwrap();
+        let detail = serde_json::json!({"bytes": 10});
         {
             let tx = store.transaction().unwrap();
-            append(&tx, entry("ws", "webhook.accepted")).unwrap();
-            append(&tx, entry("ws", "queue.claim")).unwrap();
+            append(&tx, entry("ws", "webhook.accepted", &detail)).unwrap();
+            append(&tx, entry("ws", "queue.claim", &detail)).unwrap();
             tx.commit().unwrap();
         }
         assert!(store.audit_chain_ok().unwrap());
@@ -240,9 +245,10 @@ mod tests {
     #[test]
     fn trigger_prevents_editing_the_trail() {
         let mut store = ServerStore::open_memory().unwrap();
+        let detail = serde_json::json!({"bytes": 10});
         {
             let tx = store.transaction().unwrap();
-            append(&tx, entry("ws", "webhook.accepted")).unwrap();
+            append(&tx, entry("ws", "webhook.accepted", &detail)).unwrap();
             tx.commit().unwrap();
         }
         let error = store
@@ -257,10 +263,11 @@ mod tests {
     #[test]
     fn recent_reader_respects_the_workspace() {
         let mut store = ServerStore::open_memory().unwrap();
+        let detail = serde_json::json!({"bytes": 10});
         {
             let tx = store.transaction().unwrap();
-            append(&tx, entry("ws-a", "webhook.accepted")).unwrap();
-            append(&tx, entry("ws-b", "webhook.accepted")).unwrap();
+            append(&tx, entry("ws-a", "webhook.accepted", &detail)).unwrap();
+            append(&tx, entry("ws-b", "webhook.accepted", &detail)).unwrap();
             tx.commit().unwrap();
         }
         let rows = recent(&store.transaction().unwrap(), "ws-a", 10).unwrap();

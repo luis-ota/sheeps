@@ -328,12 +328,12 @@ pub fn events_after(
 mod tests {
     use super::*;
 
-    fn event<'a>(kind: &'a str) -> EventInput<'a> {
+    fn event<'a>(kind: &'a str, payload: &'a serde_json::Value) -> EventInput<'a> {
         EventInput {
             workspace_id: "ws",
             kind,
             aggregate_id: "run_1",
-            payload: &serde_json::json!({"state": "succeeded"}),
+            payload,
             occurred_at_ms: 100,
         }
     }
@@ -350,8 +350,19 @@ mod tests {
     #[test]
     fn coalescing_preserves_the_latest_cursor_and_count() {
         let mut store = ServerStore::open_memory().unwrap();
-        let first = publish(&mut store, event("run.succeeded"), &[subscription(0)]).unwrap();
-        let second = publish(&mut store, event("run.succeeded"), &[subscription(0)]).unwrap();
+        let payload = serde_json::json!({"state": "succeeded"});
+        let first = publish(
+            &mut store,
+            event("run.succeeded", &payload),
+            &[subscription(0)],
+        )
+        .unwrap();
+        let second = publish(
+            &mut store,
+            event("run.succeeded", &payload),
+            &[subscription(0)],
+        )
+        .unwrap();
         assert!(second.workspace_seq > first.workspace_seq);
         let claims = claim_due(&mut store, 200, 10).unwrap();
         assert_eq!(claims.len(), 1);
@@ -362,7 +373,13 @@ mod tests {
     #[test]
     fn materializing_a_wake_creates_one_work_item() {
         let mut store = ServerStore::open_memory().unwrap();
-        publish(&mut store, event("run.succeeded"), &[subscription(0)]).unwrap();
+        let payload = serde_json::json!({"state": "succeeded"});
+        publish(
+            &mut store,
+            event("run.succeeded", &payload),
+            &[subscription(0)],
+        )
+        .unwrap();
         let ids = materialize_due(&mut store, 200, 10).unwrap();
         assert_eq!(ids.len(), 1);
         assert_eq!(store.count(crate::store::Table::WorkItems).unwrap(), 1);
@@ -372,7 +389,13 @@ mod tests {
     #[test]
     fn debounce_holds_the_wake_until_the_window() {
         let mut store = ServerStore::open_memory().unwrap();
-        publish(&mut store, event("run.succeeded"), &[subscription(5_000)]).unwrap();
+        let payload = serde_json::json!({"state": "succeeded"});
+        publish(
+            &mut store,
+            event("run.succeeded", &payload),
+            &[subscription(5_000)],
+        )
+        .unwrap();
         assert!(claim_due(&mut store, 100, 10).unwrap().is_empty());
         assert_eq!(claim_due(&mut store, 5_100, 10).unwrap().len(), 1);
     }
@@ -380,8 +403,9 @@ mod tests {
     #[test]
     fn events_are_ordered_per_workspace() {
         let mut store = ServerStore::open_memory().unwrap();
-        let first = publish(&mut store, event("a"), &[]).unwrap();
-        let second = publish(&mut store, event("b"), &[]).unwrap();
+        let payload = serde_json::json!({"state": "succeeded"});
+        let first = publish(&mut store, event("a", &payload), &[]).unwrap();
+        let second = publish(&mut store, event("b", &payload), &[]).unwrap();
         let listed = events_after(store.connection(), "ws", 0, 10).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0]["seq"], first.workspace_seq);
