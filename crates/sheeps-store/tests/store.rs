@@ -26,7 +26,7 @@ fn writer_e_reader_aplicam_pragmas() {
     assert_eq!(writer.wal_autocheckpoint, 1_000);
     assert_eq!(writer.journal_size_limit, 64 * 1024 * 1024);
     assert_eq!(writer.locking_mode.to_ascii_lowercase(), "normal");
-    assert_eq!(writer.schema_version, 2);
+    assert_eq!(writer.schema_version, 3);
     assert_eq!(writer.quick_check, "ok");
     assert_eq!(writer.foreign_key_violations, 0);
 
@@ -141,21 +141,21 @@ fn migrations_reabrem_idempotentemente_e_reader_rejeita_schema_futuro() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 2);
-    connection.pragma_update(None, "user_version", 3).unwrap();
+    assert_eq!(version, 3);
+    connection.pragma_update(None, "user_version", 4).unwrap();
     drop(connection);
     assert!(matches!(
         ReaderStore::open(&path),
         Err(StoreError::SchemaVersionNewer {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
     assert!(matches!(
         Store::open(&path),
         Err(StoreError::SchemaVersionNewer {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
 }

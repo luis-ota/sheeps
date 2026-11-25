@@ -6,6 +6,7 @@
 //! acontecem fora da transação e são confirmados por recibos duráveis.
 
 pub mod backup;
+pub mod chat_model;
 pub mod connection;
 pub mod error;
 pub mod health;
@@ -18,6 +19,7 @@ pub mod repositories;
 pub mod validation;
 pub mod writer;
 
+pub use chat_model::*;
 pub use error::StoreError;
 pub use health::HealthReport;
 pub use model::*;

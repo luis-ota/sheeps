@@ -1,0 +1,501 @@
+//! TUI do chat: sidebar do flock, timeline, composer/gate, overlays e palette.
+
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use sheeps_core::chat::{DecisionKey, SessionId};
+
+use super::coordinator::{ChatCoordinator, SubmitResult};
+use super::keys::{ComposerAction, Mode, UiAction, edit_composer, map_key};
+use super::render::{UiState, draw};
+use crate::tui::TerminalGuard;
+
+pub struct App {
+    coordinator: ChatCoordinator,
+    pub snapshot: Option<super::view::ChatSnapshot>,
+    pub composer_text: String,
+    pub composer_cursor: usize,
+    pub mode: Mode,
+    pub sidebar: bool,
+    pub scroll_from_bottom: usize,
+    pub follow: bool,
+    pub palette_query: String,
+    pub palette_selected: usize,
+    pub notice: Option<String>,
+    pub plain: bool,
+    pub quit: bool,
+    pub diag: String,
+    esc_armed: Option<Instant>,
+    draft_dirty: bool,
+    last_tick: Instant,
+    last_draft: Instant,
+    visible_gate: Option<String>,
+}
+
+impl App {
+    pub fn new(mut coordinator: ChatCoordinator, plain: bool) -> Self {
+        let mut composer_text = String::new();
+        let mut composer_cursor = 0;
+        if let Ok(Some(draft)) = coordinator.draft() {
+            composer_cursor = draft.cursor.min(draft.body.chars().count());
+            composer_text = draft.body;
+        }
+        let mut app = Self {
+            coordinator,
+            snapshot: None,
+            composer_text,
+            composer_cursor,
+            mode: Mode::Composer,
+            sidebar: true,
+            scroll_from_bottom: 0,
+            follow: true,
+            palette_query: String::new(),
+            palette_selected: 0,
+            notice: None,
+            plain,
+            quit: false,
+            diag: String::new(),
+            esc_armed: None,
+            draft_dirty: false,
+            last_tick: Instant::now(),
+            last_draft: Instant::now(),
+            visible_gate: None,
+        };
+        app.refresh();
+        app
+    }
+
+    fn set_notice(&mut self, notice: impl Into<String>) {
+        self.notice = Some(notice.into());
+    }
+
+    pub fn refresh(&mut self) {
+        match self.coordinator.snapshot() {
+            Ok(snapshot) => {
+                let gate_pending = snapshot.active.gate.is_some();
+                if gate_pending && self.mode == Mode::Composer {
+                    self.mode = Mode::Gate;
+                } else if !gate_pending && self.mode == Mode::Gate {
+                    self.mode = Mode::Composer;
+                }
+                if self.palette_selected >= snapshot.active.palette.len() {
+                    self.palette_selected = 0;
+                }
+                self.snapshot = Some(snapshot);
+            }
+            Err(error) => self.set_notice(error),
+        }
+        if let Some(notice) = self.coordinator.notice() {
+            self.notice = Some(notice.to_owned());
+        }
+    }
+
+    fn tick(&mut self) {
+        if self.last_tick.elapsed() >= Duration::from_millis(250) {
+            if let Err(error) = self.coordinator.tick() {
+                self.set_notice(error);
+            }
+            self.last_tick = Instant::now();
+            self.refresh();
+        }
+        if self.draft_dirty && self.last_draft.elapsed() >= Duration::from_millis(500) {
+            self.save_draft();
+        }
+    }
+
+    fn save_draft(&mut self) {
+        self.coordinator
+            .save_draft(&self.composer_text, self.composer_cursor);
+        self.draft_dirty = false;
+        self.last_draft = Instant::now();
+    }
+
+    fn submit(&mut self, force_queue: bool) {
+        let text = self.composer_text.clone();
+        match self.coordinator.submit(&text, force_queue) {
+            Ok(SubmitResult::Dispatched) => {
+                self.composer_text.clear();
+                self.composer_cursor = 0;
+                self.set_notice("sent");
+            }
+            Ok(SubmitResult::Queued) => {
+                self.composer_text.clear();
+                self.composer_cursor = 0;
+                self.set_notice("queued");
+            }
+            Ok(SubmitResult::Blocked(reason)) => self.set_notice(reason),
+            Ok(SubmitResult::Empty) => {}
+            Err(error) => self.set_notice(error),
+        }
+        self.follow = true;
+        self.scroll_from_bottom = 0;
+        self.refresh();
+    }
+
+    fn decide(&mut self, key: DecisionKey) {
+        let Some(gate) = self.visible_gate.take() else {
+            self.set_notice("command is not fully visible; enlarge the terminal");
+            return;
+        };
+        match self.coordinator.decide(key, &gate) {
+            Ok(()) => {
+                self.mode = Mode::Composer;
+                self.refresh();
+            }
+            Err(error) => self.set_notice(error),
+        }
+    }
+
+    fn cancel(&mut self) {
+        match self.coordinator.cancel() {
+            Ok(()) => {
+                self.set_notice("cancel requested");
+                self.refresh();
+            }
+            Err(error) => self.set_notice(error),
+        }
+    }
+
+    fn switch_session(&mut self, forward: bool) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let sessions = &snapshot.sessions;
+        if sessions.len() < 2 {
+            return;
+        }
+        let current = sessions
+            .iter()
+            .position(|session| session.active)
+            .unwrap_or(0);
+        let next = if forward {
+            (current + 1) % sessions.len()
+        } else if current == 0 {
+            sessions.len() - 1
+        } else {
+            current - 1
+        };
+        let target: SessionId = sessions[next].id;
+        if let Err(error) = self.coordinator.switch_session(target) {
+            self.set_notice(error);
+        }
+        self.refresh();
+    }
+
+    fn copy_last(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let Some(message) = snapshot
+            .active
+            .timeline
+            .iter()
+            .rev()
+            .find(|message| !message.is_human)
+        else {
+            self.set_notice("nothing to copy");
+            return;
+        };
+        let text = message
+            .parts
+            .iter()
+            .flat_map(|part| part.lines.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.is_empty() {
+            self.set_notice("nothing to copy");
+            return;
+        }
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let mut stdout = io::stdout();
+        let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
+        let _ = stdout.flush();
+        self.set_notice(format!("copied {} bytes", text.len()));
+    }
+
+    fn build_diag(&mut self) {
+        let mut lines = vec![
+            format!("session {}", self.coordinator.session()),
+            format!("flock {}", self.coordinator.flock_id()),
+            format!("bot {}", self.coordinator.bot()),
+            format!(
+                "adapter {} v{}",
+                self.coordinator.adapter_id(),
+                self.coordinator.manifest().adapter_version
+            ),
+            format!("schema {}", self.coordinator.manifest().schema_version),
+            format!(
+                "turn_end {:?} · stream {:?} · steer {}",
+                self.coordinator.manifest().capabilities.turn_end,
+                self.coordinator.manifest().capabilities.stream,
+                self.coordinator.manifest().capabilities.steer
+            ),
+            format!(
+                "tokens {} · cost {} · context {}",
+                self.coordinator.manifest().capabilities.tokens,
+                self.coordinator.manifest().capabilities.cost,
+                self.coordinator.manifest().capabilities.context
+            ),
+        ];
+        match self.coordinator.pending_gates() {
+            Ok(gates) => lines.push(format!("pending gates {}", gates.len())),
+            Err(error) => lines.push(error),
+        }
+        if let Some(notice) = &self.notice {
+            lines.push(format!("last note {notice}"));
+        }
+        self.diag = lines.join("\n");
+        self.mode = Mode::Diag;
+    }
+
+    fn run_action(&mut self, action: ComposerAction) {
+        match action {
+            ComposerAction::Send => self.submit(false),
+            ComposerAction::Queue => self.submit(true),
+            ComposerAction::Cancel => self.cancel(),
+            ComposerAction::ApproveOnce => self.decide(DecisionKey::ApproveOnce),
+            ComposerAction::ApproveTurn => self.decide(DecisionKey::ApproveTurn),
+            ComposerAction::ApproveFlock => self.decide(DecisionKey::ApproveFlock),
+            ComposerAction::Deny => self.decide(DecisionKey::Deny),
+            ComposerAction::ToggleSidebar => self.sidebar = !self.sidebar,
+            ComposerAction::OpenQueue => self.mode = Mode::Queue,
+            ComposerAction::CopyLast => self.copy_last(),
+            ComposerAction::Help => self.mode = Mode::Help,
+            ComposerAction::Diag => self.build_diag(),
+            ComposerAction::Quiet => {}
+            ComposerAction::Quit => self.quit = true,
+        }
+    }
+
+    fn handle_palette(&mut self, key: KeyEvent) {
+        let entries = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.active.palette.clone())
+            .unwrap_or_default();
+        let filtered = filter_palette(&entries, &self.palette_query);
+        match key.code {
+            KeyCode::Esc => self.mode = Mode::Composer,
+            KeyCode::Up => {
+                self.palette_selected = self.palette_selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                if !filtered.is_empty() {
+                    self.palette_selected = (self.palette_selected + 1) % filtered.len();
+                }
+            }
+            KeyCode::Backspace => {
+                self.palette_query.pop();
+                self.palette_selected = 0;
+            }
+            KeyCode::Char(character) => {
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                {
+                    self.palette_query.push(character);
+                    self.palette_selected = 0;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(entry) = filtered.get(self.palette_selected) {
+                    if entry.enabled {
+                        if let Some(action) = super::view::palette_action(entry.id) {
+                            self.mode = Mode::Composer;
+                            self.run_action(action);
+                        }
+                    } else {
+                        self.set_notice(entry.reason);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('q') => {
+                    self.quit = true;
+                    return;
+                }
+                KeyCode::Char('[') => {
+                    self.switch_session(false);
+                    return;
+                }
+                KeyCode::Char(']') => {
+                    self.switch_session(true);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match self.mode {
+            Mode::Palette => return self.handle_palette(key),
+            Mode::Help | Mode::Queue | Mode::Diag => {
+                if key.code == KeyCode::Esc {
+                    self.mode = Mode::Composer;
+                }
+                return;
+            }
+            Mode::Gate => {
+                match map_key(Mode::Gate, key) {
+                    UiAction::ApproveOnce => self.decide(DecisionKey::ApproveOnce),
+                    UiAction::ApproveTurn => self.decide(DecisionKey::ApproveTurn),
+                    UiAction::ApproveFlock => self.decide(DecisionKey::ApproveFlock),
+                    UiAction::Deny => self.decide(DecisionKey::Deny),
+                    _ => {}
+                }
+                return;
+            }
+            Mode::Composer => {}
+        }
+        match map_key(Mode::Composer, key) {
+            UiAction::Send => self.submit(false),
+            UiAction::Queue => self.submit(true),
+            UiAction::Newline => {
+                edit_composer(key, &mut self.composer_text, &mut self.composer_cursor);
+                self.draft_dirty = true;
+            }
+            UiAction::Cancel => {
+                let now = Instant::now();
+                if self
+                    .esc_armed
+                    .is_some_and(|armed| now.duration_since(armed) < Duration::from_secs(2))
+                {
+                    self.esc_armed = None;
+                    self.cancel();
+                } else {
+                    self.esc_armed = Some(now);
+                    self.set_notice("press esc again to cancel the turn");
+                }
+            }
+            UiAction::ToggleSidebar => self.sidebar = !self.sidebar,
+            UiAction::Palette => {
+                self.mode = Mode::Palette;
+                self.palette_query.clear();
+                self.palette_selected = 0;
+            }
+            UiAction::Help => self.mode = Mode::Help,
+            UiAction::CopyLast => self.copy_last(),
+            UiAction::Quit => self.quit = true,
+            UiAction::Diag => self.build_diag(),
+            UiAction::ApproveOnce
+            | UiAction::ApproveTurn
+            | UiAction::ApproveFlock
+            | UiAction::Deny => {}
+            UiAction::CloseOverlay | UiAction::Ignore => {
+                let editing = matches!(
+                    key.code,
+                    KeyCode::Char(_)
+                        | KeyCode::Backspace
+                        | KeyCode::Delete
+                        | KeyCode::Left
+                        | KeyCode::Right
+                        | KeyCode::Home
+                        | KeyCode::End
+                );
+                if editing {
+                    edit_composer(key, &mut self.composer_text, &mut self.composer_cursor);
+                    self.draft_dirty = true;
+                }
+            }
+        }
+    }
+
+    fn ui_state(&self) -> UiState {
+        UiState {
+            composer_text: self.composer_text.clone(),
+            composer_cursor: self.composer_cursor,
+            mode: self.mode,
+            sidebar: self.sidebar,
+            scroll_from_bottom: self.scroll_from_bottom,
+            palette_query: self.palette_query.clone(),
+            palette_selected: self.palette_selected,
+            notice: self.notice.clone(),
+            plain: self.plain,
+            diag: self.diag.clone(),
+        }
+    }
+}
+
+fn filter_palette(
+    entries: &[super::view::PaletteEntry],
+    query: &str,
+) -> Vec<super::view::PaletteEntry> {
+    let needle = query.trim().to_ascii_lowercase();
+    entries
+        .iter()
+        .filter(|entry| {
+            needle.is_empty()
+                || entry.title.to_ascii_lowercase().contains(&needle)
+                || entry.id.contains(needle.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
+/// Executa a TUI até `ctrl+q` ou erro de I/O.
+pub fn run(coordinator: ChatCoordinator, plain: bool) -> Result<(), String> {
+    let guard = TerminalGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend).map_err(|error| format!("terminal: {error}"))?;
+    let mut app = App::new(coordinator, plain);
+    let result = loop {
+        if let Err(error) = draw_frame(&mut terminal, &mut app) {
+            break Err(error);
+        }
+        app.tick();
+        if app.quit {
+            break Ok(());
+        }
+        let wait = Duration::from_millis(100);
+        match event::poll(wait) {
+            Ok(true) => match event::read() {
+                Ok(Event::Key(key)) => app.handle_key(key),
+                Ok(Event::Resize(_, _)) => app.visible_gate = None,
+                Ok(Event::Paste(text)) => {
+                    if app.mode == Mode::Composer {
+                        app.composer_text.push_str(&text);
+                        app.composer_cursor = app.composer_text.chars().count();
+                        app.draft_dirty = true;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => break Err(format!("event: {error}")),
+            },
+            Ok(false) => {}
+            Err(error) => break Err(format!("poll: {error}")),
+        }
+    };
+    app.save_draft();
+    drop(guard);
+    result
+}
+
+fn draw_frame<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+) -> Result<(), String> {
+    let ui = app.ui_state();
+    let mut visible_gate = None;
+    terminal
+        .draw(|frame| {
+            if let Some(snapshot) = &app.snapshot {
+                visible_gate = draw(snapshot, &ui, frame);
+            }
+        })
+        .map_err(|error| format!("draw: {error}"))?;
+    terminal
+        .backend_mut()
+        .flush()
+        .map_err(|error| format!("flush: {error}"))?;
+    app.visible_gate = visible_gate;
+    Ok(())
+}

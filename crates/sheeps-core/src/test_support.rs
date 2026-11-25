@@ -10,6 +10,10 @@ use std::sync::Mutex;
 
 use ulid::Ulid;
 
+use crate::chat::ids::{
+    AuditId, ChatApprovalId, ChatEventId, GrantId, MessageId, PartId, QueueItemId, SessionId,
+    TurnId,
+};
 use crate::error::{ConflictCode, DomainError, DomainResult};
 use crate::events::DomainEvent;
 use crate::ids::{
@@ -116,6 +120,42 @@ impl IdGenerator for SequentialIdGenerator {
     }
 
     fn correlation_id(&mut self) -> DomainResult<CorrelationId> {
+        self.next_id()
+    }
+
+    fn session_id(&mut self) -> DomainResult<SessionId> {
+        self.next_id()
+    }
+
+    fn message_id(&mut self) -> DomainResult<MessageId> {
+        self.next_id()
+    }
+
+    fn part_id(&mut self) -> DomainResult<PartId> {
+        self.next_id()
+    }
+
+    fn turn_id(&mut self) -> DomainResult<TurnId> {
+        self.next_id()
+    }
+
+    fn queue_item_id(&mut self) -> DomainResult<QueueItemId> {
+        self.next_id()
+    }
+
+    fn chat_approval_id(&mut self) -> DomainResult<ChatApprovalId> {
+        self.next_id()
+    }
+
+    fn grant_id(&mut self) -> DomainResult<GrantId> {
+        self.next_id()
+    }
+
+    fn chat_event_id(&mut self) -> DomainResult<ChatEventId> {
+        self.next_id()
+    }
+
+    fn audit_id(&mut self) -> DomainResult<AuditId> {
         self.next_id()
     }
 }

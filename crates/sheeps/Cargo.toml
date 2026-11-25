@@ -14,6 +14,7 @@ path = "src/main.rs"
 sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
+base64 = "0.22"
 clap = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 ratatui = { workspace = true }
@@ -24,6 +25,7 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 time = { workspace = true }
+ulid = { workspace = true }
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+sheeps-core = { workspace = true }
 async-trait = "0.1"
 semver = "1.0"
 serde = { workspace = true }

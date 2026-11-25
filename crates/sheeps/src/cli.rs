@@ -44,6 +44,33 @@ pub enum Command {
         #[arg(long)]
         plain: bool,
     },
+    /// Abre o chat do flock sobre o store durável e o herdr-core real.
+    Chat {
+        /// Sheep desta sessão.
+        #[arg(long, default_value = "mimosa")]
+        bot: String,
+        /// Papel exibido no header (não altera o comportamento).
+        #[arg(long, default_value = "implementer")]
+        role: String,
+        /// Diretório de trabalho do sheep; padrão é o diretório atual.
+        #[arg(long, value_name = "PATH")]
+        cwd: Option<PathBuf>,
+        /// Retoma uma sessão existente (`sess_<ULID>`).
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// Id do flock; padrão é o nome do diretório de trabalho.
+        #[arg(long, value_name = "ID")]
+        flock: Option<String>,
+        /// Id do adaptador gravado na sessão.
+        #[arg(long, default_value = "opencode")]
+        adapter: String,
+        /// Modo textual: sem cor nem estilos.
+        #[arg(long)]
+        plain: bool,
+        /// Programa do sheep e argumentos, após `--`.
+        #[arg(last = true, value_name = "ARGV")]
+        command: Vec<String>,
+    },
     /// Mede latências da TUI (render, input-to-render, startup) com backend sintético.
     Bench {
         /// Amostras por métrica e tamanho.

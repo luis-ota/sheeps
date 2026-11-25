@@ -9,6 +9,7 @@
 //! [`ports::Clock`] e toda mutação persistível passa por uma transação
 //! [`ports::StoreTx`] com outbox de eventos.
 
+pub mod chat;
 pub mod config;
 pub mod error;
 pub mod events;

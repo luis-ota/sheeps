@@ -1,0 +1,621 @@
+//! Integração do chat: fila durável, timeline, gates e auditoria.
+
+mod common;
+
+use common::database_path;
+use sheeps_core::chat::{
+    AckEvidence, AckKind, ActionCommand, ActionKind, ChatApproval, ChatApprovalId, DecisionScope,
+    MessageId, Origin, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId, SessionState,
+    TurnId,
+};
+use sheeps_core::time::Timestamp;
+use sheeps_store::Store;
+use sheeps_store::chat_model::{
+    ChatConnection, DecideChatApproval, DenyChatApproval, NewChatApproval, NewChatMessage,
+    NewChatPart, NewChatSession, NewChatTurn, NewQueueItem, ResendChatItem, SubmitChatMessage,
+    TurnOutcome,
+};
+use ulid::Ulid;
+
+fn ts(value: u64) -> Timestamp {
+    Timestamp::from_millis(value)
+}
+
+fn open(directory: &tempfile::TempDir) -> Store {
+    Store::open(database_path(directory)).expect("open store")
+}
+
+fn new_session(store: &mut Store, bot: &str, now: u64) -> SessionId {
+    let id = SessionId::from_ulid(Ulid::new());
+    store
+        .create_chat_session(NewChatSession {
+            id,
+            flock_id: "test-flock".to_owned(),
+            bot_id: bot.to_owned(),
+            title: format!("chat with {bot}"),
+            adapter_id: "fake".to_owned(),
+            created_at: ts(now),
+        })
+        .expect("create session");
+    id
+}
+
+fn parts(text: &str) -> Vec<NewChatPart> {
+    vec![NewChatPart {
+        id: PartId::from_ulid(Ulid::new()),
+        ordinal: 0,
+        part: Part::Text {
+            text: text.to_owned(),
+            markdown: false,
+        },
+    }]
+}
+
+fn message(text: &str, now: u64) -> NewChatMessage {
+    NewChatMessage {
+        id: MessageId::from_ulid(Ulid::new()),
+        turn_id: None,
+        origin: Origin::Human,
+        author_id: Some("tester".to_owned()),
+        reply_to: None,
+        parts: parts(text),
+        created_at: ts(now),
+    }
+}
+
+fn submit(store: &mut Store, session: SessionId, text: &str, now: u64) -> QueueItemId {
+    let item = QueueItemId::from_ulid(Ulid::new());
+    store
+        .submit_chat_message(
+            SubmitChatMessage {
+                session_id: session,
+                message: message(text, now),
+                queue: Some(NewQueueItem {
+                    id: item,
+                    body: text.to_owned(),
+                    created_at: ts(now),
+                    retry_of: None,
+                }),
+            },
+            ts(now),
+        )
+        .expect("submit");
+    item
+}
+
+fn evidence(nonce: &str, now: u64) -> AckEvidence {
+    AckEvidence {
+        kind: AckKind::TurnStarted,
+        source: "test".into(),
+        observed: "started=true".into(),
+        nonce: Some(nonce.to_owned()),
+        observed_at: ts(now),
+    }
+}
+
+fn turn_for(store: &mut Store, session: SessionId, item: QueueItemId, now: u64) -> TurnId {
+    let turn = TurnId::from_ulid(Ulid::new());
+    let record = store.chat_queue_item(item).unwrap();
+    let request = store
+        .chat_message_at_seq(session, record.seq)
+        .unwrap()
+        .unwrap();
+    store
+        .record_chat_dispatch(
+            item,
+            NewChatTurn {
+                id: turn,
+                session_id: session,
+                request_message_id: request,
+                queue_item_id: item,
+                attempt: 1,
+                nonce: format!("n_{}", turn),
+                created_at: ts(now),
+            },
+            ts(now + 90_000),
+            ts(now),
+        )
+        .expect("dispatch");
+    turn
+}
+
+#[test]
+fn submission_is_atomic_with_queue() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "fix the retry", 2);
+
+    let record = store.get_chat_session(session).unwrap();
+    assert_eq!(record.state, SessionState::Queued);
+    assert_eq!(record.last_seq, 1);
+    let queue = store.chat_queue(session).unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].seq, 1);
+    assert_eq!(queue[0].state, QueueState::Queued);
+    let page = store.chat_timeline(session, 0, 10).unwrap();
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].seq, 1);
+    assert_eq!(queue[0].seq, page.messages[0].seq);
+    assert_eq!(page.messages[0].text_for_test(), "fix the retry");
+    assert!(page.messages[0].id.to_string().starts_with("msg_"));
+    assert!(item.to_string().starts_with("qi_"));
+}
+
+#[test]
+fn claim_dispatch_ack_flow() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "run tests", 2);
+
+    let claimed = store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    assert_eq!(claimed.id, item);
+    assert_eq!(claimed.state, QueueState::Dispatching);
+    assert_eq!(
+        store.get_chat_session(session).unwrap().state,
+        SessionState::Working
+    );
+    assert!(store.claim_chat_item(session, ts(4)).unwrap().is_none());
+
+    let turn = turn_for(&mut store, session, item, 5);
+    let record = store.chat_queue_item(item).unwrap();
+    assert_eq!(record.state, QueueState::Dispatched);
+    assert_eq!(record.ack_deadline_at, Some(ts(90_005)));
+
+    let nonce = store.chat_turn(turn).unwrap().nonce;
+    let acked = store
+        .ack_chat_item(item, evidence(&nonce, 6), ts(6))
+        .unwrap();
+    assert_eq!(acked.state, QueueState::Acked);
+    assert_eq!(
+        store.chat_turn(turn).unwrap().state,
+        sheeps_store::TurnState::Running
+    );
+    assert!(store.claim_chat_item(session, ts(7)).unwrap().is_none());
+    store.check_chat_consistency(session).unwrap();
+}
+
+#[test]
+fn ack_rejects_wrong_nonce() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "run tests", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let _turn = turn_for(&mut store, session, item, 4);
+    let error = store
+        .ack_chat_item(item, evidence("wrong", 5), ts(5))
+        .unwrap_err();
+    assert!(format!("{error}").contains("nonce"));
+    assert_eq!(
+        store.chat_queue_item(item).unwrap().state,
+        QueueState::Dispatched
+    );
+}
+
+#[test]
+fn ambiguous_becomes_unknown_and_does_not_resend() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "run tests", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let unknown = store.unknown_chat_item(item, "transport", ts(4)).unwrap();
+    assert_eq!(unknown.state, QueueState::Unknown);
+    assert!(
+        store.claim_chat_item(session, ts(5)).unwrap().is_none(),
+        "unknown nunca é despachado automaticamente"
+    );
+    assert_eq!(store.chat_queue(session).unwrap().len(), 1);
+    let delivered = store
+        .mark_chat_delivered(item, "tester", "confirmed in the terminal", ts(6))
+        .unwrap();
+    assert_eq!(delivered.state, QueueState::Acked);
+}
+
+#[test]
+fn reconcile_marks_in_flight_as_unknown() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = database_path(&directory);
+    let session;
+    let item;
+    {
+        let mut store = Store::open(&path).unwrap();
+        session = new_session(&mut store, "mimosa", 1);
+        item = submit(&mut store, session, "run tests", 2);
+        store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    let report = store.reconcile_chat(ts(10)).unwrap();
+    assert_eq!(report.items_unknown, 1);
+    assert_eq!(
+        store.chat_queue_item(item).unwrap().state,
+        QueueState::Unknown
+    );
+    assert!(store.reconcile_chat(ts(11)).unwrap().items_unknown == 0);
+    assert!(store.claim_chat_item(session, ts(12)).unwrap().is_none());
+}
+
+#[test]
+fn ack_deadline_becomes_unknown() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "run tests", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let _turn = turn_for(&mut store, session, item, 4);
+    let report = store.expire_chat_deadlines(ts(200_000)).unwrap();
+    assert_eq!(report.items_unknown, 1);
+    assert_eq!(
+        store.chat_queue_item(item).unwrap().state,
+        QueueState::Unknown
+    );
+}
+
+#[test]
+fn cancel_before_and_after_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "run tests", 2);
+    let cancelled = store
+        .cancel_chat_item(item, "tester", false, ts(3))
+        .unwrap();
+    assert_eq!(cancelled.state, QueueState::Cancelled);
+
+    let item = submit(&mut store, session, "again", 4);
+    store.claim_chat_item(session, ts(5)).unwrap().unwrap();
+    let requested = store
+        .cancel_chat_item(item, "tester", false, ts(6))
+        .unwrap();
+    assert_eq!(requested.state, QueueState::Dispatching);
+    assert_eq!(requested.cancel_requested_at, Some(ts(6)));
+    let confirmed = store.cancel_chat_item(item, "tester", true, ts(7)).unwrap();
+    assert_eq!(confirmed.state, QueueState::Cancelled);
+}
+
+#[test]
+fn resend_creates_new_item_and_system_message() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "flaky", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    store.unknown_chat_item(item, "timeout", ts(4)).unwrap();
+    let new_item = QueueItemId::from_ulid(Ulid::new());
+    let resent = store
+        .resend_chat_item(
+            ResendChatItem {
+                old_id: item,
+                new_item: NewQueueItem {
+                    id: new_item,
+                    body: "flaky".into(),
+                    created_at: ts(5),
+                    retry_of: Some(item),
+                },
+                message_id: MessageId::from_ulid(Ulid::new()),
+                part_id: PartId::from_ulid(Ulid::new()),
+                actor_id: "tester".into(),
+            },
+            ts(5),
+        )
+        .unwrap();
+    assert_eq!(resent.state, QueueState::Queued);
+    assert_eq!(resent.retry_of, Some(item));
+    assert!(resent.seq > 1);
+    let page = store.chat_timeline(session, 0, 10).unwrap();
+    assert_eq!(page.messages.len(), 2);
+    assert!(matches!(page.messages[1].origin, Origin::System));
+}
+
+#[test]
+fn gate_approval_issues_grant_and_chained_audit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let _ = submit(&mut store, session, "push", 2);
+    let command = ActionCommand::new(
+        ActionKind::Push,
+        vec!["git".into(), "push".into(), "origin".into(), "fix".into()],
+        "/repo",
+        vec!["branch:fix".into()],
+    )
+    .unwrap();
+    let approval_id = ChatApprovalId::from_ulid(Ulid::new());
+    let approval = ChatApproval::request(
+        approval_id,
+        session,
+        None,
+        command.clone(),
+        RiskClass::Network,
+        Some("tests passed".into()),
+        "policy-1",
+        ts(3),
+        600_000,
+    )
+    .unwrap();
+    let stored = store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(3),
+        )
+        .unwrap();
+    assert_eq!(stored.state, sheeps_core::chat::GateState::Pending);
+    assert_eq!(
+        store.get_chat_session(session).unwrap().state,
+        SessionState::Gate
+    );
+
+    let outcome = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Once,
+                decided_by: "tester".into(),
+                command_visible: true,
+                note: None,
+                decided_at: ts(4),
+            },
+            "test-flock",
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.approval.state,
+        sheeps_core::chat::GateState::Approved
+    );
+    let grant = outcome.grant.unwrap();
+    assert!(grant.matches(&command, ts(5)));
+    let now = ts(5);
+    assert_eq!(
+        store
+            .active_grants("test-flock", Some(session), now)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store.get_chat_session(session).unwrap().state,
+        SessionState::Queued
+    );
+
+    let audit = store.chat_audit(100).unwrap();
+    assert!(audit.len() >= 2);
+    for pair in audit.windows(2) {
+        assert_eq!(pair[0].hash, pair[1].prev_hash);
+    }
+    let decision = audit
+        .iter()
+        .find(|row| row.kind == "approval.decided")
+        .expect("audit decision");
+    assert_eq!(decision.actor_kind, "human");
+    assert_eq!(decision.actor_id.as_deref(), Some("tester"));
+}
+
+#[test]
+fn gate_denied_without_grant_and_gate_expired() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let command =
+        ActionCommand::new(ActionKind::Exec, vec!["deploy".into()], "/repo", Vec::new()).unwrap();
+    let approval = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session,
+        None,
+        command.clone(),
+        RiskClass::Destructive,
+        None,
+        "policy-1",
+        ts(2),
+        600_000,
+    )
+    .unwrap();
+    let approval_id = approval.id;
+    store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(2),
+        )
+        .unwrap();
+    let denied = store
+        .deny_chat_gate(DenyChatApproval {
+            approval_id,
+            decided_by: "tester".into(),
+            command_visible: true,
+            note: Some("not now".into()),
+            decided_at: ts(3),
+        })
+        .unwrap();
+    assert_eq!(denied.approval.state, sheeps_core::chat::GateState::Denied);
+    assert!(denied.grant.is_none());
+    assert!(
+        store
+            .active_grants("test-flock", Some(session), ts(4))
+            .unwrap()
+            .is_empty()
+    );
+
+    let second = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session,
+        None,
+        command,
+        RiskClass::Destructive,
+        None,
+        "policy-1",
+        ts(5),
+        1_000,
+    )
+    .unwrap();
+    store
+        .request_chat_approval(
+            NewChatApproval {
+                approval: second,
+                flock_id: "test-flock".into(),
+            },
+            ts(5),
+        )
+        .unwrap();
+    assert_eq!(store.expire_chat_approvals(ts(2_000)).unwrap(), 1);
+    let pending = store.pending_chat_approvals(session).unwrap();
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn grant_does_not_apply_to_changed_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let command = ActionCommand::new(
+        ActionKind::Exec,
+        vec!["cargo".into(), "test".into()],
+        "/repo",
+        vec!["branch:fix".into()],
+    )
+    .unwrap();
+    let approval = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session,
+        None,
+        command.clone(),
+        RiskClass::Network,
+        None,
+        "policy-1",
+        ts(2),
+        600_000,
+    )
+    .unwrap();
+    let outcome = {
+        let approval_id = approval.id;
+        store
+            .request_chat_approval(
+                NewChatApproval {
+                    approval,
+                    flock_id: "test-flock".into(),
+                },
+                ts(2),
+            )
+            .unwrap();
+        store
+            .approve_chat_gate(
+                DecideChatApproval {
+                    approval_id,
+                    scope: DecisionScope::Flock,
+                    decided_by: "tester".into(),
+                    command_visible: true,
+                    note: None,
+                    decided_at: ts(3),
+                },
+                "test-flock",
+            )
+            .unwrap()
+    };
+    let grant = outcome.grant.unwrap();
+    let mut changed = command.clone();
+    changed.paths.push("branch:main".into());
+    assert!(!grant.matches(&changed, ts(4)));
+    let mut moved = command;
+    moved.cwd = "/other".into();
+    assert!(!grant.matches(&moved, ts(4)));
+}
+
+#[test]
+fn thousand_items_in_fifty_sessions_keep_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let mut sessions = Vec::new();
+    for index in 0..50 {
+        let session = new_session(&mut store, &format!("bot-{index}"), 1);
+        for item in 0_u64..20 {
+            submit(&mut store, session, &format!("message {item}"), 2 + item);
+        }
+        sessions.push(session);
+    }
+    for (index, session) in sessions.iter().enumerate() {
+        let claimed = store
+            .claim_chat_item(*session, ts(10 + index as u64))
+            .unwrap()
+            .expect("one claim per session");
+        assert_eq!(claimed.seq, 1);
+        assert!(store.claim_chat_item(*session, ts(20)).unwrap().is_none());
+        store.check_chat_consistency(*session).unwrap();
+    }
+    let page = store.chat_timeline(sessions[0], 0, 500).unwrap();
+    assert_eq!(page.messages.len(), 20);
+    let seqs: Vec<u64> = page.messages.iter().map(|message| message.seq).collect();
+    let mut sorted = seqs.clone();
+    sorted.sort_unstable();
+    assert_eq!(seqs, sorted);
+}
+
+#[test]
+fn draft_roundtrip_and_cursor_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    store
+        .save_chat_draft(session, "fix the retry", 4, ts(2))
+        .unwrap();
+    let draft = store.chat_draft(session).unwrap().unwrap();
+    assert_eq!(draft.body, "fix the retry");
+    assert_eq!(draft.cursor, 4);
+    assert!(store.save_chat_draft(session, "small", 99, ts(3)).is_err());
+}
+
+#[test]
+fn disconnected_session_does_not_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    submit(&mut store, session, "run tests", 2);
+    store
+        .set_chat_connection(session, ChatConnection::Disconnected, ts(3))
+        .unwrap();
+    assert_eq!(
+        store.get_chat_session(session).unwrap().state,
+        SessionState::Disconnected
+    );
+    assert!(store.claim_chat_item(session, ts(4)).unwrap().is_none());
+}
+
+trait TextForTest {
+    fn text_for_test(&self) -> String;
+}
+
+impl TextForTest for sheeps_store::ChatMessageRecord {
+    fn text_for_test(&self) -> String {
+        self.parts
+            .iter()
+            .filter_map(|part| match &part.part {
+                Part::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[test]
+fn closed_turn_rejects_new_outcome() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "run tests", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let turn = turn_for(&mut store, session, item, 4);
+    store
+        .finish_chat_turn(turn, TurnOutcome::Succeeded, Some(0), None, ts(5))
+        .unwrap();
+    assert!(
+        store
+            .finish_chat_turn(turn, TurnOutcome::Failed, None, None, ts(6))
+            .is_err()
+    );
+}
