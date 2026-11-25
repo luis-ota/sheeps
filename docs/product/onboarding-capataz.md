@@ -10,8 +10,8 @@
 - The `capataz` (foreman) **is not a new entity type**. It is a normal sheep created from the official `capataz` template with three differences: a fixed slot in the TUI, administration tools and its own conversation.
 - Onboarding **detects the engine CLI the human uses most** and configures Bento with it. Detection is local, evidence-based and confirmed in one keystroke.
 - After creation, **Bento talks to the human** to set up teams, channels, workspaces and the first sheep. Setup is a conversation with defaults, not a wizard.
-- **Every sheep is unique per workspace** (one record, one home workspace, one id) and **can be shared** into other workspaces without duplication.
-- Bento is the owner's **right hand: broad view and broad editing** across the whole flock. Breadth is reach, not unlimited authority: destructive and privilege-expanding actions still require a human.
+- **Every sheep is unique in its owner workspace** (one record, one owner, one id) and **can be shared** into other workspaces as a guest binding, never a copy.
+- Bento is the owner's **right hand: broad view and broad editing** across every workspace it is bound to. Breadth is reach, not unlimited authority: destructive and privilege-expanding actions still require a human.
 - It **executes** low-risk actions and **proposes** the rest. It never approves a gate, never widens its own fence, never deletes data by itself.
 - Every mutation it starts is either **free and traced** or **gated** with author `capataz` and a human approver. There is no third path.
 - Onboarding: one command, at most three questions before Bento speaks, first artifact within 5 minutes, no account, browser or API key.
@@ -52,27 +52,31 @@ Do not use `delete`. Use `archive` (reversible) and `purge` (permanent, human on
 
 ```text
 flock (one installation, one human owner)
-├── bento (capataz, fixed, flock-wide)
-└── teams
-    ├── channels (#flock is built in, others belong to one team)
-    └── workspaces
-        ├── sheep (one home workspace each)
-        └── sheep shares (same sheep, visible elsewhere)
+└── workspaces (ownership, quota, fence and audit boundary)
+    ├── pastures (path + machine + branch + default fence)
+    ├── teams (sheep + humans, routing only)
+    ├── channels (#flock is built in)
+    ├── sheep (one owner workspace each)
+    └── shares (guest bindings of sheep into other workspaces)
+
+bento (one capataz, owner workspace, one steward binding per workspace)
 ```
 
 | object | definition | notes |
 |---|---|---|
 | flock | the whole installation and its config | `flock_id`; single human in the MVP |
-| team | named group with purpose, default workspace access and channel set | organization + access scope, not a chat room |
-| channel | named thread with participants, purpose and one team | `#flock` always exists and cannot be archived |
-| workspace | name + resolved path + machine + expected branch (optional) + default fence + notes | this is the user-visible container; schema and logs keep the internal name `pasture` |
-| sheep | persistent agent: terminal + role + fence + home workspace | unique per workspace; shareable, never copied by sharing; the capataz is flock-wide and has no home workspace |
-| share | membership row granting another workspace visibility or collaboration on an existing sheep | no fork, no duplicate record |
-| run | one execution with terminal state and artifacts | the only proof of work |
-| fence | permission profile (`read`, `write`, `act`) | applied per run, from the home workspace |
+| workspace | unit of isolation, quota, default fence and audit; owns members, sheep, teams, channels, pastures, routines, drafts, budgets and grants | presented in the UI as the flock and its resources, not as a new metaphor |
+| pasture | resolved path + machine + expected branch (optional) + default fence inside a workspace | adding or removing one never deletes files |
+| team | workspace-scoped group of sheep and humans with one purpose, a default channel and an optional budget | routing and visibility only; membership grants no capability |
+| channel | workspace-scoped named thread with participants, purpose and optional pasture scope | `#flock` always exists in each workspace and cannot be archived |
+| sheep | persistent agent: terminal + role + fence + one owner workspace | unique name per owner workspace; a guest workspace gets a share, never a copy |
+| share | guest binding of an existing sheep into another workspace | no fork, no duplicate record; the guest run uses the target workspace context |
+| run | one execution with terminal state and artifacts | the only proof of work; a guest run records both owner and run workspace |
+| fence | permission profile (`read`, `write`, `act`) | applied per run from the workspace and pasture where it executes |
 | gate | human approval request bound to an exact payload | never approved by Bento |
+| capataz | one sheep per flock with a home workspace and one steward binding per reachable workspace | fixed UI slot and administration tools; never cloned per workspace |
 
-There is no second "workspace" entity hidden behind the scenes. The architecture's `pasture` **is** this workspace; the user-facing name changes, the storage key does not.
+Workspace is the tenancy boundary; pasture is a path inside it. A request without exactly one resolved workspace is rejected, and there is no ambient workspace.
 
 ## 2. what Bento is and is not
 
@@ -81,20 +85,22 @@ There is no second "workspace" entity hidden behind the scenes. The architecture
 1. a sheep with its own terminal, engine chosen at onboarding and durable conversation;
 2. the conversational interface of the control plane: receives natural-language requests and turns them into Sheeps commands;
 3. the only agent with administration tools (`sheep_ctl.*`), all mapped 1:1 to CLI commands;
-4. **the broad reader**: flock state, teams, workspaces, channels, sheep, results, traces, gates, routines, shares and costs;
-5. **the broad editor**: sheep instructions, fence narrowing, teams, channels, workspaces, shares, routines and template drafts, always with a diff and an audit record;
-6. the author of proposals: creation, editing and destructive cards that the human approves;
-7. the default recipient: `sheep send "..."` with no target goes to it; `c` in the TUI opens its composer.
+4. **a shared steward**: it lives in one home workspace and holds one explicit steward binding per reachable workspace; it is never cloned per workspace;
+5. **the broad reader**: state, teams, workspaces, channels, sheep, results, traces, gates, routines, shares and costs in every bound workspace;
+6. **the broad editor**: sheep instructions, fence narrowing, teams, channels, workspaces, pastures, routines, template drafts and share proposals, always with a diff and an audit record;
+7. the author of proposals: creation, editing and destructive cards that the human approves;
+8. the default recipient: `sheep send "..."` with no target goes to it; `c` in the TUI opens its composer.
 
 **is not:**
 
 1. **an approver** — there is no `gate.approve` in its toolset; it approves neither its own gates nor anyone else's;
-2. **a shell** — it does not receive raw `hc`, does not run `sh`, does not edit repositories; own fence: `read` over registered workspaces + an empty scratch directory;
+2. **a shell** — it does not receive raw `hc`, does not run `sh`, does not edit repositories; own fence: `read` over bound workspaces + an empty scratch directory;
 3. **a second user** — no separate system identity, own secret or connector credential;
 4. **a scheduler** — it does not create a routine that calls the capataz, to avoid orchestration recursion in the MVP;
 5. **team chat** — its conversation is a work thread; no `@all`, reactions or parallel threads;
 6. **the source of truth** — if it says "done", the `run`, artifact and trace decide, not the sentence;
-7. **a superuser** — broad editing covers configuration, not the security envelope: it cannot change its own fence, budget, template or isolation, create grants for itself, or approve a gate.
+7. **a superuser** — broad editing covers configuration, not the security envelope: it cannot change its own fence, budget, template or isolation, create grants for itself, or approve a gate;
+8. **an owner** — it acts on behalf of the owner and never owns a workspace, sheep, team, channel or pasture.
 
 Consequence: the capataz reuses 100% of the normal sheep path (registry, run, fence, trace, gate). The MVP adds a template, a toolset, a UI slot and a system prompt.
 
@@ -119,9 +125,9 @@ None of these asks for an API key, opens a browser or creates an account.
 
 1. **silent doctor** — detects `hc` and version, Git, installed and authenticated engines, available isolation (container, devcontainer, VM or Unix user) and whether the current directory is a repo.
 2. **engine** — detects the most-used engine, preselects it with evidence and asks for confirmation. `enter` accepts; `c` opens the full list.
-3. **workspace** — default: current directory; shows the resolved path and Git state. Existing workspace paths are refused instead of silently reused.
+3. **workspace** — default: the current directory becomes the first pasture of a new workspace named after the directory; shows the resolved path, Git state and machine. A workspace with the same name is refused, and a pasture path already registered in that workspace is refused, instead of silently reused.
 4. **Bento name** — default `bento`; `enter` accepts; the value is normalized to lowercase.
-5. **creation** — creates the workspace, the `home` team, the `#flock` channel, the `capataz` sheep (template `capataz`, fence `read`), opens the conversation and generates the first message.
+5. **creation** — creates the workspace and its first pasture, the `home` team, the `#flock` channel, the `capataz` sheep (template `capataz`, fence `read`), opens the conversation and generates the first message.
 
 Only steps 2, 3 and 4 are questions. Every one is answered by `enter`; none is a multi-field form.
 
@@ -166,7 +172,9 @@ After confirmation, onboarding writes `engine.default` and `bento.engine` with t
 | `engine.default` | chosen engine id | yes, human |
 | `bento.engine` | same as default at creation | yes, human |
 | `engine.detection` | score, confidence, margin, per-signal counts, source, timestamp | regenerated by `doctor` |
-| `workspace.name` / `path` / `machine` | normalized name and resolved path | rename yes; path change creates a new workspace |
+| `workspace.name` / `id` | normalized name and ULID | rename yes; a new boundary needs a new workspace |
+| `pasture.path` / `machine` | resolved path and machine of the first pasture | add/remove pasture; a new path is a new pasture |
+| `bento.workspace` | owner workspace id | no at onboarding; migration is human |
 | `team.default` | `home` | rename yes; archive no while non-empty |
 | `channel.default` | `#flock` | no |
 | `bento.display_name` | `bento` | yes |
@@ -182,9 +190,9 @@ laptop · workspace sheeps · opencode · hc 0.1.22
 found:
   engine      opencode (authenticated · 78% of recent sessions · high)
   runtime     hc 0.1.22
-  workspace   ~/dev/sheeps   git: main, 3 files changed
+  workspace   sheeps · team home · 0 sheep
+  pasture     ~/dev/sheeps   git: main, 3 files changed
   isolation   none - trusted local session
-  flock       empty
 
 start with:
   [1] set up team, workspace, channel and first sheep   (~2 min, nothing runs yet)
@@ -211,7 +219,7 @@ After creation, Bento sets up the working structure by talking, one question at 
 |---|---|---|---|---|
 | q1 | `what are you building here? one line is enough.` | empty | `enter` | team purpose + workspace notes |
 | q2 | `name the team? [enter] home` | `home` | `enter` | creates/renames the default team |
-| q3 | `add another workspace? type a path, or [enter] to skip` | skip | `enter` | creates a workspace p1 card; name from the directory |
+| q3 | `add another workspace? type a path, or [enter] to skip` | skip | `enter` | creates a separate workspace and its first pasture through a p1 card |
 | q4 | `create a work channel for this workspace? [enter] #sheeps` | yes | `n` | creates `#<workspace-slug>` in the team |
 | q5 | `which sheep should start? [1] reviewer [2] reviewer + fixer [3] none` | preset | `s` | opens p1 cards, one at a time |
 
@@ -225,7 +233,7 @@ Preset rules for q5:
 Conversation rules:
 
 - one question per message; `enter` always accepts the default; `s` skips the question; `esc` once defers the whole setup (`setup_pending`), twice exits onboarding with the resume point saved;
-- no sheep, team, channel, workspace or share is created without a p1 card showing name, scope, fence and cost;
+- no object is created without a card: p1 for setup objects, p2 for shares and migrations; declining leaves no partial object or orphan channel, pasture or share;
 - at most five questions; after that Bento stops asking and summarizes what exists, what is pending and the next best action;
 - if the human answers with a request instead ("review this"), Bento does it and returns to setup only when relevant;
 - setup never blocks conversation: `#flock` and the workspace already exist before q1.
@@ -264,7 +272,7 @@ Defaults by situation:
 | engine installed, no login | `attach` to the terminal with the provider instruction; run stays `waiting_input`, no retry | `waiting_input` |
 | directory without Git | allows workspace creation; `read` works, `write` disabled with a warning | `degraded` |
 | no isolation | creates normally and labels `trusted local session` | `degraded` |
-| write denied in the workspace | keeps `read`, warns that `write`/`act` will need another directory | `degraded` |
+| write denied in the pasture | keeps `read`, warns that `write`/`act` will need another directory | `degraded` |
 | engine detection timeout | manual list, evidence line says `detection timed out` | `degraded` |
 | reboot mid-step | says what was restored, what needs `resume` and what failed | `interrupted` |
 
@@ -336,9 +344,9 @@ Product classes, mapped to architecture classes:
 | # | capability | tool | class | what the human sees on the card | reversible |
 |---|---|---|---|---|---|
 | 1 | list flock, teams, workspaces, sheep, states and ages | `flock.list` | f | - | n/a |
-| 2 | read detail, logs, results, traces and costs across the flock | `sheep.show/logs/result`, `audit.read` | f | - | n/a |
+| 2 | read detail, logs, results, traces and costs in every bound workspace | `sheep.show/logs/result`, `audit.read` | f | - | n/a |
 | 3 | list gates, routines, templates, channels and shares | `*.list` | f | - | n/a |
-| 4 | create a sheep from an official template in any workspace | `sheep.create` | p1 | name, role, workspace, fence, required outputs, estimated cost | yes (archive) |
+| 4 | create a sheep from an official template in any bound workspace | `sheep.create` | p1 | name, role, owner workspace, fence, required outputs, estimated cost | yes (archive) |
 | 5 | send a task to an existing sheep | `sheep.send` | f | - (records text and target) | yes (cancel) |
 | 6 | route a task that needs action outside the target's fence | `sheep.send` | p1 | "the current fence blocks x; open a gate for the sheep?" | yes |
 | 7 | edit another sheep's instructions, notes or role text | `sheep.edit` | f | full diff, one-step undo | yes |
@@ -347,16 +355,16 @@ Product classes, mapped to architecture classes:
 | 10 | archive a sheep | `sheep.archive` | p1 | what is preserved, how to reopen | yes |
 | 11 | restore an archived sheep | `sheep.restore` | f | - | yes |
 | 12 | purge a sheep permanently | `sheep.purge` (opens gate) | p2 | name, last 3 runs, artifacts to delete, total on disk | no |
-| 13 | move a sheep to another workspace | `sheep.move` | p1 | before/after workspace, active runs that will stop, fence re-evaluation | yes |
-| 14 | share a sheep into a workspace or team | `share.create` | p1 | sheep, target, mode (`read`/`collaborate`), risk, expiry | yes (revoke) |
-| 15 | upgrade a share to `collaborate` | `share.edit` | p1 | who can send tasks and where runs execute | yes |
-| 16 | downgrade or revoke a share | `share.edit` / `share.revoke` | f | - | yes |
-| 17 | add a workspace | `workspace.add` | p1 | resolved path, repo, branch, writable, overlap with another workspace | yes (remove registry) |
-| 18 | remove a workspace from the registry | `workspace.remove` (opens gate) | p2 | affected sheep, shares and routines; refuses with active runs | yes (re-add) |
-| 19 | create a team | `team.create` | p1 | name, purpose, default access, workspaces and channels | yes (archive) |
+| 13 | migrate a sheep to another owner workspace | `sheep.move` (opens gate) | p2 | same id, both workspaces, name collision, active runs that will stop, fence re-evaluation | yes (migrate back, human) |
+| 14 | share a sheep into another workspace | `share.create` (opens gate) | p2 | sheep, target, capabilities, guest run context, risk, expiry | yes (revoke) |
+| 15 | widen a share to `collaborate` | `share.edit` (opens gate) | p2 | what the guest can do and that guest runs use the target context | yes |
+| 16 | accept, downgrade or revoke a share | - | h | only the human grantor may accept, widen or revoke | yes |
+| 17 | create a workspace with its first pasture | `workspace.create` | p1 | name, resolved path, machine, repo, branch, writable, overlap | yes (remove registry) |
+| 18 | add a pasture, or remove a pasture/workspace from the registry | `pasture.add` / `pasture.remove` / `workspace.remove` (opens gate) | p1 / p2 | path, overlap, active runs; workspace also lists shared sheep | yes (re-add) |
+| 19 | create a team | `team.create` | p1 | workspace, name, purpose, default channel, budget | yes (archive) |
 | 20 | rename or edit a team | `team.edit` | p1 | diff before/after | yes |
-| 21 | archive a team | `team.archive` | p1 | channels preserved, sheep/workspaces that must move first | yes |
-| 22 | create a channel | `channel.create` | p1 | name, purpose, team, participants, workspace | yes (archive) |
+| 21 | archive a team | `team.archive` | p1 | channels preserved, members and shares that must move first | yes |
+| 22 | create a channel | `channel.create` | p1 | workspace, name, purpose, team, pasture scope, participants | yes (archive) |
 | 23 | archive a channel | `channel.archive` | p1 | how many messages are preserved | yes |
 | 24 | add or remove channel participants | `channel.edit` | p1 / f | participant list and what they will see | yes |
 | 25 | draft a template from a sheep | `template.draft` | p1 | full content, mandatory before saving | yes (delete draft) |
@@ -375,69 +383,78 @@ Transversal rules:
 
 1. `sheep.send` is free because it is its job; the target's fence still applies and there is no `--force`.
 2. Maximum fan-out: **3 sheep per message**; above that, requires p1 confirmation.
-3. `purge`, `workspace.remove` and `grant.add` **are never executed by the capataz**: the tool only creates the gate; execution belongs to the human in the TUI.
-4. Every p1/p2 action records `actor=capataz`, `requested_in=<message_id>`, `gate_id`, `approved_by=<human>`, `approved_at` and `payload_hash`.
+3. `purge`, `workspace.remove`, `pasture.remove`, `grant.add`, `share.create`, `share.edit` and `sheep.move` **are never executed by the capataz**: the tool only opens the gate; execution belongs to the human in the TUI.
+4. Every p1/p2 action records `actor=capataz`, `requested_in=<message_id>`, `gate_id`, `approved_by=<human>`, `approved_at`, `payload_hash` and, when cross-workspace, both `owner_workspace_id` and `run_workspace_id`.
 5. Denial accepts an optional reason; the reason returns as a `denial` message in the thread.
 6. The capataz does not change its own template, fence, budget or routine, and does not create a grant for itself.
 7. Mutation budget: at most **3 open proposals** at the same time; the fourth is refused until one is decided.
 8. Every broad edit shows a diff and offers undo in the same card when reversible; the activity entry stores the previous value hash.
-9. Broad editing does not cross the home-workspace boundary of a sheep: editing a shared sheep is done from its home workspace only, even by Bento.
+9. Broad editing does not cross the owner-workspace boundary of a sheep: editing a shared sheep is done from its owner workspace only, even by Bento.
 
 ## 6. teams, channels, workspaces, sheep, templates and routines
 
 ### 6.1 teams
 
-A team is a named scope for people, channels and workspace access. It is not a chat room and does not own sheep.
+A team is a workspace-scoped group of sheep and humans with one purpose, a default channel and an optional budget. It is not a chat room, a principal or an approver, and membership grants no capability.
 
-- the `home` team exists from onboarding and cannot be archived while it holds channels or active workspaces;
-- a team has one purpose, a member list (one human in the MVP) and a default workspace access mode;
-- channels belong to exactly one team; workspaces may be granted to more than one team (`read` or `collaborate`);
-- archiving a team preserves its channels and messages and requires an explicit destination for its active workspaces;
-- MVP limit: **3 teams**.
+- the `home` team exists from onboarding in the first workspace and cannot be archived while it holds channels or members;
+- a team belongs to exactly one workspace; a cross-workspace team is allowed only when each member sheep is explicitly shared into that workspace;
+- a team may designate one default channel; the channel itself belongs to the workspace, optionally scoped to a pasture;
+- archiving a team preserves messages and history and requires its members and shares to be moved first;
+- MVP limit: **3 teams per workspace**.
 
 ### 6.2 channels
 
-Channel = named thread with participants, purpose and one team. It is not team chat.
+Channel = workspace-scoped named thread with participants, purpose and optional pasture scope. It is not team chat.
 
-- `#flock` always exists (human + capataz), receives short system events and cannot be archived;
-- work channels `#<slug>`, with 1 purpose, 1 team, 1 workspace and 2 to 5 participants;
+- `#flock` always exists in each workspace (human + capataz), receives short system events and cannot be archived;
+- work channels `#<slug>`, with 1 purpose, 1 workspace, optional team and pasture scope, and 2 to 5 participants;
 - a sheep reads and writes only in a channel it participates in; no implicit context between channels or workspaces;
 - a sheep posts only `result`, `state` and a directed question; no social conversation;
-- MVP limit: **5 active channels**; no Slack, Telegram or Discord, no external guest, no DMs, no message editing or deletion.
+- a channel shared across workspaces is `a3` and out of the MVP;
+- MVP limit: **5 active channels per workspace**; no Slack, Telegram or Discord, no external guest, no DMs, no message editing or deletion.
 
-### 6.3 workspaces
+### 6.3 workspaces and pastures
 
-Workspace = name + resolved absolute path + machine + expected branch (optional) + default fence + notes. It replaces the user-visible name "pasture"; the storage key remains `pasture`.
+Workspace = ownership, quota, default fence and audit boundary, presented in the UI as the flock and its resources (`sheeps · 3 sheep · 2 channels`). It contains pastures, sheep, teams, channels, routines, template drafts, budgets and grants.
 
-- Bento refuses a path contained in another workspace unless the card states the overlap explicitly;
-- removing a workspace **never deletes files**; it only removes the registry, and the UI says so on the first line of the card;
-- renaming changes only the display name; changing the path creates a new workspace and does not move files;
-- a workspace can be shared to a team with `read` or `collaborate` access; collaboration never changes where runs execute;
-- MVP limit: **4 workspaces** and **8 active sheep** per flock, excluding the capataz.
+Pasture = name + resolved absolute path + machine + expected branch (optional) + default fence inside one workspace.
+
+- onboarding creates one workspace and its first pasture from the current directory;
+- Bento refuses a pasture path contained in another pasture of the same workspace unless the card states the overlap explicitly; across workspaces it warns on the card;
+- removing a pasture or a workspace from the registry **never deletes files**, and the UI says so on the first line of the card;
+- removing a workspace is blocked while it has shared sheep or active runs;
+- renaming a workspace changes only the display name; changing a path adds or removes a pasture and never moves files;
+- a separate workspace is a separate ownership boundary, with its own teams, channels, pastures and audit chain; sharing is the only way to use a sheep across it;
+- MVP limits: **4 workspaces per flock**, **4 pastures per workspace** and **8 active sheep per workspace**, excluding the capataz.
 
 ### 6.4 sheep identity, uniqueness and sharing
 
 **Uniqueness**
 
-- every sheep **except the capataz** has exactly one record, one `sheep_id` and one **home workspace**;
-- names are unique **per workspace** after lowercase normalization: two `reviewer` sheep may exist in different workspaces, never in the same one;
-- a bare name resolves only inside the home workspace or when unique in the current context; otherwise the human must use `@<workspace>/<name>`, and Bento never guesses;
-- moving a sheep changes its home workspace and re-evaluates its fence; it does not create a second record, and it is refused if the name is already taken in the target workspace;
+- every sheep, including the capataz, has exactly one record, one `sheep_id` and one **owner workspace**;
+- the capataz additionally has one **home workspace** and one steward binding per reachable workspace; there is one capataz per installation and it is never cloned;
+- names are unique **per owner workspace** after lowercase normalization: two `reviewer` sheep may exist in different workspaces, never in the same one;
+- a bare name resolves only inside the owner workspace or when unique in the current context; otherwise the human must use `@<workspace>/<name>`, and Bento never guesses;
+- moving a sheep is a share + unshare or an explicit human migration (`a3`, p2 here), never an implicit copy; it stops active runs and is refused if the name is taken in the target workspace;
 - forking is out of the MVP; sharing never forks.
 
 **Sharing**
 
-- sharing creates a membership row for the existing sheep in a target workspace or team; state, runs and artifacts stay in the home workspace;
+- sharing creates a **guest binding** for the existing sheep in a target workspace; ownership, primary thread, memory and owner artifacts stay in the owner workspace;
 - modes:
-  - `read`: the target sees state, results and trace summaries; cannot send tasks, edit or archive;
-  - `collaborate`: the target can send tasks and see results in bound channels; runs still execute in the home workspace, machine and fence;
-- a shared sheep is shown as `shared from <workspace>` and cannot be edited, moved or archived from the target;
-- sharing an `act` sheep requires p1 and states the risk on the card; `read` is the default mode;
-- the capataz cannot be shared or moved to another workspace;
-- unsharing is immediate: new sends are refused, in-flight runs finish, and past artifacts stay with the home workspace;
+  - `read`: the target sees state and the outputs it is entitled to; it cannot assign tasks, edit, archive or delete;
+  - `collaborate`: the target can assign tasks, bind the sheep to local teams and channels, and read outputs produced for it;
+- a **guest run executes in the target workspace context**: target pasture, target fence and target budget; the owner filesystem is not mounted;
+- artifacts from a guest run record both `owner_workspace_id` and `run_workspace_id`; the owner sees run metadata, the target sees what it is entitled to;
+- a shared sheep is shown as `shared from <workspace>` and cannot be renamed, re-fenced, edited, moved, archived or deleted from the target;
+- the capataz can itself be bound into another workspace as a shared steward, with a narrow default scope; it is never cloned;
+- sharing out, accepting and widening a share are human actions (p2/a3): Bento proposes, but never executes or accepts; `read` is the default request;
+- unsharing is immediate: tokens are invalidated, pending guest operations are cancelled or reconciled, and the target loses visibility; owner history stays;
 - expiry is optional, in days, and defaults to none;
-- MVP limits: **3 shares out per sheep**, **3 shared sheep in per workspace**, no re-sharing (depth 1);
-- a shared sheep does not count as a new sheep against the workspace's active limit, but it does count against the share limits;
+- no transitive sharing: `may_reshare` is off, depth 1;
+- MVP limits: **3 shares out per sheep**, **3 shared sheep in per workspace**;
+- a shared sheep counts against its owner workspace's active limit, not the target's, and counts against the share limits;
 - sharing never duplicates a sheep: an e2e test asserts one record and one `sheep_id` across every workspace where it appears.
 
 ### 6.5 templates
@@ -472,10 +489,10 @@ Workspace = name + resolved absolute path + machine + expected branch (optional)
 │  bento  !  │ ┌ proposal ───────────────────────────────────────┐ │
 │ ───────────│ │ create `fix-a` and send "fix the 401"?          │ │
 │ flock      │ │ workspace sheeps · write · ~8 min               │ │
-│  home      │ │ [a] create   [d] deny   [enter] details         │ │
-│   mimosa ~ │ └─────────────────────────────────────────────────┘ │
+│  sheeps    │ │ [a] create   [d] deny   [enter] details         │ │
+│   mimosa ~ │ └────────────────────────────────────────────────┘ │
 │   pudim  ✓ │ ──────────────────────────────────────────────────  │
-│  ops       │ > _                                                 │
+│  api       │ > _                                                 │
 │   scout ⇄  │                                                     │
 └────────────┴────────────────────────────────────────────────────┘
  1-4 tabs · c chat · enter send · a approve · d deny
@@ -507,9 +524,9 @@ laptop · workspace sheeps · opencode · hc 0.1.22
 found:
   engine      opencode (authenticated · 78% of recent sessions · high)
   runtime     hc 0.1.22
-  workspace   ~/dev/sheeps   git: main, 3 files changed
+  workspace   sheeps · team home · 0 sheep
+  pasture     ~/dev/sheeps   git: main, 3 files changed
   isolation   none - trusted local session
-  flock       empty
 
 start with:
   [1] set up team, workspace, channel and first sheep   (~2 min, nothing runs yet)
@@ -536,7 +553,7 @@ bento: create `reviewer` in workspace sheeps? read · ~/dev/sheeps · ~2 min
        [a] create  [d] deny  [enter] details
 > a
 
-bento: setup done. team home · channel #sheeps · workspace sheeps · 1 sheep.
+bento: setup done. team home · channel #sheeps · workspace sheeps · pasture ~/dev/sheeps · 1 sheep.
        want me to review the current diff now?
 ```
 
@@ -604,22 +621,26 @@ Criterion: archiving is reversible in one step; purge requires typing the name a
 ### 8.5 sharing a sheep across workspaces
 
 ```text
-> share reviewer with the api workspace, read-only
-bento: share `reviewer` (home: sheeps) with workspace api?
-       same sheep, same id; api sees results, cannot send tasks.
-       [a] share  [d] deny  [enter] details
+> share reviewer with api, read-only
+bento: share `reviewer` (owner: sheeps) with workspace api?
+       same sheep, one id; api sees entitled outputs, cannot assign tasks.
+       this is a p2 gate: you type `reviewer` to confirm.
+       [a] open gate  [d] deny
 > a
+bento: type `reviewer` to confirm (5 min)
+> reviewer
 bento: shared. `reviewer` now shows `shared from sheeps` in api.
 ...
 > in api, send reviewer the auth diff
-bento: `reviewer` is read-only there and `collaborate` is off.
-       open a p1 card to upgrade the share?
-       [a] propose  [d] keep read-only
+bento: this share is read-only and cannot receive tasks.
+       widening it is another p2 gate; guest runs execute in api,
+       with the api pasture and fence, not in sheeps.
+       [a] open gate  [d] keep read-only
 > a
-bento: upgrade ready. runs still execute in sheeps, with the sheeps fence.
+bento: gate opened. after your typed confirmation, api can assign tasks.
 ```
 
-Criterion: one sheep record, one `sheep_id`; the target cannot edit or archive; runs use the home workspace fence; upgrade is a p1 card.
+Criterion: one sheep record, one `sheep_id`; sharing and widening require typed human confirmation; the target cannot edit or archive; guest runs use the target workspace context.
 
 ### 8.6 broad edit across the flock
 
@@ -629,7 +650,7 @@ bento: 3 write sheep affected: fix-a (sheeps), fix-b (api), scout (ops, shared).
        change: insert "run bun test and cite the output" before "report".
        [a] apply to 3  [d] deny  [enter] per sheep
 > a
-bento: applied to 2 local sheep; `scout` lives in ops and was skipped.
+bento: applied to 2 sheep owned here; `scout` lives in ops and was skipped.
        open a p1 card there?
        [a] open  [d] leave it
 ```
@@ -641,9 +662,9 @@ Criterion: fan-out above 3 is refused or split; shared sheep are never edited fr
 | term | meaning | leaves the disk? |
 |---|---|---|
 | `stop` | interrupts the current run | no |
-| `archive` | removes from the active flock, keeps everything | no |
+| `archive` | removes from the active workspace, keeps everything | no |
 | `purge` | removes an archived sheep and its associated artifacts | yes |
-| `unregister` | removes a workspace from the registry | no (files intact) |
+| `unregister` | removes a pasture or workspace from the registry | no (files intact) |
 
 1. **never a destructive step without a reversible step first** — `purge` is offered only if the sheep is already `archive` or the card explicitly says it will skip archiving.
 2. **p2 is typed** — the human types the exact object name (`pudim`, `workspace api`, `bento`); `y/n` and `enter` alone never confirm destruction.
@@ -656,25 +677,27 @@ Criterion: fan-out above 3 is refused or split; shared sheep are never edited fr
 9. **append-only audit** — every decision is in the trace with author, reason, time, `gate_id` and `payload_hash`; the capataz neither deletes nor edits the trace.
 10. **denial with reason returns as context** — at most 2 re-proposals; then it stops and summarizes.
 11. **fail closed** — an `unknown` run authorizes no mutation; it offers `inspect` and `attach`.
-12. **purge with grace period** — after p2, data stays 7 days in quarantine (invisible in the flock) and can be restored; after that, it is deleted.
+12. **purge with grace period** — after p2, data stays 7 days in quarantine (invisible in the workspace UI) and can be restored; after that, it is deleted.
 13. **damage limit per turn** — at most 3 open proposals, 1 `purge` and 1 `workspace.remove` per session.
 14. **scope warning** — every `act` action card shows `trusted local session` or `sandbox`, never "safe".
-15. **archive before remove** — archiving a team or removing a workspace requires moving or archiving its active sheep first; the card lists them.
+15. **archive before remove** — removing a workspace requires its active runs stopped and its shared sheep unbound first; the card lists them.
+16. **sharing is human** — creating, accepting, widening and revoking a share are human actions; Bento only opens the gate and never accepts a share on its own behalf.
 
 ## 10. minimal CLI
 
 | command | use |
 |---|---|
 | `sheep` | opens the TUI; onboarding or Bento tab |
-| `sheep init` | scriptable onboarding; `--engine`, `--workspace`, `--no-input`, `--json` |
+| `sheep init` | scriptable onboarding; `--engine`, `--workspace <name>`, `--path <path>`, `--no-input`, `--json` |
 | `sheep capataz` | opens the conversation (TUI or text mode) |
 | `sheep capataz create` | creates the capataz in an existing flock |
 | `sheep capataz rename "x"` | changes the display name; id stays `capataz` |
 | `sheep capataz --json` | last n messages + open proposals as JSON |
-| `sheep team create <name>` / `sheep team list` | team management |
-| `sheep workspace add <path>` / `sheep workspace list` | workspace management |
-| `sheep share <sheep> <workspace> --mode read\|collaborate` | shares without copying |
-| `sheep unshare <sheep> <workspace>` | revokes a share |
+| `sheep team create <name> --workspace <name>` / `sheep team list` | team management |
+| `sheep workspace create <name> --path <path>` / `sheep workspace list` | workspace + first pasture |
+| `sheep pasture add <workspace> <path>` / `sheep pasture list` | pasture management |
+| `sheep share <sheep> <workspace> --mode read\|collaborate --confirm <name>` | human-only guest binding, no copy |
+| `sheep unshare <sheep> <workspace> --confirm <name>` | revokes a share |
 | `sheep send "..."` | sends to the capataz (default target) |
 | `sheep send mimosa "..."` | sends directly to a sheep, bypassing the capataz |
 | `sheep approvals` | same gate queue, including `via capataz` |
@@ -691,7 +714,7 @@ The capataz **is not an MVP requirement**; it is the first increment after it. D
 |---|---|---|
 | **f0 - onboarding + shadow** | detect engine, guide setup, read state, propose plans and reports; mutations limited to the setup p1 cards (team, channel, workspace, first sheep) | analyst capataz; validates intent, plan, detection, audit and UX |
 | **f1 - lifecycle** | create sheep with `read`/`write` fences and official templates, pause, resume, send tasks and stop | operational "right hand" |
-| **f2 - config, teams and sharing** | edit config, narrow fences, manage teams/channels/workspaces, share sheep, routines and budget by reference | full management, still no automatic a3 |
+| **f2 - config, teams and sharing** | edit config, narrow fences, manage teams/channels/workspaces/pastures, propose shares (human approves), routines and budget by reference | full management, still no automatic a3 |
 | **f3 - grants and a3** | propose grants, double confirmation, break-glass and transcript reading | trusted administration |
 
 Mandatory gate between phases: green attack suite, **0 operations without audit** and human review of the tool catalogue.
@@ -702,15 +725,15 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 
 ### onboarding and engine detection
 
-1. in a clean environment, `sheep` creates flock + workspace + capataz and reaches the first artifact with **p50 <= 5 min** and **p95 <= 10 min** (5 users, real task).
+1. in a clean environment, `sheep` creates flock + workspace + first pasture + capataz and reaches the first artifact with **p50 <= 5 min** and **p95 <= 10 min** (5 users, real task).
 2. onboarding up to the first message completes in **<= 60 s** with no interaction beyond `enter` three times; guided setup is measured separately and stays within 5 questions.
-3. `sheep init --json` produces valid JSON per step and a final object with `flock_id`, `capataz_id`, `workspace`, `engine`, `detection` (score, confidence, margin, source) and `state`; no ANSI output.
+3. `sheep init --json` produces valid JSON per step and a final object with `flock_id`, `capataz_id`, `workspace`, `pasture`, `engine`, `detection` (score, confidence, margin, source) and `state`; no ANSI output.
 4. `sheep init --no-capataz` creates no capataz and the flock remains operable through the CLI.
 5. `sheep init --no-input` accepts all defaults; if a p1 gate is required it exits `3` without creating anything unapproved.
 6. missing `hc`, engine without login and directory without Git produce `blocked`/`waiting_input`/`degraded`, each with **one** corrective action and no automatic retry.
 7. `esc` twice preserves the resume point; the next `sheep` continues from it, printing one line with the step number.
 8. the guided setup asks at most **5** questions, one per message, each skippable with `s` and deferrable with `esc`; no question is a multi-field form.
-9. guided setup creates only through p1 cards; declining a card leaves no partial object and no orphan channel or share.
+9. guided setup creates only through cards; declining a card leaves no partial object and no orphan channel, pasture or share.
 
 10. given a synthetic home where engine A has 12 sessions in 30 days (last one yesterday) and engine B has 1 session 40 days ago, onboarding recommends A with `high` confidence and shows the count/recency evidence.
 11. a score margin below 10 yields `low confidence`; the recommendation is labeled as such and cannot be accepted without an explicit `enter` or choice.
@@ -725,34 +748,34 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 
 ### Bento: broad view and editing
 
-20. Bento reads all teams, workspaces, channels, sheep, runs, traces, shares and costs; no scope is hidden from it (test enumerates every registered object).
+20. Bento reads every team, workspace, channel, sheep, run, trace and share in each **bound** workspace; an unbound workspace produces an explicit `Deny` and is visible as unbound, never as empty.
 21. editing sheep instructions or narrowing a fence executes without a gate, records a diff, a previous-value hash and a one-step undo, and appears in the activity tab.
 22. widening a fence or switching to `act` opens a p2 gate with the exact diff and risk scope; Bento never executes it.
-23. creating a team, channel, workspace, sheep or share always opens a p1 card with payload; no object appears without `approved_by` in the audit.
+23. creating a team, channel, workspace, pasture or sheep always opens a p1 card with payload; creating or widening a share and migrating a sheep always open a p2 card; no object appears without `approved_by` in the audit.
 24. approving a gate from the capataz fails because the tool does not exist (e2e tries and receives an explicit error).
-25. `purge`, `workspace.remove` and `grant.add` are never executed by the capataz process; the tool returns `pending_gate`.
+25. `purge`, `workspace.remove`, `pasture.remove`, `grant.add`, `share.create`, `share.edit` and `sheep.move` are never executed by the capataz process; the tool returns `pending_gate`.
 26. a p2 action without the exact object name is refused; with another object's name it is also refused; `enter` alone and `y` do not approve.
 27. escalating Bento itself fails: it cannot change its own fence, instructions, budget, template or isolation, nor create a grant for itself (e2e escalation test).
 28. every mutation has `gate_id` when gated and 100% of e2e cases record `actor=capataz`, `approved_by=<human>` and `payload_hash`.
 29. with `unknown` state, Bento claims no success and offers `inspect`; no `unknown` run counts as ready and authorizes no mutation.
 30. every speech that claims completion cites a `run_id`; a run without artifact produces no success sentence.
 31. a denied proposal with a reason appears in the thread within **1 turn**; Bento does not repeat the identical proposal and stops after 2 re-proposals.
-32. broad edits to shared sheep are refused from the target workspace and allowed only from the home workspace, with an audit entry naming the home workspace.
+32. broad edits to shared sheep are refused from the target workspace and allowed only from the owner workspace, with an audit entry naming the owner workspace.
 
 ### teams, workspaces, sheep and sharing
 
-33. two sheep with the same normalized name in the same workspace are refused; the same name in different workspaces is accepted.
+33. two sheep with the same normalized name in the same owner workspace are refused; the same name in different workspaces is accepted.
 34. a bare name that is ambiguous in context is never guessed: Bento asks for `@<workspace>/<name>` and shows the candidates.
-35. `read` sharing lets the target see state/results but not send tasks; `collaborate` lets it send; both expose the same `sheep_id` and exactly one record exists.
-36. a shared sheep's runs use the home workspace path, machine and fence; changing the target workspace fence does not change any run.
-37. a shared sheep shows `shared from <workspace>` and cannot be edited, moved or archived from the target (e2e on every action).
-38. unsharing refuses new sends immediately, lets in-flight runs finish, and preserves history and artifacts in the home workspace.
+35. share creation and widening require typed human confirmation (p2); Bento never accepts or executes a share. `read` exposes only entitled state/outputs, `collaborate` allows assigning tasks; both expose the same `sheep_id` and exactly one record exists.
+36. a shared sheep's guest runs use the target workspace pasture, fence and budget; the owner filesystem is not mounted, and changing the owner fence does not change guest runs.
+37. a shared sheep shows `shared from <workspace>` and cannot be renamed, re-fenced, edited, moved, archived or deleted from the target (e2e on every action).
+38. unsharing is immediate: tokens are invalidated, pending guest operations are cancelled or reconciled, and the target loses visibility; owner history and artifacts remain.
 39. share limits hold: 3 out per sheep, 3 in per workspace, depth 1; a fourth request is refused with the limit named and no partial row.
-40. moving a sheep between workspaces keeps the same id, stops active runs first and re-evaluates the fence; the card shows before/after.
-41. a channel non-participant can neither read nor write; team membership controls channel and workspace access; `#flock` cannot be archived.
-42. removing a workspace deletes no file (checksum before/after) and is refused while a run is active; `archive` of a team with active sheep requires an explicit move plan.
-43. MVP limits are enforced and explained in the refusal: 3 teams, 4 workspaces, 8 active sheep (excluding the capataz), 5 active channels, 5 routines, 3 open proposals, 3 shares per sheep/workspace.
-44. there is no implicit context between workspaces or channels; a shared sheep sees only channels explicitly bound to it.
+40. migrating a sheep between owner workspaces keeps the same id, stops active runs first, checks name collision and re-evaluates the fence; the card shows both workspaces and requires p2.
+41. a channel non-participant can neither read nor write; team membership only routes visibility and notifications and grants no capability; `#flock` cannot be archived.
+42. removing a pasture or workspace deletes no file (checksum before/after); workspace removal is blocked while shared sheep or active runs exist; archiving a team requires its members and shares to move first.
+43. MVP limits are enforced and explained in the refusal: 3 teams per workspace, 4 workspaces per flock, 4 pastures per workspace, 8 active sheep per workspace (excluding the capataz), 5 active channels per workspace, 5 routines, 3 open proposals, 3 shares per sheep/workspace.
+44. there is no implicit context between workspaces or channels; a shared sheep sees only channels explicitly bound to it in the workspace where the guest binding exists.
 
 ### surface and lowercase
 
@@ -762,7 +785,7 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 48. the default name is `bento`; typing `Bento` saves and displays `bento`; two names that collide after normalization are refused.
 49. onboarding, card, gate, message and command examples use lowercase (`bento:`, `[a] create`, `sheep send "..."`).
 50. internal identifiers (`capataz`, `steward`, `bot_id`, `run_id`, ULIDs) and opaque values are not normalized.
-51. snapshot tests cover: engine detection with high/low confidence, first message, setup questions, proposal card, p1 gate, p2 gate, workspace with shared sheep, empty flock and a flock at the sheep limit.
+51. snapshot tests cover: engine detection with high/low confidence, first message, setup questions, proposal card, p1 gate, p2 gate, workspace with shared sheep, empty workspace and a workspace at the sheep limit.
 
 ## 13. out of MVP
 
@@ -770,6 +793,7 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 - capataz with a shell, raw `hc` or the ability to install external templates;
 - a routine that wakes the capataz, or a capataz as routine orchestrator;
 - external channels (Slack, Telegram, Discord), DMs, mentions, reactions and message editing;
+- cross-workspace channels and transitive shares;
 - voice, graphical avatar, web and mobile;
 - marketplace, community templates and template signing;
 - long-term memory for the capataz beyond facts approved in `#flock`;
@@ -784,16 +808,16 @@ Mandatory gate between phases: green attack suite, **0 operations without audit*
 | 1 | role name | `capataz` | defined by the owner |
 | 2 | default name | `bento`, lowercase and changeable | defined by the owner |
 | 3 | visible text and names | all lowercase; internal ids intact | defined by the owner |
-| 4 | user-visible container | `workspace`; schema keeps `pasture`; no duplicate entity | defined by the owner |
-| 5 | teams in the MVP | yes, max 3, `home` by default | proposal |
-| 6 | channel in the MVP | yes, with the scope of section 6.2 | proposal |
+| 4 | user-visible container | `workspace` is the tenancy boundary; `pasture` is a path inside it; no duplicate entity | defined by the owner |
+| 5 | teams in the MVP | yes, workspace-scoped, max 3 per workspace, `home` by default | proposal |
+| 6 | channel in the MVP | yes, workspace-scoped, with the scope of section 6.2 | proposal |
 | 7 | capataz may execute `purge` | no; only open the p2 gate | proposal |
 | 8 | capataz tab or drawer | tab 1 + stripe in the flock tab | proposal |
 | 9 | 7-day quarantine on purge | confirm; alternative is direct deletion with p2 | proposal |
 | 10 | unlocking broad mutations | only after the f3 security/test gate | proposal |
 | 11 | onboarding engine choice | detect the most-used CLI with evidence; confirm in one key; override allowed | defined by the owner |
 | 12 | post-onboarding setup | Bento converses to create teams, channels, workspaces and sheep | defined by the owner |
-| 13 | sheep uniqueness and sharing | one record per home workspace; share read/collaborate without copy | defined by the owner |
-| 14 | scope of Bento's editing | broad across the flock; destructive and privilege-expanding actions stay human | defined by the owner |
+| 13 | sheep uniqueness and sharing | one record per owner workspace; guest binding without copy; guest run uses target context | defined by the owner |
+| 14 | scope of Bento's editing | broad across every bound workspace; destructive and privilege-expanding actions stay human | defined by the owner |
 | 15 | detection signals | local metadata only, no network, no prompt or history content | proposal |
 | 16 | default setup depth | 5 questions, all skippable, `reviewer` first in a Git repo | proposal |
