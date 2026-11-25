@@ -87,14 +87,14 @@ pub const COMMANDS: [Command; 30] = [
         id: CommandId::Observe,
         category: "terminal",
         label: "observe terminal",
-        shortcut: "ctrl+b t",
+        shortcut: "{leader} t",
         context: CommandContext::Navigate,
     },
     Command {
         id: CommandId::Detach,
         category: "terminal",
         label: "back to navigation",
-        shortcut: "ctrl+b esc",
+        shortcut: "{leader} esc",
         context: CommandContext::Attach,
     },
     Command {
@@ -108,14 +108,14 @@ pub const COMMANDS: [Command; 30] = [
         id: CommandId::Palette,
         category: "navigation",
         label: "command palette",
-        shortcut: "ctrl+k / ctrl+b k",
+        shortcut: "ctrl+k / {leader} k",
         context: CommandContext::Global,
     },
     Command {
         id: CommandId::Goto,
         category: "navigation",
         label: "go to sheep",
-        shortcut: "ctrl+b g",
+        shortcut: "{leader} g",
         context: CommandContext::Global,
     },
     Command {
@@ -129,35 +129,35 @@ pub const COMMANDS: [Command; 30] = [
         id: CommandId::Menu,
         category: "interface",
         label: "context menu",
-        shortcut: "ctrl+b m",
+        shortcut: "{leader} m",
         context: CommandContext::Global,
     },
     Command {
         id: CommandId::ToggleSidebar,
         category: "interface",
         label: "show/hide pastures",
-        shortcut: "ctrl+b b",
+        shortcut: "{leader} b",
         context: CommandContext::Global,
     },
     Command {
         id: CommandId::SidebarWider,
         category: "interface",
         label: "widen sidebar",
-        shortcut: "ctrl+b ]",
+        shortcut: "{leader} ]",
         context: CommandContext::Global,
     },
     Command {
         id: CommandId::SidebarNarrower,
         category: "interface",
         label: "narrow sidebar",
-        shortcut: "ctrl+b [",
+        shortcut: "{leader} [",
         context: CommandContext::Global,
     },
     Command {
         id: CommandId::SidebarReset,
         category: "interface",
         label: "restore sidebar width",
-        shortcut: "ctrl+b \\",
+        shortcut: "{leader} \\",
         context: CommandContext::Global,
     },
     Command {
@@ -248,7 +248,7 @@ pub const COMMANDS: [Command; 30] = [
         id: CommandId::Quit,
         category: "interface",
         label: "leave sheeps",
-        shortcut: "ctrl+b q",
+        shortcut: "{leader} q",
         context: CommandContext::Global,
     },
     Command {
@@ -267,20 +267,11 @@ pub const COMMANDS: [Command; 30] = [
     },
 ];
 
-pub const MENU_COMMANDS: [CommandId; 6] = [
-    CommandId::Attach,
-    CommandId::Observe,
-    CommandId::Search,
-    CommandId::Palette,
-    CommandId::MarkSeen,
-    CommandId::Quit,
-];
-
 pub fn command(id: CommandId) -> &'static Command {
     COMMANDS
         .iter()
         .find(|command| command.id == id)
-        .expect("command existe no registry")
+        .expect("command exists in the registry")
 }
 
 pub fn available(context: CommandContext) -> Vec<&'static Command> {
@@ -334,8 +325,8 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
     }
 }
 
-/// Resolve o prefixo `Ctrl+B` e o comando seguinte. `None` consome apenas o
-/// prefixo; `Some(None)` consome uma combinação inválida sem roubar a tecla.
+/// Resolve the command after the configured leader. `None` consumes only the
+/// leader; `Some(None)` consumes an invalid combination without stealing the key.
 pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
     if !event.is_press() {
         return None;

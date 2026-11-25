@@ -7,20 +7,34 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-/// Configuração raiz do Sheeps (placeholder — os blocos `[herdr]`,
-/// `[coordinator]`, `[secrets]` e `[updates]` serão adicionados depois).
+/// Configuration shared by the TUI and the CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UiConfig {
+    /// Key combination that opens the TUI command prefix, for example
+    /// `ctrl+space` or `ctrl+b`.
+    #[serde(default)]
+    pub leader: Option<String>,
+}
+
+/// Root configuration of Sheeps (placeholder — the `[herdr]`,
+/// `[coordinator]`, `[secrets]` and `[updates]` blocks will land later).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SheepsConfig {
-    /// Versão do schema da configuração.
+    /// Version of the configuration schema.
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    /// Interactive UI preferences.
+    #[serde(default)]
+    pub ui: UiConfig,
 }
 
 impl Default for SheepsConfig {
     fn default() -> Self {
         Self {
             schema_version: default_schema_version(),
+            ui: UiConfig::default(),
         }
     }
 }
@@ -41,20 +55,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aceita_config_minima() {
-        let cfg = SheepsConfig::parse_toml("schema_version = 1").expect("config mínima válida");
+    fn accepts_minimal_config() {
+        let cfg = SheepsConfig::parse_toml("schema_version = 1").expect("minimal config is valid");
         assert_eq!(cfg.schema_version, 1);
     }
 
     #[test]
-    fn aplica_default_sem_chave() {
-        let cfg = SheepsConfig::parse_toml("").expect("vazio usa default");
+    fn defaults_when_key_is_missing() {
+        let cfg = SheepsConfig::parse_toml("").expect("empty config uses defaults");
         assert_eq!(cfg.schema_version, 1);
     }
 
     #[test]
-    fn rejeita_campos_desconhecidos() {
+    fn rejects_unknown_fields() {
         let input = "schema_version = 1\n[extra]\nx = 1\n";
         assert!(SheepsConfig::parse_toml(input).is_err());
+    }
+
+    #[test]
+    fn accepts_ui_leader() {
+        let cfg = SheepsConfig::parse_toml("schema_version = 1\n[ui]\nleader = \"ctrl+b\"\n")
+            .expect("ui.leader is a known field");
+        assert_eq!(cfg.ui.leader.as_deref(), Some("ctrl+b"));
+    }
+
+    #[test]
+    fn ui_defaults_to_no_explicit_leader() {
+        let cfg = SheepsConfig::parse_toml("schema_version = 1").expect("minimal config");
+        assert_eq!(cfg.ui.leader, None);
     }
 }

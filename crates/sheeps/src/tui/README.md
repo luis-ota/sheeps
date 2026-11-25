@@ -1,7 +1,7 @@
-# TUI Sheeps
+# Sheeps TUI
 
-A TUI principal do Sheeps usa Ratatui/Crossterm e mantém o CLI de cada ovelha
-em um parser VT real (`vt100`), não em um transcript linha a linha.
+The main Sheeps TUI uses Ratatui/Crossterm and keeps each sheep's CLI inside a
+real VT parser (`vt100`) instead of a line-by-line transcript.
 
 ```sh
 cargo run -p sheeps -- tui
@@ -9,67 +9,120 @@ cargo run -p sheeps -- tui --plain
 NO_COLOR=1 cargo run -p sheeps -- tui
 ```
 
-Nesta fase o adapter do `herdr-core` ainda não está ligado: a TUI abre em
-estado vazio e mostra o motivo, sem inventar bots, terminais ou aprovações.
-`RuntimePort` é a porta para plugar o adaptador real: snapshot, binding
-canônico do terminal, eventos de bytes/status, input, resize e decisões de
-aprovação. A UI não conhece JSON-RPC nem SQLite.
+At this stage the `herdr-core` adapter is still disconnected: the TUI opens in
+an empty state and shows the reason, without inventing bots, terminals or
+approvals. `RuntimePort` is the port for plugging in the real adapter:
+snapshot, canonical terminal binding, byte/status events, input, resize and
+approval decisions. The UI knows nothing about JSON-RPC or SQLite.
 
-## Navegação
+## Leader key
 
-- `↑/↓` ou `j/k`: selecionar na sidebar.
-- `Enter` ou duplo clique: abrir e anexar ao CLI.
-- `a`: anexar; `Ctrl+B t`: observar; `Ctrl+B Esc`: desanexar.
-- `/`: buscar; `Ctrl+K`: paleta; `Ctrl+B g`: ir para; `?`: ajuda.
-- Arraste o divisor da sidebar para redimensioná-la; `Ctrl+B ]` alarga,
-  `Ctrl+B [` estreita e `Ctrl+B \` restaura a largura padrão.
-- Em modo anexado, `Esc`, `q` e as demais teclas vão ao CLI. Use o prefixo
-  `Ctrl+B` para comandos da TUI.
-- A roda do mouse rola apenas o painel sob o cursor. Clique, duplo clique e
-  drag são normalizados antes de chegar ao reducer.
+The command leader defaults to `ctrl+space`, so it does not collide with
+tmux/herdr. `ctrl+b` is no longer captured by the TUI and reaches the attached
+CLI normally.
 
-## Benchmark de latência
+Override the leader with either:
 
 ```sh
-cargo run -p sheeps --release -- bench                       # 1000 amostras, 12 bots
+SHEEPS_LEADER=ctrl+b cargo run -p sheeps -- tui
+```
+
+```toml
+# $XDG_CONFIG_HOME/sheeps/config.toml
+[ui]
+leader = "ctrl+b"
+```
+
+Accepted forms are `ctrl+<key>`, `alt+<key>`, `shift+<key>` and combinations
+such as `ctrl+shift+x`; named keys include `space`, `esc`, `enter`, `tab`,
+`home`, `end`, `pageup`, `pagedown`, the arrows and `f1`..`f12`. Invalid values
+fall back to the default.
+
+## Navigation
+
+- `↑/↓` or `j/k`: move the sidebar selection without changing expansion.
+- `Enter` or double click: open and attach to the CLI.
+- `a`: attach; `leader t`: observe; `leader esc`: detach.
+- `/`: search; `ctrl+k`: palette; `leader g`: go to; `leader m`: context menu;
+  `leader b`: toggle the sidebar; `?`: help.
+- Drag the sidebar divider to resize it; `leader ]` widens, `leader [`
+  narrows and `leader \` restores the default width.
+- In attached mode, `Esc`, `q` and the remaining keys go to the CLI. Use the
+  leader for TUI commands.
+
+## Mouse
+
+- Left click selects a sheep, toggles a workspace/channel or presses a visible
+  button. Actions run on press, so navigation never waits for a timer.
+- Double click on a sheep or terminal attaches to it.
+- Right click opens a context menu for the workspace, channel, sheep or
+  terminal under the pointer. Every menu entry maps to the same command as the
+  keyboard: open/attach, observe, mark as read, expand/collapse, scroll, page,
+  copy, palette, search and help.
+- The wheel scrolls the panel under the pointer. Over the sidebar it moves the
+  selection without expanding or collapsing rows.
+- Clicking outside a menu closes it; moving over menu entries highlights them.
+- Focus loss cancels pending gestures, restores hover state on focus gain and
+  pauses animation.
+
+Mouse capture, focus changes, bracketed paste and raw mode are restored in a
+RAII guard even if the TUI panics.
+
+## Validation
+
+```sh
+cargo test --workspace
+cargo build -p sheeps
+uv run python scripts/pty_mouse_smoke.py target/debug/sheeps
+```
+
+The Python script runs the real binary inside a PTY and checks mouse capture,
+right-click context menus, wheel input and both the default and configured
+leader keys. Rust tests cover the drawn hit map and the synthetic gesture
+reducer.
+
+## Latency benchmark
+
+```sh
+cargo run -p sheeps --release -- bench                       # 1000 samples, 12 bots
 cargo run -p sheeps --release -- bench --samples 2000 --bots 24 --plain
 ```
 
-Para cada tamanho (80x24, 120x40, 200x60), com backend sintético determinístico
-(sem TTY), o bench reporta p50/p95/p99/máximo de:
+For each size (80x24, 120x40, 200x60), with a deterministic synthetic backend
+(no TTY), the bench reports p50/p95/p99/max for:
 
-- `render/frame` — custo de desenhar um frame completo;
-- `input-to-render` — tecla processada e frame redesenhado;
-- `startup/1o frame` — `App::new` + primeiro draw, incluindo a resolução da
-  hora local.
+- `render/frame` — cost of drawing a full frame;
+- `input-to-render` — key processed and frame redrawn;
+- `startup/first frame` — `App::new` + first draw, including local hour
+  resolution.
 
-Metas de p99: frame <= 16 ms · input-to-render <= 50 ms · startup <= 150 ms.
-O runtime do bench é um fixture sintético exclusivo do subcomando; a TUI
-interativa não o usa.
+p99 targets: frame <= 16 ms · input-to-render <= 50 ms · startup <= 150 ms.
+The bench runtime is a synthetic fixture exclusive to the subcommand; the
+interactive TUI does not use it.
 
-## Cores e acessibilidade
+## Colors and accessibility
 
-A paleta segue `docs/product/tui-direction.md`. O nível de cor é explícito:
-truecolor, 256, 16 ou nenhuma. `NO_COLOR` e `--plain` desligam RGB, animação e
-ornamentos Unicode; badges textuais, contornos e o sprite ASCII continuam
-presentes. `SHEEPS_COLOR=truecolor|256|16|none` força um nível.
+The palette follows `docs/product/tui-direction.md`. The color level is
+explicit: truecolor, 256, 16 or none. `NO_COLOR` and `--plain` disable RGB,
+animation and Unicode ornaments; textual badges, borders and the ASCII sprite
+remain. `SHEEPS_COLOR=truecolor|256|16|none` forces a level.
 
-Todo texto da moldura da TUI é minúsculo — nomes, pastos, canais, botões,
-títulos, ajuda e mensagens. A saída do CLI embutido não é alterada, porque é
-conteúdo de outro processo. O capataz decorativo do estado vazio chama-se
-`bento`.
+All TUI chrome text is lowercase — names, pastures, channels, buttons, titles,
+help and messages. Embedded CLI output is left untouched because it belongs to
+another process. The decorative empty-state foreman is named `bento`.
 
-## Movimento
+## Motion
 
-O movimento é opcional e limitado a um punhado de quadros:
+Motion is optional and limited to a few frames:
 
-- pulinho curto ao selecionar uma ovelha;
-- balanço discreto enquanto ela trabalha ou prepara o ambiente;
-- piscada ocasional parada ou pronta;
-- atenção sem piscar quando ela precisa de você;
-- brilho curto quando o estado vira pronto para revisão;
-- mascote `bento` balançando e piscando no estado vazio.
+- a short hop when selecting a sheep;
+- a discreet sway while it works or prepares the environment;
+- an occasional blink when idle or done;
+- attention without blinking when it needs you;
+- a short sparkle when the state becomes ready for review;
+- the `bento` mascot swaying and blinking in the empty state.
 
-`SHEEPS_NO_ANIMATION=1`, `SHEEPS_REDUCE_MOTION=1` ou `--plain` desligam tudo.
-A animação pausa quando a janela perde foco, não redesenha sem mudança de
-quadro, não anima falha/desconhecido e não toca no terminal VT.
+`SHEEPS_NO_ANIMATION=1`, `SHEEPS_REDUCE_MOTION=1` or `--plain` disable
+everything. Animation pauses when the window loses focus, never redraws
+without a frame change, never animates failure/unknown and never touches the VT
+terminal.

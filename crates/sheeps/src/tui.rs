@@ -11,6 +11,7 @@ mod animation;
 mod app;
 mod commands;
 mod input;
+mod leader;
 mod runtime;
 mod sheep;
 mod state;
