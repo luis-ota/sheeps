@@ -21,6 +21,7 @@ crossterm = { workspace = true, features = ["bracketed-paste"] }
 vt100 = { workspace = true }
 directories = { workspace = true }
 tracing = { workspace = true }
+time = { workspace = true }
 
 [lints]
 workspace = true

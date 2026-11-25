@@ -24,6 +24,24 @@ async fn main() -> ExitCode {
             greeting();
             ExitCode::SUCCESS
         }
+        Some(Command::Bench {
+            samples,
+            bots,
+            plain,
+        }) => {
+            let config = tui::bench::BenchConfig {
+                samples,
+                bots,
+                plain,
+            };
+            match tui::bench::run(config) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(msg) => {
+                    eprintln!("🐑 {msg}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Some(Command::Doctor) => {
             doctor();
             ExitCode::SUCCESS

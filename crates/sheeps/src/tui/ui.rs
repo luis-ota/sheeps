@@ -11,6 +11,7 @@ use ratatui::widgets::{
 };
 
 use super::App;
+use super::animation::Fx;
 use super::input::{HitArea, HitLayer, HitTarget};
 use super::sheep::SheepFace;
 use super::state::{
@@ -223,7 +224,7 @@ fn draw_top(app: &App, area: Rect, buf: &mut Buffer) {
     let right = Line::from(vec![
         Span::styled(connection, Style::new().fg(connection_color)),
         Span::raw(separator),
-        Span::styled("[Ctrl+K]", p.muted()),
+        Span::styled("[ctrl+k]", p.muted()),
     ]);
     let width = right.width().min(area.width.saturating_sub(14) as usize) as u16;
     Paragraph::new(right).render(
@@ -237,22 +238,23 @@ fn draw_status(app: &App, area: Rect, buf: &mut Buffer) {
     let message = if let Some(message) = &app.toast {
         message.as_str()
     } else if app.mode == super::state::Mode::Attach {
-        "Ctrl+B comandos · Esc/q vão ao CLI · Ctrl+B Esc desanexa"
+        "ctrl+b comandos · esc/q vão ao cli · ctrl+b esc desanexa"
     } else if app.runtime_error.is_some() {
-        "Runtime indisponível · r tentar novamente · a TUI não inventa dados"
+        "runtime indisponível · r tentar novamente · a tui não inventa dados"
     } else if app.snapshot.connection != ConnectionState::Connected {
-        "Conexão instável · r tentar novamente · estados desconhecidos não são sucesso"
+        "conexão instável · r tentar novamente · estados desconhecidos não são sucesso"
     } else {
-        "↑↓ mover · Enter abrir · a anexar · / buscar · Ctrl+B comandos · ? ajuda"
+        "↑↓ mover · enter abrir · a anexar · / buscar · ctrl+b comandos · ? ajuda"
     };
     let message = if app.options.unicode {
-        message.to_owned()
+        message.to_lowercase()
     } else {
         message
             .replace('↑', "^")
             .replace('↓', "v")
             .replace('·', "-")
             .replace('…', "...")
+            .to_lowercase()
     };
     let line = Line::from(vec![
         Span::styled(" ", p.base()),
@@ -297,7 +299,7 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     let prompt = if app.search_query.is_empty() {
         "/ buscar ovelhas".to_owned()
     } else {
-        format!("/ {}", app.search_query)
+        format!("/ {}", app.search_query.to_lowercase())
     };
     Paragraph::new(Line::from(Span::styled(prompt, search_style))).render(search, buf);
     hits.push(HitArea {
@@ -407,7 +409,7 @@ fn sidebar_line(app: &App, row: &SidebarRow, selected: bool) -> Line<'static> {
                     Style::new().fg(p.status_color(bot.status)),
                 ),
                 Span::raw(" "),
-                Span::styled(truncate(&bot.name, 14), Style::new().fg(p.ink)),
+                Span::styled(truncate(&lower(&bot.name), 14), Style::new().fg(p.ink)),
                 Span::raw(if bot.unread && !bot.seen {
                     if unicode { " •" } else { " *" }
                 } else {
@@ -424,16 +426,16 @@ fn sidebar_line(app: &App, row: &SidebarRow, selected: bool) -> Line<'static> {
             match section {
                 SidebarSection::Workspaces => {
                     if unicode {
-                        "  PASTOS"
+                        "  pastos"
                     } else {
-                        "  WORKSPACES"
+                        "  workspaces"
                     }
                 }
                 SidebarSection::Private => {
                     if unicode {
-                        "  PRIVADOS"
+                        "  privados"
                     } else {
-                        "  PRIVATE"
+                        "  private"
                     }
                 }
             },
@@ -452,11 +454,11 @@ fn sidebar_line(app: &App, row: &SidebarRow, selected: bool) -> Line<'static> {
                     Style::new().fg(p.status_color(status)),
                 ),
                 Span::styled(
-                    truncate(&workspace.name, 18),
+                    truncate(&lower(&workspace.name), 18),
                     Style::new().fg(p.ink).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw("  "),
-                Span::styled(truncate(&workspace.path, 10), p.muted()),
+                Span::styled(truncate(&lower(&workspace.path), 10), p.muted()),
             ])
         }
         SidebarRow::Thread { workspace, thread } => {
@@ -469,7 +471,7 @@ fn sidebar_line(app: &App, row: &SidebarRow, selected: bool) -> Line<'static> {
             let mut spans = vec![
                 Span::raw("  "),
                 Span::styled(
-                    format!("{} {prefix} {} ", arrow(value.expanded), value.name),
+                    format!("{} {prefix} {} ", arrow(value.expanded), lower(&value.name)),
                     Style::new().fg(if value.unread > 0 { p.honey } else { p.muted }),
                 ),
             ];
@@ -497,13 +499,16 @@ fn sidebar_line(app: &App, row: &SidebarRow, selected: bool) -> Line<'static> {
                 Span::raw("    "),
                 Span::styled(marker, Style::new().fg(p.status_color(bot.status))),
                 Span::raw(" "),
-                Span::styled(truncate(&bot.name, name_width), Style::new().fg(p.ink)),
+                Span::styled(
+                    truncate(&lower(&bot.name), name_width),
+                    Style::new().fg(p.ink),
+                ),
                 Span::raw(if bot.unread && !bot.seen {
                     if unicode { " •" } else { " *" }
                 } else {
                     "  "
                 }),
-                Span::styled(truncate(&bot.task, 10), p.muted()),
+                Span::styled(truncate(&lower(&bot.task), 10), p.muted()),
                 Span::raw(if selected {
                     if app.options.unicode { " ↵" } else { " >" }
                 } else {
@@ -519,7 +524,6 @@ fn area_name_width(app: &App) -> usize {
 }
 
 fn draw_main(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) -> Rendered {
-    let p = app.palette;
     if let Some(bot) = app.selected_bot().cloned() {
         let face_height = if bot.accessory == Accessory::None {
             3
@@ -544,28 +548,89 @@ fn draw_main(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         }
         terminal
     } else {
-        let (detail, next) = match &app.runtime_error {
-            Some(error) => (
-                format!("Runtime real indisponível: {error}"),
-                "A TUI aguarda o adapter sheeps-herdr; nenhum bot, terminal ou aprovação é simulado.",
+        draw_empty_state(app, area, buf)
+    }
+}
+
+fn draw_empty_state(app: &App, area: Rect, buf: &mut Buffer) -> Rendered {
+    let p = app.palette;
+    let (detail, next) = match &app.runtime_error {
+        Some(error) => (
+            format!("runtime real indisponível: {}", lower(error)),
+            "a tui aguarda o adapter sheeps-herdr; nenhum bot, terminal ou aprovação é simulado."
+                .to_owned(),
+        ),
+        None => (
+            "aguardando o runtime real.".to_owned(),
+            "inicie um run no runtime para ver bots, aprovações e terminal aqui.".to_owned(),
+        ),
+    };
+    let mut y = area.y;
+    let mascot_rows = 8;
+    if area.height >= mascot_rows + 4 && area.width >= 32 {
+        let pose = app.animation.pose(None);
+        let (left, right) = mascot_sparkles(app.options.unicode, pose.fx);
+        let sparkles = Style::new().fg(p.honey);
+        Paragraph::new(Line::from(vec![
+            Span::raw("   "),
+            Span::styled(left.to_string(), sparkles),
+            Span::raw("      "),
+            Span::styled(right.to_string(), sparkles),
+        ]))
+        .render(Rect::new(area.x, y, area.width, 1), buf);
+        y += 1;
+        SheepFace::new(p, Accessory::None, app.options.unicode)
+            .pose(pose)
+            .render(Rect::new(area.x + 3, y, 9, 4), buf);
+        y += 4;
+        Paragraph::new(Line::from(Span::styled("  ~~~  ~~~", p.muted())))
+            .render(Rect::new(area.x, y, area.width, 1), buf);
+        y += 1;
+        Paragraph::new(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                if app.options.unicode {
+                    format!("{} · capataz", state::DEFAULT_FOREMAN_NAME)
+                } else {
+                    format!("{} - capataz", state::DEFAULT_FOREMAN_NAME)
+                },
+                p.selected(p.mint),
             ),
-            None => (
-                "Aguardando o runtime real.".to_owned(),
-                "Inicie um run no runtime para ver bots, aprovações e terminal aqui.",
-            ),
-        };
-        Paragraph::new(vec![
-            Line::from(Span::styled("Nenhum bot conectado", p.selected(p.mint))),
-            Line::from(""),
-            Line::from(Span::styled(detail, Style::new().fg(p.honey))),
-            Line::from(Span::styled(next, p.muted())),
-        ])
-        .render(area, buf);
-        Rendered {
-            terminal_inner: Rect::default(),
-            terminal_origin: Rect::default(),
-            cursor: None,
-        }
+        ]))
+        .render(Rect::new(area.x, y, area.width, 1), buf);
+        y += 2;
+    }
+    let text = Rect::new(
+        area.x + 2,
+        y,
+        area.width.saturating_sub(4),
+        area.bottom().saturating_sub(y),
+    );
+    Paragraph::new(vec![
+        Line::from(Span::styled("nenhum bot conectado", p.selected(p.mint))),
+        Line::from(""),
+        Line::from(Span::styled(detail, Style::new().fg(p.honey))),
+        Line::from(Span::styled(next, p.muted())),
+    ])
+    .render(text, buf);
+    Rendered {
+        terminal_inner: Rect::default(),
+        terminal_origin: Rect::default(),
+        cursor: None,
+    }
+}
+
+fn mascot_sparkles(unicode: bool, fx: Fx) -> (char, char) {
+    let phase = match fx {
+        Fx::Sparkle(phase) => usize::from(phase % 4),
+        _ => 0,
+    };
+    if unicode {
+        let glyphs = ['·', '✦', '+', '✧'];
+        (glyphs[phase], glyphs[(phase + 2) % 4])
+    } else {
+        let glyphs = ['.', '*', '+', '*'];
+        (glyphs[phase], glyphs[(phase + 2) % 4])
     }
 }
 
@@ -578,15 +643,11 @@ fn draw_bot_header(
 ) {
     let p = app.palette;
     let title = if app.options.unicode {
-        format!(" {} · {} ", bot.name, bot.provider)
+        format!(" {} · {} ", lower(&bot.name), lower(&bot.provider))
     } else {
-        format!(" {} - {} ", bot.name, bot.provider)
+        format!(" {} - {} ", lower(&bot.name), lower(&bot.provider))
     };
-    let border_type = if app.options.unicode {
-        BorderType::Rounded
-    } else {
-        BorderType::Plain
-    };
+    let border_type = BorderType::Plain;
     Block::default()
         .borders(Borders::ALL)
         .border_type(border_type)
@@ -603,8 +664,16 @@ fn draw_bot_header(
     }
     let [face, text] =
         Layout::horizontal([Constraint::Length(10), Constraint::Min(1)]).areas(inner);
-    SheepFace::new(p, bot.accessory, app.options.unicode).render(
-        Rect::new(face.x + 1, face.y, 8, face.height.min(inner.height)),
+    let face_widget = SheepFace::new(p, bot.accessory, app.options.unicode)
+        .pose(app.animation.pose(Some(bot.status)));
+    let face_height = face_widget.animated_height();
+    face_widget.render(
+        Rect::new(
+            face.x + 1,
+            face.y,
+            face.width.saturating_sub(1).min(9),
+            face_height.min(inner.height),
+        ),
         buf,
     );
     let greeting = state::greeting(app.options.hour.unwrap_or_else(state::local_hour));
@@ -632,13 +701,19 @@ fn draw_bot_header(
     });
     let metadata = if app.options.unicode {
         format!(
-            "{} · {} · run {run} · {duration} · ${:.2}",
-            bot.provider, bot.workspace, bot.cost_usd
+            "{} · {} · run {} · {duration} · ${:.2}",
+            lower(&bot.provider),
+            lower(&bot.workspace),
+            run.to_lowercase(),
+            bot.cost_usd
         )
     } else {
         format!(
-            "{} - {} - run {run} - {duration} - ${:.2}",
-            bot.provider, bot.workspace, bot.cost_usd
+            "{} - {} - run {} - {duration} - ${:.2}",
+            lower(&bot.provider),
+            lower(&bot.workspace),
+            run.to_lowercase(),
+            bot.cost_usd
         )
     };
     let metadata = truncate(&metadata, text.width as usize);
@@ -650,7 +725,7 @@ fn draw_bot_header(
     let separator = if app.options.unicode { " · " } else { " - " };
     let lines = vec![
         Line::from(vec![Span::styled(
-            format!("{greeting}, {}.", bot.name),
+            format!("{greeting}, {}.", lower(&bot.name)),
             Style::new().fg(p.ink).add_modifier(Modifier::BOLD),
         )]),
         Line::from(vec![
@@ -662,7 +737,7 @@ fn draw_bot_header(
             ),
             Span::raw(separator),
             Span::styled(
-                truncate(&bot.task, inner.width.saturating_sub(24) as usize),
+                truncate(&lower(&bot.task), inner.width.saturating_sub(24) as usize),
                 p.muted(),
             ),
         ]),
@@ -699,7 +774,7 @@ fn draw_terminal(
     let p = app.palette;
     if area.height < 3 || area.width < 10 {
         Paragraph::new(Line::from(Span::styled(
-            "Terminal sem espaço — redimensione a janela.",
+            "terminal sem espaço — redimensione a janela.",
             p.muted(),
         )))
         .render(area, buf);
@@ -710,25 +785,21 @@ fn draw_terminal(
         };
     }
     let mode_label = match app.mode {
-        super::state::Mode::Attach => "ANEXADO",
-        super::state::Mode::Observe => "OBSERVAR",
-        super::state::Mode::Navigate => "CLI",
+        super::state::Mode::Attach => "anexado",
+        super::state::Mode::Observe => "observar",
+        super::state::Mode::Navigate => "cli",
     };
     let title = if app.options.unicode {
-        format!(" {} · {mode_label} ", bot.name)
+        format!(" {} · {mode_label} ", lower(&bot.name))
     } else {
-        format!(" {} - {mode_label} ", bot.name)
+        format!(" {} - {mode_label} ", lower(&bot.name))
     };
     let border_style = if app.mode == super::state::Mode::Attach {
         Style::new().fg(p.mint)
     } else {
         Style::new().fg(p.border)
     };
-    let border_type = if app.options.unicode {
-        BorderType::Rounded
-    } else {
-        BorderType::Plain
-    };
+    let border_type = BorderType::Plain;
     Block::default()
         .borders(Borders::ALL)
         .border_type(border_type)
@@ -745,9 +816,9 @@ fn draw_terminal(
     let Some(session) = app.terminals.get_mut(&bot.id) else {
         Paragraph::new(vec![
             Line::from(""),
-            Line::from(Span::styled("Nenhum terminal ativo", p.selected(p.mint))),
+            Line::from(Span::styled("nenhum terminal ativo", p.selected(p.mint))),
             Line::from(Span::styled(
-                "Pressione Enter ou “Anexar” para abrir o terminal do run.",
+                "pressione enter ou “anexar” para abrir o terminal do run.",
                 p.muted(),
             )),
         ])
@@ -777,6 +848,8 @@ fn draw_terminal(
     session.set_scrollback(app.terminal_scroll);
     let screen = session.screen();
     let mut cursor = None;
+    // Estilo padrão resolvido uma vez; a maioria das células do VT é "default".
+    let default_style = Style::new().fg(p.ink).bg(p.panel);
     for y in 0..viewport_rows {
         for x in 0..inner.width.min(cols) {
             let Some(cell) = screen.cell(y, x) else {
@@ -787,13 +860,17 @@ fn draw_terminal(
             if cell.is_wide_continuation() {
                 if let Some(target_cell) = buf.cell_mut(Position::new(inner.x + x, inner.y + y)) {
                     target_cell.set_symbol(" ");
-                    target_cell.set_style(Style::new().fg(p.ink).bg(p.panel));
+                    target_cell.set_style(default_style);
                 }
                 continue;
             }
-            let mut style = Style::new()
-                .fg(p.vt_color(cell.fgcolor(), p.ink))
-                .bg(p.vt_color(cell.bgcolor(), p.panel));
+            let mut style = default_style;
+            if !matches!(cell.fgcolor(), vt100::Color::Default) {
+                style = style.fg(p.vt_color(cell.fgcolor(), p.ink));
+            }
+            if !matches!(cell.bgcolor(), vt100::Color::Default) {
+                style = style.bg(p.vt_color(cell.bgcolor(), p.panel));
+            }
             if cell.bold() {
                 style = style.add_modifier(Modifier::BOLD);
             }
@@ -954,39 +1031,33 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         width,
         height,
     );
-    let plain = app.options.plain;
     let (title, accent) = match overlay {
-        Overlay::Palette => ("Paleta de comandos", p.mint),
-        Overlay::Search => ("Buscar ovelhas", p.mint),
-        Overlay::Goto => ("Ir para ovelha", p.mint),
+        Overlay::Palette => ("paleta de comandos", p.mint),
+        Overlay::Search => ("buscar ovelhas", p.mint),
+        Overlay::Goto => ("ir para ovelha", p.mint),
         Overlay::Help => (
             if app.options.unicode {
-                "Ajuda · teclado e mouse"
+                "ajuda · teclado e mouse"
             } else {
-                "Ajuda - teclado e mouse"
+                "ajuda - teclado e mouse"
             },
             p.lavender,
         ),
-        Overlay::Menu => ("Menu de contexto", p.lavender),
+        Overlay::Menu => ("menu de contexto", p.lavender),
         Overlay::Approval => (
             if app.options.unicode {
-                "Aprovação necessária"
+                "aprovação necessária"
             } else {
-                "Aprovacao necessaria"
+                "aprovacao necessaria"
             },
             p.honey,
         ),
-        Overlay::Quit => ("Sair do Sheeps?", p.honey),
+        Overlay::Quit => ("sair do sheeps?", p.honey),
         Overlay::None => ("", p.mint),
-    };
-    let border_type = if plain {
-        BorderType::Plain
-    } else {
-        BorderType::Rounded
     };
     Block::default()
         .borders(Borders::ALL)
-        .border_type(border_type)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(accent))
         .title(Span::styled(
             format!(" {title} "),
@@ -1024,32 +1095,33 @@ fn draw_filter_overlay(
         super::state::Overlay::Goto => &app.goto_query,
         _ => "",
     };
+    let query_lower = query.to_lowercase();
     let (prompt, accent) = if app.options.plain {
-        (format!("/ {query}_"), p.mint)
+        (format!("/ {query_lower}_"), p.mint)
     } else {
-        (format!("› {query}▌"), p.mint)
+        (format!("› {query_lower}▌"), p.mint)
     };
     Paragraph::new(Line::from(Span::styled(prompt, p.selected(accent))))
         .render(Rect::new(area.x, area.y, area.width, 1), buf);
     let entries: Vec<(String, String)> = match overlay {
         super::state::Overlay::Palette => super::commands::COMMANDS
             .iter()
-            .filter(|entry| entry.label.to_lowercase().contains(&query.to_lowercase()))
-            .map(|entry| (entry.label.into(), entry.shortcut.into()))
+            .filter(|entry| entry.label.contains(&query_lower))
+            .map(|entry| (entry.label.to_owned(), entry.shortcut.to_owned()))
             .collect(),
         super::state::Overlay::Goto => app
             .snapshot
             .bots
             .iter()
-            .filter(|bot| bot.name.to_lowercase().contains(&query.to_lowercase()))
-            .map(|bot| (bot.name.clone(), bot.status.label().into()))
+            .filter(|bot| bot.name.to_lowercase().contains(&query_lower))
+            .map(|bot| (lower(&bot.name), bot.status.label().to_owned()))
             .collect(),
         super::state::Overlay::Search => app
             .snapshot
             .bots
             .iter()
             .filter(|bot| app.matches(bot))
-            .map(|bot| (bot.name.clone(), bot.task.clone()))
+            .map(|bot| (lower(&bot.name), lower(&bot.task)))
             .collect(),
         _ => Vec::new(),
     };
@@ -1110,9 +1182,9 @@ fn draw_filter_overlay(
         app.overlay_hit_targets.push(target);
     }
     let footer = match overlay {
-        super::state::Overlay::Palette => "^/v selecionar · Enter executar · Esc fechar",
-        super::state::Overlay::Search => "^/v selecionar · Enter abrir · Esc fechar",
-        _ => "^/v selecionar · Enter abrir · Esc fechar",
+        super::state::Overlay::Palette => "^/v selecionar · enter executar · esc fechar",
+        super::state::Overlay::Search => "^/v selecionar · enter abrir · esc fechar",
+        _ => "^/v selecionar · enter abrir · esc fechar",
     };
     let footer = if app.options.plain {
         footer.replace('·', "-")
@@ -1129,9 +1201,9 @@ fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
     let p = app.palette;
     let header = Line::from(Span::styled(
         if app.options.unicode {
-            "Navegação e comandos"
+            "navegação e comandos"
         } else {
-            "Navegacao e comandos"
+            "navegacao e comandos"
         },
         Style::new().fg(p.mint).add_modifier(Modifier::BOLD),
     ));
@@ -1170,11 +1242,11 @@ fn draw_help(app: &App, area: Rect, buf: &mut Buffer) {
 
     let footer = vec![
         Line::from(Span::styled(
-            "Anexado: Esc/q e demais teclas vao ao CLI.",
+            "anexado: esc/q e demais teclas vao ao cli.",
             Style::new().fg(p.honey),
         )),
         Line::from(Span::styled(
-            "Prefixo global: Ctrl+B. Mouse e teclado tem paridade.",
+            "prefixo global: ctrl+b. mouse e teclado tem paridade.",
             p.muted(),
         )),
     ];
@@ -1218,7 +1290,7 @@ fn draw_menu(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         app.overlay_hit_targets.push(target);
     }
     Paragraph::new(Line::from(Span::styled(
-        "Esc fecha · use o registro único de comandos",
+        "esc fecha · use o registro único de comandos",
         p.muted(),
     )))
     .render(
@@ -1232,7 +1304,7 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
     let approval = app.selected_bot().and_then(|bot| bot.approval.clone());
     let Some(approval) = approval else {
         Paragraph::new(Line::from(Span::styled(
-            "Nenhuma aprovação pendente.",
+            "nenhuma aprovação pendente.",
             p.muted(),
         )))
         .render(area, buf);
@@ -1240,22 +1312,25 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
     };
     let lines = vec![
         Line::from(vec![
-            Span::styled("Ação:      ", p.muted()),
-            Span::styled(&approval.action, p.panel()),
+            Span::styled("ação:      ", p.muted()),
+            Span::styled(lower(&approval.action), p.panel()),
         ]),
         Line::from(vec![
-            Span::styled("Destino:   ", p.muted()),
-            Span::styled(&approval.destination, p.panel()),
+            Span::styled("destino:   ", p.muted()),
+            Span::styled(lower(&approval.destination), p.panel()),
         ]),
         Line::from(vec![
-            Span::styled("Payload:   ", p.muted()),
+            Span::styled("payload:   ", p.muted()),
             Span::styled(
-                truncate(&approval.payload, area.width.saturating_sub(12) as usize),
+                truncate(
+                    &lower(&approval.payload),
+                    area.width.saturating_sub(12) as usize,
+                ),
                 p.panel(),
             ),
         ]),
         Line::from(vec![
-            Span::styled("Expira em: ", p.muted()),
+            Span::styled("expira em: ", p.muted()),
             Span::styled(
                 format!("{}s", approval.expires_in.as_secs()),
                 Style::new().fg(p.honey),
@@ -1263,7 +1338,7 @@ fn draw_approval(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "A tela do CLI não é autoridade para aprovar. Confirme a ação estruturada acima.",
+            "a tela do cli não é autoridade para aprovar. confirme a ação estruturada acima.",
             p.muted(),
         )),
     ];
@@ -1310,12 +1385,12 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
         .count();
     Paragraph::new(vec![
         Line::from(Span::styled(
-            format!("Há {active} ovelha(s) com trabalho ativo."),
+            format!("há {active} ovelha(s) com trabalho ativo."),
             p.panel(),
         )),
         Line::from(""),
         Line::from(Span::styled(
-            "Sair não encerra os runs; eles continuam no runtime.",
+            "sair não encerra os runs; eles continuam no runtime.",
             p.muted(),
         )),
     ])
@@ -1326,7 +1401,7 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     let y = area.bottom().saturating_sub(1);
     for (x, label, target) in [
         (area.x, " [q sair] ", HitTarget::Quit),
-        (area.x + 11, " [Esc continuar] ", HitTarget::OverlayBackdrop),
+        (area.x + 11, " [esc continuar] ", HitTarget::OverlayBackdrop),
     ] {
         let rect = Rect::new(x, y, label.len() as u16, 1);
         Paragraph::new(Line::from(Span::styled(label, p.selected(p.honey)))).render(rect, buf);
@@ -1336,6 +1411,10 @@ fn draw_quit(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
             layer: HitLayer::Overlay,
         });
     }
+}
+
+fn lower(value: &str) -> String {
+    value.to_lowercase()
 }
 
 fn truncate(value: &str, width: usize) -> String {
@@ -1426,9 +1505,9 @@ mod tests {
                 };
                 let (terminal, app) = render(width, height, status, options);
                 let text = buffer_text(terminal.backend().buffer());
-                assert!(text.contains("WORKSPACES"));
+                assert!(text.contains("workspaces"));
                 assert!(text.contains(status.label()));
-                assert!(text.contains("Bom dia, Mimosa"));
+                assert!(text.contains("bom dia, mimosa"));
                 assert!(text.contains("terminal de teste"));
                 assert_eq!(app.mode, Mode::Navigate);
                 assert_eq!(
@@ -1441,7 +1520,7 @@ mod tests {
                         .count(),
                     6
                 );
-                assert!(text.contains("PRIVATE"));
+                assert!(text.contains("private"));
             }
         }
         let options = TuiOptions {
@@ -1454,7 +1533,7 @@ mod tests {
         let (terminal, _) = render(79, 24, BotStatus::Working, options);
         let text = buffer_text(terminal.backend().buffer());
         assert!(
-            !text.contains("PRIVATE"),
+            !text.contains("private"),
             "sidebar deve ficar oculta abaixo de 80 colunas"
         );
     }
@@ -1527,7 +1606,75 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("publicar imagem"));
         assert!(text.contains("dry_run"));
-        assert!(text.contains("Expira em"));
+        assert!(text.contains("expira em"));
+    }
+
+    #[test]
+    fn todo_texto_visivel_da_tui_fica_minusculo() {
+        for unicode in [false, true] {
+            let options = TuiOptions {
+                plain: !unicode,
+                unicode,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            };
+            for status in [
+                BotStatus::Working,
+                BotStatus::Blocked,
+                BotStatus::Done,
+                BotStatus::Idle,
+                BotStatus::Failed,
+                BotStatus::Preparing,
+                BotStatus::Unknown,
+            ] {
+                let (mut terminal, mut app) = render(120, 32, status, options.clone());
+                for overlay in [
+                    Overlay::None,
+                    Overlay::Palette,
+                    Overlay::Search,
+                    Overlay::Goto,
+                    Overlay::Help,
+                    Overlay::Menu,
+                    Overlay::Approval,
+                    Overlay::Quit,
+                ] {
+                    if overlay == Overlay::None {
+                        app.close_overlay();
+                    } else {
+                        app.open_overlay(overlay);
+                    }
+                    let mut rendered = Rendered::default();
+                    terminal
+                        .draw(|frame| {
+                            rendered = draw(&mut app, frame);
+                        })
+                        .unwrap();
+                    let text = chrome_text(terminal.backend().buffer(), rendered.terminal_inner);
+                    assert_sem_maiusculas(
+                        &text,
+                        &format!("estado {status:?} com overlay {overlay:?}"),
+                    );
+                }
+            }
+        }
+
+        let mut app = App::new(
+            Box::new(UnavailableRuntime::new(
+                "adapter sheeps-herdr ainda não conectado",
+            )),
+            options(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                draw(&mut app, frame);
+            })
+            .unwrap();
+        let text = buffer_text(terminal.backend().buffer());
+        assert_sem_maiusculas(&text, "estado vazio");
+        assert!(text.contains("bento"), "mascote padrão deve ser bento");
+        assert!(text.contains("capataz"));
     }
 
     #[test]
@@ -1543,8 +1690,54 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer());
         assert!(!text.chars().any(|ch| matches!(
             ch,
-            '●' | '✓' | '×' | '◌' | '▾' | '▸' | '◈' | '▣' | '·' | '…' | '↵' | '↑' | '↓'
+            '●' | '✓'
+                | '×'
+                | '◌'
+                | '▾'
+                | '▸'
+                | '◈'
+                | '▣'
+                | '·'
+                | '…'
+                | '↵'
+                | '↑'
+                | '↓'
+                | '╭'
+                | '╮'
+                | '╰'
+                | '╯'
         )));
+    }
+
+    #[test]
+    fn paineis_e_overlays_usam_bordas_retas() {
+        for unicode in [false, true] {
+            let options = TuiOptions {
+                plain: !unicode,
+                unicode,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            };
+            let (mut terminal, mut app) = render(120, 32, BotStatus::Working, options);
+            app.open_overlay(Overlay::Help);
+            terminal
+                .draw(|frame| {
+                    draw(&mut app, frame);
+                })
+                .unwrap();
+            let text = buffer_text(terminal.backend().buffer());
+            for corner in ['╭', '╮', '╰', '╯'] {
+                assert!(
+                    !text.contains(corner),
+                    "borda redonda não pode aparecer (unicode={unicode})"
+                );
+            }
+            assert!(
+                text.contains('┌'),
+                "painéis devem usar cantos retos (unicode={unicode})"
+            );
+        }
     }
 
     #[test]
@@ -1589,7 +1782,7 @@ mod tests {
             })
             .unwrap();
         let text = buffer_text(terminal.backend().buffer());
-        assert!(text.contains("Nenhum bot conectado"));
+        assert!(text.contains("nenhum bot conectado"));
         assert!(text.contains("adapter sheeps-herdr ainda não conectado"));
         for fake in [
             "Mimosa",
@@ -1729,5 +1922,33 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Texto da moldura, sem o conteúdo do terminal embutido: a saída de um
+    /// CLI de verdade não pertence ao contrato lowercase da TUI.
+    fn chrome_text(buffer: &Buffer, terminal: Rect) -> String {
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                let position = Position::new(x, y);
+                if terminal.width > 0 && terminal.contains(position) {
+                    text.push(' ');
+                } else {
+                    text.push_str(buffer[(x, y)].symbol());
+                }
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    fn assert_sem_maiusculas(text: &str, context: &str) {
+        let offending = text
+            .lines()
+            .find(|line| line.chars().any(char::is_uppercase));
+        assert!(
+            offending.is_none(),
+            "{context}: texto visível precisa ser minúsculo; achei {offending:?}"
+        );
     }
 }
