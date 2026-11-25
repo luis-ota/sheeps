@@ -13,6 +13,8 @@ use sheeps_herdr::TerminalStatus;
 #[cfg(test)]
 use super::state::BotStatus;
 #[cfg(test)]
+use super::state::next_run_id;
+#[cfg(test)]
 use std::collections::HashMap;
 #[cfg(test)]
 use std::sync::mpsc::{self, Sender};
@@ -212,7 +214,7 @@ impl MockRuntime {
             .iter()
             .find(|bot| bot.id == bot_id)
             .ok_or("bot desconhecido")?;
-        let run_id = bot.run_id.unwrap_or_else(RunId::generate);
+        let run_id = bot.run_id.unwrap_or_else(next_run_id);
         self.sessions.insert(
             bot_id,
             MockState {

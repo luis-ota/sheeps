@@ -10,6 +10,8 @@ use std::time::Duration;
 
 pub use sheeps_core::ids::{BotId, RunId};
 pub use sheeps_core::model::RunState;
+#[cfg(test)]
+use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
 
 /// Estado de apresentação. `Done` significa pronto/não visto, nunca sucesso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -304,6 +306,13 @@ pub fn local_hour() -> u32 {
         .unwrap_or(12)
 }
 
+/// Gera um run ID de fixture pela porta canônica de identidades.
+#[cfg(test)]
+pub(crate) fn next_run_id() -> RunId {
+    let mut ids = UlidIdGenerator;
+    ids.run_id().expect("gerador de ULID")
+}
+
 #[cfg(test)]
 pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
     let ids = [
@@ -379,7 +388,7 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
     .collect();
     let mut run_ids = std::collections::HashSet::new();
     for bot in &mut bots {
-        let run_id = bot.run_id.get_or_insert_with(RunId::generate);
+        let run_id = bot.run_id.get_or_insert_with(next_run_id);
         assert!(run_ids.insert(*run_id), "cada bot mock deve ter run único");
     }
 
@@ -465,7 +474,7 @@ fn bot(
         accessory,
         unread: matches!(status, BotStatus::Blocked | BotStatus::Done),
         seen: false,
-        run_id: Some(RunId::generate()),
+        run_id: Some(next_run_id()),
         cost_usd: 0.12,
         acceptance_criteria: vec!["testes passam".into(), "diff revisado".into()],
         approval: (status == BotStatus::Blocked).then(|| super::runtime::Approval {
