@@ -99,6 +99,7 @@ pub enum InputEvent {
     Paste(String),
     Resize,
     FocusLost,
+    FocusGained,
     Tick,
 }
 
@@ -119,6 +120,7 @@ pub enum Gesture {
     },
     Resize,
     FocusLost,
+    FocusGained,
     Tick,
 }
 
@@ -178,6 +180,7 @@ impl GestureNormalizer {
                 self.invalidate();
                 Some(Gesture::FocusLost)
             }
+            InputEvent::FocusGained => Some(Gesture::FocusGained),
             InputEvent::Tick => self.flush_expired(now).or(Some(Gesture::Tick)),
             InputEvent::Mouse(mouse) => self.mouse(mouse, hits, now),
         }

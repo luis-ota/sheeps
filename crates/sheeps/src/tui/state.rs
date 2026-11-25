@@ -10,6 +10,10 @@ use std::time::Duration;
 
 pub use sheeps_core::model::{BotId, RunId, RunState};
 
+/// Nome padrão do capataz que conduz o rebanho. É um personagem decorativo do
+/// estado vazio/onboarding, nunca um bot ou terminal inventado.
+pub const DEFAULT_FOREMAN_NAME: &str = "bento";
+
 /// Estado de apresentação. `Done` significa pronto/não visto, nunca sucesso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BotStatus {
@@ -35,13 +39,13 @@ impl BotStatus {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Working => "Trabalhando",
-            Self::Blocked => "Precisa de você",
-            Self::Done => "Pronta para revisão",
-            Self::Idle => "Na pastagem",
-            Self::Failed => "Precisa de ajuda",
-            Self::Preparing => "Preparando",
-            Self::Unknown => "Desconhecido",
+            Self::Working => "trabalhando",
+            Self::Blocked => "precisa de você",
+            Self::Done => "pronta para revisão",
+            Self::Idle => "na pastagem",
+            Self::Failed => "precisa de ajuda",
+            Self::Preparing => "preparando",
+            Self::Unknown => "desconhecido",
         }
     }
 
@@ -115,10 +119,11 @@ impl BotStatus {
     }
 
     pub fn header_message(self, name: &str) -> String {
+        let name = name.to_lowercase();
         match self {
             Self::Working => format!("{name} está trabalhando."),
             Self::Blocked => format!("{name} precisa de você."),
-            Self::Done => format!("{name} terminou. Revise o resultado."),
+            Self::Done => format!("{name} terminou. revise o resultado."),
             Self::Idle => format!("{name} está descansando."),
             Self::Failed => format!("{name} encontrou um problema."),
             Self::Preparing => format!("{name} está preparando o ambiente."),
@@ -276,7 +281,7 @@ pub enum ConnectionState {
 impl ConnectionState {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connected => "Core conectado",
+            Self::Connected => "core conectado",
             Self::Reconnecting => "reconectando",
             Self::LostEvents => "eventos perdidos · reconciliando",
             Self::Unavailable => "runtime indisponível",
@@ -286,9 +291,9 @@ impl ConnectionState {
 
 pub fn greeting(hour: u32) -> &'static str {
     match hour {
-        5..=11 => "Bom dia",
-        12..=17 => "Boa tarde",
-        _ => "Boa noite",
+        5..=11 => "bom dia",
+        12..=17 => "boa tarde",
+        _ => "boa noite",
     }
 }
 
@@ -523,12 +528,12 @@ mod tests {
 
     #[test]
     fn saudacao_respeita_faixas_do_dia() {
-        assert_eq!(greeting(5), "Bom dia");
-        assert_eq!(greeting(11), "Bom dia");
-        assert_eq!(greeting(12), "Boa tarde");
-        assert_eq!(greeting(17), "Boa tarde");
-        assert_eq!(greeting(18), "Boa noite");
-        assert_eq!(greeting(3), "Boa noite");
+        assert_eq!(greeting(5), "bom dia");
+        assert_eq!(greeting(11), "bom dia");
+        assert_eq!(greeting(12), "boa tarde");
+        assert_eq!(greeting(17), "boa tarde");
+        assert_eq!(greeting(18), "boa noite");
+        assert_eq!(greeting(3), "boa noite");
     }
 
     #[test]

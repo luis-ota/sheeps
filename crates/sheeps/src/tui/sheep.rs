@@ -8,6 +8,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
 
+use super::animation::{Fx, Pose};
 use super::state::Accessory;
 use super::theme::Palette;
 
@@ -18,6 +19,7 @@ pub struct SheepFace {
     palette: Palette,
     accessory: Accessory,
     unicode: bool,
+    pose: Pose,
 }
 
 impl SheepFace {
@@ -26,7 +28,13 @@ impl SheepFace {
             palette,
             accessory,
             unicode,
+            pose: Pose::default(),
         }
+    }
+
+    pub fn pose(mut self, pose: Pose) -> Self {
+        self.pose = pose;
+        self
     }
 
     pub const fn width(&self) -> u16 {
@@ -40,6 +48,12 @@ impl SheepFace {
             4
         }
     }
+
+    /// Altura necessária para desenhar sem cortar o pulinho: a arte mais uma
+    /// linha de respiro acima.
+    pub fn animated_height(&self) -> u16 {
+        self.height() + 1
+    }
 }
 
 impl Widget for SheepFace {
@@ -47,12 +61,20 @@ impl Widget for SheepFace {
         if area.is_empty() {
             return;
         }
-        let base_y = area.y
+        let art_height = self.height();
+        // Quando há espaço, uma linha fica reservada para o pulinho. Áreas
+        // apertadas continuam desenhando a arte no topo, sem cortar nada.
+        let reserve = u16::from(area.height > art_height);
+        let art_top = area.y + reserve;
+        let hop = u16::from(self.pose.hop.min(1));
+        let base_y = (art_top
             + if self.accessory == Accessory::None {
                 0
             } else {
                 1
-            };
+            })
+        .saturating_sub(hop);
+        let blink = self.pose.blink;
         for (row, line) in (if self.unicode { &BASE } else { &PLAIN })
             .iter()
             .enumerate()
@@ -82,8 +104,15 @@ impl Widget for SheepFace {
                 } else {
                     style = style.fg(self.palette.wool).add_modifier(Modifier::BOLD);
                 }
+                let glyph = if blink && row == 1 && self.unicode && matches!(col, 2 | 5) {
+                    '▄'
+                } else if blink && row == 1 && !self.unicode && matches!(col, 1 | 6) {
+                    '-'
+                } else {
+                    symbol
+                };
                 if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
-                    cell.set_symbol(&symbol.to_string());
+                    cell.set_symbol(&glyph.to_string());
                     cell.set_style(style);
                 }
             }
@@ -110,11 +139,64 @@ impl Widget for SheepFace {
                 if x >= area.right() {
                     break;
                 }
-                if let Some(cell) = buf.cell_mut(Position::new(x, area.y)) {
+                if let Some(cell) = buf.cell_mut(Position::new(x, art_top.saturating_sub(hop))) {
                     cell.set_symbol(&symbol.to_string());
                     cell.set_style(Style::new().fg(accent).bg(self.palette.panel));
                 }
             }
+        }
+        self.render_fx(area, art_top, buf);
+    }
+}
+
+impl SheepFace {
+    fn render_fx(&self, area: Rect, art_top: u16, buf: &mut Buffer) {
+        if area.width <= 8 {
+            return;
+        }
+        let (glyph, color, row) = match self.pose.fx {
+            Fx::None => return,
+            Fx::Working(phase) => {
+                let glyph = match (self.unicode, phase % 4) {
+                    (true, 0) => '·',
+                    (true, 1) => '˙',
+                    (true, 2) => '⋅',
+                    (true, _) => ' ',
+                    (false, 0) => '.',
+                    (false, 1) => ':',
+                    (false, 2) => '.',
+                    (false, _) => ' ',
+                };
+                (glyph, self.palette.mint, art_top)
+            }
+            Fx::Alert(phase) => (
+                '!',
+                self.palette.honey,
+                area.y + u16::from(phase % 2 == 1 && area.height > 1),
+            ),
+            Fx::Sparkle(phase) => {
+                let glyph = match (self.unicode, phase % 4) {
+                    (true, 0) => '·',
+                    (true, 1) => '✦',
+                    (true, 2) => '+',
+                    (true, _) => '✧',
+                    (false, 0) => '.',
+                    (false, 1) => '+',
+                    (false, 2) => '*',
+                    (false, _) => ':',
+                };
+                (glyph, self.palette.honey, area.y)
+            }
+        };
+        if glyph == ' ' {
+            return;
+        }
+        if let Some(cell) = buf.cell_mut(Position::new(
+            area.x + 8,
+            row.min(area.bottom().saturating_sub(1)),
+        )) {
+            cell.set_symbol(&glyph.to_string());
+            cell.set_style(Style::new().fg(color).bg(self.palette.panel));
         }
     }
 }
@@ -144,5 +226,36 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
         SheepFace::new(palette, Accessory::None, false).render(Rect::new(0, 0, 8, 3), &mut buf);
         assert_eq!(buf[(0, 0)].symbol(), "[");
+    }
+
+    #[test]
+    fn piscar_fecha_os_olhos_sem_mudar_a_silhueta() {
+        let palette = Palette::new(super::super::theme::ColorLevel::NoColor);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 9, 4));
+        SheepFace::new(palette, Accessory::None, true)
+            .pose(Pose {
+                blink: true,
+                ..Pose::default()
+            })
+            .render(Rect::new(0, 0, 9, 4), &mut buf);
+        assert_eq!(buf[(2, 2)].symbol(), "▄");
+        assert_eq!(buf[(5, 2)].symbol(), "▄");
+        assert_eq!(buf[(0, 1)].symbol(), "█");
+    }
+
+    #[test]
+    fn pulinho_ocupa_a_linha_de_respiro() {
+        let palette = Palette::new(super::super::theme::ColorLevel::NoColor);
+        let mut rest = Buffer::empty(Rect::new(0, 0, 9, 4));
+        SheepFace::new(palette, Accessory::None, true).render(Rect::new(0, 0, 9, 4), &mut rest);
+        assert_eq!(rest[(0, 0)].symbol(), " ");
+        let mut hopping = Buffer::empty(Rect::new(0, 0, 9, 4));
+        SheepFace::new(palette, Accessory::None, true)
+            .pose(Pose {
+                hop: 1,
+                ..Pose::default()
+            })
+            .render(Rect::new(0, 0, 9, 4), &mut hopping);
+        assert_eq!(hopping[(0, 0)].symbol(), "█");
     }
 }

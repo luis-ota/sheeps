@@ -7,6 +7,7 @@
 
 #![allow(dead_code)] // Interfaces da porta de runtime e fluxos TUI entram por etapas.
 
+mod animation;
 mod app;
 mod commands;
 mod input;
@@ -159,7 +160,7 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
         Event::Paste(text) => Some(input::InputEvent::Paste(text)),
         Event::Resize(_, _) => Some(input::InputEvent::Resize),
         Event::FocusLost => Some(input::InputEvent::FocusLost),
-        Event::FocusGained => None,
+        Event::FocusGained => Some(input::InputEvent::FocusGained),
     }
 }
 
@@ -190,14 +191,23 @@ fn run_loop<B: Backend>(
             return Ok(());
         }
 
-        // Espera bloqueante por input. O deadline do duplo clique só encurta a
-        // espera; nunca vira um `poll` de duração zero em laço (isso queimava
-        // CPU e redesenhava a tela inteira até o deadline expirar).
-        let wait = app
-            .normalizer_deadline()
+        // Espera bloqueante por input. O deadline do duplo clique ou do
+        // próximo quadro de animação encurta a espera; nunca vira um `poll` de
+        // duração zero em laço (isso queimava CPU e redesenhava a tela inteira
+        // até o deadline expirar).
+        let deadline = [app.normalizer_deadline(), app.next_frame_deadline()]
+            .into_iter()
+            .flatten()
+            .min();
+        let wait = deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::from_millis(250))
             .min(Duration::from_millis(250));
+        let wait = if wait.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            wait
+        };
         if event::poll(wait).map_err(|error| format!("poll: {error}"))? {
             let event = event::read().map_err(|error| format!("evento: {error}"))?;
             if let Some(event) = normalize_event(event) {

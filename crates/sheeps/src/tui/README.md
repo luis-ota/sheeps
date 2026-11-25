@@ -53,3 +53,23 @@ A paleta segue `docs/product/tui-direction.md`. O nível de cor é explícito:
 truecolor, 256, 16 ou nenhuma. `NO_COLOR` e `--plain` desligam RGB, animação e
 ornamentos Unicode; badges textuais, contornos e o sprite ASCII continuam
 presentes. `SHEEPS_COLOR=truecolor|256|16|none` força um nível.
+
+Todo texto da moldura da TUI é minúsculo — nomes, pastos, canais, botões,
+títulos, ajuda e mensagens. A saída do CLI embutido não é alterada, porque é
+conteúdo de outro processo. O capataz decorativo do estado vazio chama-se
+`bento`.
+
+## Movimento
+
+O movimento é opcional e limitado a um punhado de quadros:
+
+- pulinho curto ao selecionar uma ovelha;
+- balanço discreto enquanto ela trabalha ou prepara o ambiente;
+- piscada ocasional parada ou pronta;
+- atenção sem piscar quando ela precisa de você;
+- brilho curto quando o estado vira pronto para revisão;
+- mascote `bento` balançando e piscando no estado vazio.
+
+`SHEEPS_NO_ANIMATION=1`, `SHEEPS_REDUCE_MOTION=1` ou `--plain` desligam tudo.
+A animação pausa quando a janela perde foco, não redesenha sem mudança de
+quadro, não anima falha/desconhecido e não toca no terminal VT.

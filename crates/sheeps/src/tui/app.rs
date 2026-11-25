@@ -5,12 +5,28 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
 
+use super::animation::Animation;
 use super::commands::{self, CommandContext, CommandId};
 use super::input::{self, Gesture, GestureNormalizer, HitMap, HitTarget, InputEvent};
 use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding, TerminalSession};
 use super::state::{self, BotId, BotStatus, Mode, Overlay, Snapshot};
 use super::theme::{ColorLevel, Palette};
 use super::ui;
+
+fn env_truthy(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| {
+        !matches!(
+            value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no" | "off"
+        )
+    })
+}
+
+fn motion_blocked() -> bool {
+    std::env::var_os("SHEEPS_NO_ANIMATION").is_some()
+        || env_truthy("SHEEPS_REDUCE_MOTION")
+        || env_truthy("SHEEPS_REDUCED_MOTION")
+}
 
 #[derive(Debug, Clone)]
 pub struct TuiOptions {
@@ -26,7 +42,7 @@ impl Default for TuiOptions {
         Self {
             plain: false,
             unicode: std::env::var_os("TERM").as_deref() != Some("dumb".as_ref()),
-            animation: std::env::var_os("SHEEPS_NO_ANIMATION").is_none(),
+            animation: !motion_blocked(),
             hour: None,
             color_level: ColorLevel::detect(),
         }
@@ -35,15 +51,17 @@ impl Default for TuiOptions {
 
 impl TuiOptions {
     pub fn from_plain(plain: bool) -> Self {
+        let default = Self::default();
         Self {
             plain,
-            unicode: !plain && Self::default().unicode,
+            unicode: !plain && default.unicode,
+            animation: !plain && default.animation,
+            hour: default.hour,
             color_level: if plain {
                 ColorLevel::NoColor
             } else {
-                ColorLevel::detect()
+                default.color_level
             },
-            ..Self::default()
         }
     }
 }
@@ -94,6 +112,7 @@ pub struct App {
     /// não custa um frame inteiro.
     pub needs_redraw: bool,
     pub resize_pending: Option<(BotId, Instant)>,
+    pub(crate) animation: Animation,
     normalizer: GestureNormalizer,
     last_tick: Instant,
     last_snapshot_tick: Instant,
@@ -115,6 +134,7 @@ impl App {
         let events = runtime.subscribe().ok();
         let selected_bot_id = snapshot.bots.first().map(|bot| bot.id);
         let palette = Palette::new(options.color_level);
+        let animation = Animation::new(options.animation, Instant::now());
         Self {
             runtime,
             events,
@@ -156,6 +176,7 @@ impl App {
             runtime_error,
             needs_redraw: true,
             resize_pending: None,
+            animation,
             normalizer: GestureNormalizer::default(),
             last_tick: Instant::now(),
             last_snapshot_tick: Instant::now(),
@@ -234,8 +255,11 @@ impl App {
                 }
                 self.bindings.insert(id, binding);
             }
-            Ok(None) => self.toast = Some("Nenhum terminal ativo para este bot".into()),
-            Err(error) => self.toast = Some(format!("Terminal indisponível: {error}")),
+            Ok(None) => self.toast = Some("nenhum terminal ativo para este bot".into()),
+            Err(error) => {
+                let error = error.to_lowercase();
+                self.toast = Some(format!("terminal indisponível: {error}"))
+            }
         }
         self.selected_bot_id = Some(id);
         self.terminal_scroll = 0;
@@ -252,6 +276,7 @@ impl App {
             })
             .map(|row| row.stable_id());
         self.selected_row_id = row_id;
+        self.animation.request_hop(Instant::now());
         if attach {
             self.mode = Mode::Attach;
             self.overlay = Overlay::None;
@@ -350,6 +375,11 @@ impl App {
 
     pub fn tick(&mut self, now: Instant) {
         self.handle_event(InputEvent::Tick, now);
+        let status = self.selected_bot().map(|bot| bot.status);
+        self.animation.set_context(status, now);
+        if self.animation.advance(now) {
+            self.needs_redraw = true;
+        }
         if now.duration_since(self.last_tick) >= Duration::from_millis(250) {
             self.last_tick = now;
             self.poll_runtime();
@@ -402,6 +432,11 @@ impl App {
 
     pub fn normalizer_deadline(&self) -> Option<Instant> {
         self.normalizer.deadline()
+    }
+
+    /// Próximo quadro de animação. `None` quando não há movimento a fazer.
+    pub fn next_frame_deadline(&self) -> Option<Instant> {
+        self.animation.next_deadline()
     }
 
     pub fn poll_runtime(&mut self) {
@@ -549,7 +584,12 @@ impl App {
             Gesture::FocusLost => {
                 self.normalizer.invalidate();
                 self.prefix = false;
+                self.animation.set_focused(false, Instant::now());
                 false
+            }
+            Gesture::FocusGained => {
+                self.animation.set_focused(true, Instant::now());
+                true
             }
             Gesture::Tick => false,
         }
@@ -568,7 +608,7 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('b') {
             self.prefix = true;
-            self.toast = Some("Ctrl+B · aguardando comando".into());
+            self.toast = Some("ctrl+b · aguardando comando".into());
             return;
         }
         if self.mode == Mode::Attach && self.overlay == Overlay::None {
@@ -923,7 +963,7 @@ impl App {
                 self.terminal_scroll = 0;
             }
             CommandId::CopySelection => {
-                self.toast = Some("Cópia de seleção ainda não implementada".into())
+                self.toast = Some("cópia de seleção ainda não implementada".into())
             }
             CommandId::Approve => self.decide_approval(true),
             CommandId::Reject => self.decide_approval(false),
@@ -954,13 +994,14 @@ impl App {
                         self.selected_bot_id = previous
                             .filter(|id| self.snapshot.bots.iter().any(|bot| bot.id == *id))
                             .or_else(|| self.snapshot.bots.first().map(|bot| bot.id));
-                        self.toast = Some("Runtime conectado".into());
+                        self.toast = Some("runtime conectado".into());
                     }
                     Err(error) => {
                         self.runtime_error = Some(error.clone());
                         self.snapshot.connection = state::ConnectionState::Unavailable;
                         self.connection_banner = true;
-                        self.toast = Some(format!("Runtime indisponível: {error}"));
+                        let error = error.to_lowercase();
+                        self.toast = Some(format!("runtime indisponível: {error}"));
                     }
                 }
             }
@@ -1016,7 +1057,7 @@ impl App {
         };
         let Some(approval) = bot.approval.clone() else {
             self.close_overlay();
-            self.toast = Some("Nenhuma aprovação pendente para este bot".into());
+            self.toast = Some("nenhuma aprovação pendente para este bot".into());
             return;
         };
         let result = if approve {
@@ -1028,13 +1069,16 @@ impl App {
         match result {
             Ok(()) => {
                 self.toast = Some(if approve {
-                    "Aprovação enviada ao runtime".into()
+                    "aprovação enviada ao runtime".into()
                 } else {
-                    "Recusa enviada ao runtime".into()
+                    "recusa enviada ao runtime".into()
                 });
                 self.needs_redraw = true;
             }
-            Err(error) => self.toast = Some(format!("Falha ao registrar decisão: {error}")),
+            Err(error) => {
+                let error = error.to_lowercase();
+                self.toast = Some(format!("falha ao registrar decisão: {error}"))
+            }
         }
     }
 
@@ -1150,6 +1194,35 @@ mod tests {
         app.handle_gesture(Gesture::Click(HitTarget::OverlayEntry { index: 0 }));
         assert_eq!(app.selected_bot().unwrap().name, "Pudim");
         assert_eq!(app.overlay, Overlay::None);
+    }
+
+    #[test]
+    fn plain_desliga_animacao_e_foco_pausa_quadros() {
+        assert!(!TuiOptions::from_plain(true).animation);
+        let mut app = App::new(
+            Box::new(MockRuntime::new()),
+            TuiOptions {
+                plain: false,
+                unicode: true,
+                animation: true,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            },
+        );
+        app.select_first();
+        let now = Instant::now();
+        app.tick(now);
+        assert!(
+            app.next_frame_deadline().is_some(),
+            "seleção deve agendar o pulinho inicial"
+        );
+        app.handle_event(InputEvent::FocusLost, now);
+        assert!(
+            app.next_frame_deadline().is_none(),
+            "foco perdido precisa congelar a animação"
+        );
+        app.handle_event(InputEvent::FocusGained, now);
+        assert!(app.next_frame_deadline().is_some());
     }
 
     #[test]
