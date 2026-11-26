@@ -175,6 +175,58 @@ fn a_handoff_polls_pending_then_continues() {
 }
 
 #[test]
+fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
+    let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    fixture.browse.set_handoff(HandoffOutcome::Continued);
+    let request = || {
+        BrowserRequest::Handoff(HandoffRequest {
+            handle: fixture.handle.clone(),
+            reason: "login".into(),
+            timeout_ms: 1_000,
+            meta: RequestMeta::new(),
+        })
+    };
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, request()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Pending,
+            ..
+        }))
+    ));
+    let finished = fixture
+        .gateway
+        .invoke(&fixture.principal, request())
+        .unwrap();
+    assert!(matches!(
+        finished,
+        ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Continued,
+            ..
+        })
+    ));
+    // A second tab of the same profile inherits authentication without
+    // another handoff, because the mark belongs to the profile.
+    let second = fixture.open("https://example.com/two");
+    assert_eq!(
+        second.profile_id,
+        ProfileId::for_run(fixture.principal.run_id)
+    );
+    assert!(fixture.gateway.sessions.is_authenticated(&fixture.handle));
+    assert!(fixture.gateway.sessions.is_authenticated(&second.handle));
+    // Its content is Restricted, so a read is gated instead of returning text.
+    assert!(matches!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Read(ReadRequest {
+                handle: second.handle,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Ok(ToolOutcome::NeedsApproval(_))
+    ));
+}
+
+#[test]
 fn blocked_and_unknown_tabs_refuse_reads_and_captures() {
     let mut fixture = fixture();
     fixture

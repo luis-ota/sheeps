@@ -22,7 +22,7 @@ mod tests;
 
 pub use clocks::{SystemClock, TestClock};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sheeps_core::hash::ContentHash;
 use sheeps_core::ids::{BotId, RunId};
@@ -119,6 +119,10 @@ pub struct BrowserGateway {
     idempotency: BTreeMap<CacheKey, IdempotentEntry>,
     handoffs: BTreeMap<TabHandle, PendingHandoff>,
     dns_cache: BTreeMap<(String, u16), (Vec<std::net::IpAddr>, Timestamp)>,
+    /// Profiles whose browser session was authenticated by a human handoff.
+    /// The mark is per profile, not per tab: every tab opened later in the
+    /// same profile inherits it until the profile itself is gone.
+    authenticated_profiles: BTreeSet<ProfileId>,
     open_sequence: u64,
     trace: Trace,
 }
@@ -158,6 +162,7 @@ impl BrowserGateway {
             idempotency: BTreeMap::new(),
             handoffs: BTreeMap::new(),
             dns_cache: BTreeMap::new(),
+            authenticated_profiles: BTreeSet::new(),
             open_sequence: 0,
             trace: Trace::default(),
         }
@@ -307,6 +312,24 @@ impl BrowserGateway {
             },
             ctx.now,
         )
+    }
+
+    /// Effective data class for one tab.
+    ///
+    /// A handoff authenticates the whole profile, so any tab of that profile
+    /// is Restricted even if only one tab went through the handoff. A session
+    /// marked directly is still honored for compatibility.
+    pub(super) fn effective_data_class(
+        &self,
+        session: &BrowserSession,
+        binding: &ProfileBinding,
+    ) -> DataClass {
+        let class = binding.class();
+        if session.authenticated() || self.authenticated_profiles.contains(binding.id()) {
+            class.max(DataClass::Restricted)
+        } else {
+            class
+        }
     }
 
     /// A gated content tool must still see the exact page the human approved.
@@ -472,11 +495,7 @@ impl BrowserGateway {
                         return Err(error);
                     }
                 };
-                let class = if session.authenticated() {
-                    DataClass::Restricted
-                } else {
-                    binding.class()
-                };
+                let class = self.effective_data_class(session, binding);
                 let mut receipt = match self.artifacts.commit(
                     principal.run_id,
                     &shot.artifact_id,

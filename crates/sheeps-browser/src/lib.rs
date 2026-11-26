@@ -1,5 +1,10 @@
 //! `sheeps-browser`: Browse behind the Sheeps `ToolGateway`.
 //!
+//! **Status: not production and not wired.** `crates/sheeps` never constructs a
+//! [`gateway::BrowserGateway`], so this crate is not part of the running
+//! composition root. The merge must not be labeled production; see the
+//! severity register (F2–F10) in `GAPS.md`.
+//!
 //! The crate owns the browser slice of the coordinator:
 //!
 //! - typed `browser.*` requests and outcomes, never raw Browse primitives;

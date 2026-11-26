@@ -111,8 +111,9 @@ pub struct BrowserSession {
     pub(crate) page: Option<PageUrl>,
     pub(crate) page_digest: Option<sheeps_core::hash::ContentHash>,
     pub(crate) state: SessionState,
-    /// Whether a human handoff completed on this tab. An authenticated tab is
-    /// treated as `Restricted` for class and clearance.
+    /// Whether this tab received the profile's authentication mark. A
+    /// handoff authenticates the profile, and later tabs inherit it, so this
+    /// is a per-tab mirror of a profile-level decision.
     pub(crate) authenticated: bool,
     pub(crate) created_at: Timestamp,
     pub(crate) last_used_at: Timestamp,
@@ -405,6 +406,13 @@ impl SessionRegistry {
         let session = self.sessions.get_mut(handle).ok_or(BrowserError::TabGone)?;
         session.mark_authenticated(now);
         Ok(())
+    }
+
+    /// Whether a live session inherited or received authentication.
+    pub fn is_authenticated(&self, handle: &TabHandle) -> bool {
+        self.sessions
+            .get(handle)
+            .is_some_and(BrowserSession::authenticated)
     }
 
     /// Remove a closed session and release its real tab id.

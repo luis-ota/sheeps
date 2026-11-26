@@ -1,5 +1,10 @@
 # sheeps-browser
 
+> **Status: not production.** This merge must not be deployed or enabled for
+> real sheep. The crate is **not wired into the composition root** (`crates/sheeps`
+> never constructs a `BrowserGateway`), F0/F1 are only partial, and the
+> high-severity gaps in `GAPS.md` (F2–F10) are open.
+
 Browse is the only browser backend for Sheeps sheep, and **no sheep talks to
 Browse directly**. This crate is the browser slice of the coordinator's
 `ToolGateway`: it authorizes, canonicalizes, classifies, audits, and dispatches
@@ -30,8 +35,8 @@ directly. Reading uses one fixed expression owned by the adapter.
 | Class | Meaning | Examples |
 |---|---|---|
 | `a0` | read/reversible, no notification | status, read, find, screenshot, wait |
-| `a1` | reversible mutation, notified | open, scroll, hover, handoff, console |
-| `a2` | exact human approval | act, upload, network, record |
+| `a1` | reversible mutation, notified | open, scroll, hover, handoff |
+| `a2` | exact human approval | act, upload, network, console, record |
 | `a3` | double confirmation + local step-up | profile.bind |
 
 A gate is bound to `(op_hash, profile, handle, page_digest, policy_version,
@@ -42,8 +47,10 @@ gate with `E_CONFLICT`, and an approval never widens a missing scope.
 Session state narrows the matrix: a `blocked_human` tab accepts only `handoff`
 and `tabs.close`, an `unknown` tab accepts only `tabs.close`, and nothing reads
 or acts on a tab whose state is not known to be safe. A completed handoff marks
-the tab `authenticated`, so it is treated as `restricted` for class and
-clearance from then on, even if the profile had a lower class.
+the **profile** `authenticated`, so every tab of that browser profile — including
+ones opened later — is treated as `restricted` for class and clearance, even if
+the profile had a lower class. A new tab inherits the mark without another
+handoff.
 
 Every gated content tool (`read`, `find`, `screenshot`, `wait`, capture,
 `upload`, `record`) re-checks the live page digest before it runs, so an
@@ -114,8 +121,9 @@ a retry of a gated `open` never opens a second tab from cache.
   `Debug`.
 - Page identity hashes length-prefix every field, so a title cannot absorb bytes
   from the outline to collide with another page.
-- A `challenge` from Browse in any observation marks the session
-  `blocked_human`; it is not a retry.
+- A structured `challenge` field in an open response, page update, or snapshot
+  marks the session `blocked_human`; it is not a retry. A challenge that Browse
+  renders only as page content is not recognized (see `GAPS.md`).
 - Every content or artifact outcome carries the live page digest observed after
   the call, so the next action can bind to it; a recording also carries the
   digest observed immediately before it started. A `read` returns the text and
@@ -125,9 +133,11 @@ a retry of a gated `open` never opens a second tab from cache.
   own suffix, so a bot cannot join or name another run's group and an abandoned
   open cannot close tabs from an earlier attempt.
 - A tab Browse reports as gone is forgotten and the call fails `E_TAB_GONE`; it
-  cannot be resolved again. A close whose error names a missing tab is mapped to
-  the same `E_TAB_GONE`, while any other post-send close failure stays
-  `E_UNKNOWN_RESULT`.
+  cannot be resolved again. On a close, an error that is recognized as a
+  missing tab (an explicit tab code or a message naming a gone tab) maps to the
+  same `E_TAB_GONE`; any other post-send close failure stays
+  `E_UNKNOWN_RESULT`. The close classification is a string heuristic, because
+  Browse has no documented structured code for it.
 - Ending a run closes its tabs first. If any tab cannot be closed, no run state
   (handles, approvals, idempotency entries, artifacts, profile) is deleted: the
   caller must reconcile the orphan tabs and retry.

@@ -101,6 +101,9 @@ impl BrowserGateway {
             .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
         let _ = self.artifacts.discard_run(run);
         let profile = ProfileId::for_run(run);
+        // The run's ephemeral browser profile is gone, so its authentication
+        // mark cannot apply to anything else.
+        self.authenticated_profiles.remove(&profile);
         let profile_erased = match &self.profile_files {
             Some(files) => close_ephemeral(files, &mut self.profiles, &profile).is_ok(),
             None => match self.profiles.get(&profile) {
@@ -243,6 +246,11 @@ impl BrowserGateway {
             resolved_addresses: addresses.to_vec(),
         };
         let mut session = BrowserSession::from_draft(draft, now)?;
+        // A profile authenticated by an earlier handoff starts new tabs
+        // authenticated, without asking the human again.
+        if self.authenticated_profiles.contains(binding.id()) {
+            session.mark_authenticated(now);
+        }
         session.set_page(landed_url.clone(), snapshot.digest, now);
         // A challenge can arrive in the open response or in the first
         // snapshot; either one blocks the tab.
@@ -342,9 +350,11 @@ impl BrowserGateway {
                 self.handoffs.remove(&handle);
                 self.sessions
                     .set_state(&handle, SessionState::Running, now)?;
-                // The operator just logged in. Whatever the profile declared,
-                // the tab now holds an authenticated session and is treated as
-                // `Restricted` for class and clearance.
+                // The operator just logged in. Authentication belongs to the
+                // profile, not this one tab: every tab opened later in the same
+                // browser profile inherits it and is treated as `Restricted`.
+                self.authenticated_profiles
+                    .insert(session.profile_id().clone());
                 self.sessions.mark_authenticated(&handle, now)?;
                 match self.observe(session, now) {
                     Ok(observed) => Ok(ToolOutcome::Handoff(HandoffReport {

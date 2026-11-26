@@ -1,6 +1,59 @@
 # Browser integration gaps
 
-This refactor is incomplete and is not ready for production or release.
+**Status: not production, not wired.** This merge must not be labeled
+production-ready and is not wired into the `sheeps` composition root:
+`crates/sheeps` never constructs a `BrowserGateway`, calls `open_run_profile`,
+or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
+
+## Severity register
+
+- **F1 (fixed here) — handoff authentication was per tab.** A completed handoff
+  now marks the `ProfileId`; the gate consults that mark for every tab of the
+  profile, and a tab opened later inherits it without another handoff. A test
+  opens a second tab and shows it is authenticated while its read is gated as
+  `a2`.
+- **F2 (high) — credential rejection is heuristic.** `browser.act` refuses
+  `fill`/`type` only when the reference/role/name matches a short hint list or
+  the value is 6–8 digits. A password typed into a generically named field, a
+  passphrase, an alphanumeric OTP, or a value sent through `press`/`select`
+  bypasses it. The real fix is field classification from the accessibility
+  tree and keeping all credential entry in `browser.handoff`.
+- **F3 (high) — approval summary omits key and values.** `press` does not show
+  its `key`, and `fill`/`type` show only a truncated value digest, so the human
+  cannot verify the exact keystroke or value. A redacted but reversible preview
+  (or operator-side entry) is required.
+- **F4 (high) — scroll/hover failures are not ambiguous.** Both are
+  non-idempotent page effects, but a post-send adapter failure returns a plain
+  error and does not mark the tab `unknown`; it should be
+  `E_UNKNOWN_RESULT` like `act`.
+- **F5 (medium) — `fec0::/10` is treated as public.** Deprecated IPv6
+  site-local addresses are absent from `classify_v6`, so they pass the public
+  check. They must be classified private and covered by a test.
+- **F7 (high) — `capture_network` has no local denylist.** The gateway returns
+  Browse-provided text and trusts adapter-declared redactions; it does not
+  itself deny `Authorization`, `Cookie`, `Set-Cookie`, bearer tokens, or query
+  secrets. Capture stays default-deny until the gateway applies its own
+  allowlist/redaction.
+- **F8 (medium) — DNS answers are unbounded.** `SystemResolver` collects every
+  A/AAAA answer without a cap, and validation walks all of them, so a hostile
+  resolver can force large allocations and long classification. A hard answer
+  cap must fail closed.
+- **F9 (high) — `end_run` deletes by run id across bots.** It closes only the
+  caller bot's tabs, but approvals, artifacts, and the ephemeral profile are
+  keyed and deleted by `run` alone. A mismatched `(bot, run)` can delete another
+  bot's run state; cleanup must verify ownership and key every store by
+  `(bot, run)`.
+- **F10 (medium) — `open_run_profile` is unusable.** It requires
+  `with_profile_files`, which no composition-root caller sets, and no crate
+  calls it. Even when called, the directory is never passed to Browse, so it
+  only creates an unused directory.
+
+## Production labeling
+
+- The merge is **not production**: no composition-root wiring, no real Browse
+  end-to-end validation, and the F2–F10 gaps above. Do not enable it for a real
+  sheep or label the release production until those are closed and this file is
+  updated.
 
 ## Network egress
 
@@ -18,6 +71,11 @@ This refactor is incomplete and is not ready for production or release.
   the browser. The deployment must force Chrome through a proxy or a network
   namespace that applies the same allowlist. Until that exists, network and
   console capture stay default-deny in every grant.
+- A cross-origin redirect is refused when the landing page is observed, but
+  Browse may already have fetched one or more intermediate hops (and sent
+  cookies to them) before the gateway sees the result. Redirect chains are
+  therefore not enforced hop by hop; that needs Browse to expose the chain or a
+  proxy that applies the allowlist on every request.
 
 ## Profiles
 
@@ -93,10 +151,15 @@ This refactor is incomplete and is not ready for production or release.
   after.
 - A tab group is always prefixed with the run id, so a bot cannot join or name
   another run's group.
-- Every observation that reports a challenge marks the tab `blocked_human`.
-- A completed handoff marks the tab authenticated: its effective class and
-  clearance become `restricted`, so later reads and screenshots are gated as
-  `a2` even if the profile declared a lower class.
+- A structured `challenge` field in an open response, page update, or snapshot
+  marks the tab `blocked_human`. Challenge detection depends on that structured
+  field: a challenge that Browse only renders as page text or a URL is not
+  recognized.
+- A completed handoff marks the **profile** authenticated: its effective class
+  and clearance become `restricted` for every tab of that profile, including
+  tabs opened later, so reads and screenshots are gated as `a2` even if the
+  profile declared a lower class. The mark is removed when the run's ephemeral
+  profile is erased; a persistent profile stays authenticated across runs.
 - A close whose error names a missing tab is mapped to `E_TAB_GONE` and the
   session is forgotten; other post-send close failures stay ambiguous. The
   string match is a heuristic because Browse has no documented structured code.

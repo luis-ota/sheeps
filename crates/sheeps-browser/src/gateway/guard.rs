@@ -129,11 +129,17 @@ impl BrowserGateway {
             origin,
             resolved,
         } = self.resolve_target(principal, tool, &input.target, now)?;
-        // A human handoff authenticates the turn: the page now holds whatever
-        // the operator logged into, so it is treated as `Restricted` even when
-        // the profile was declared public.
+        // A human handoff authenticates the profile: the browser now holds
+        // whatever the operator logged into, so every tab of that profile is
+        // treated as `Restricted` even when the profile was declared public.
+        // The mark is inherited by tabs opened later, not only the tab that
+        // was in front of the human.
         let mut data_class = binding.as_ref().map_or(DataClass::Public, |b| b.class());
-        if session.as_ref().is_some_and(BrowserSession::authenticated) {
+        let authenticated = session.as_ref().is_some_and(BrowserSession::authenticated)
+            || binding
+                .as_ref()
+                .is_some_and(|b| self.authenticated_profiles.contains(b.id()));
+        if authenticated {
             data_class = data_class.max(DataClass::Restricted);
         }
         let class = tool.class_for(data_class).max(floor);

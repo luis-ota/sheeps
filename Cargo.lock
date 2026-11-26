@@ -1715,7 +1715,6 @@ dependencies = [
  "sha2",
  "sheeps-core",
  "thiserror 2.0.21",
- "tracing",
  "ulid",
 ]
 
