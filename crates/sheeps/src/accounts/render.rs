@@ -1,5 +1,5 @@
 use serde_json::Value;
-use sheeps_store::{AccountRecord, AdmitOutcome, WaitTicketRecord};
+use sheeps_store::{AccountLeaseRecord, AccountRecord, AdmitOutcome, WaitTicketRecord};
 
 use super::AccountCliError;
 use super::codex;
@@ -138,6 +138,23 @@ pub(super) fn render_ticket(ticket: &WaitTicketRecord) {
         println!("  next check: {wake_at_ms}");
     } else {
         println!("  next check: none");
+    }
+}
+
+pub(super) fn render_lease(lease: &AccountLeaseRecord) {
+    println!(
+        "{} · {} · {} · fencing {}",
+        crate::sanitize::text(&lease.lease_id),
+        lease.status.as_str(),
+        crate::sanitize::text(&lease.owner),
+        lease.fencing_token
+    );
+    println!("  account: {}", crate::sanitize::text(&lease.account_id));
+    println!("  run: {}", crate::sanitize::text(&lease.run_id));
+    println!("  expires: {}", lease.expires_at_ms);
+    println!("  reconciliation: {}", lease.reconciliation_state.as_str());
+    if let Some(reason) = &lease.reconciliation_reason {
+        println!("  reason: {}", crate::sanitize::text(reason));
     }
 }
 

@@ -438,6 +438,105 @@ fn exhausted_pool_waits_durably_and_coordinator_recovers_after_resume() {
 }
 
 #[test]
+fn expired_lease_requires_cli_reconcile_before_capacity_is_reused() {
+    let fixture = Fixture::new("lease-reconcile");
+    let account = add(&fixture, "primary");
+    let account_id = account["account_id"].as_str().unwrap();
+
+    let leased = fixture.run(&[
+        "accounts",
+        "route",
+        "--run-id",
+        "run-expired",
+        "--model",
+        "gpt-test",
+        "--lease-ttl-secs",
+        "1",
+        "--json",
+    ]);
+    assert_success(&leased);
+    let admission = &json(&leased)["admission"];
+    assert_eq!(admission["state"], "selected");
+    assert_eq!(admission["account_id"], account_id);
+    let lease_id = admission["lease_id"].as_str().unwrap().to_owned();
+    let fencing_token = admission["fencing_token"].as_u64().unwrap().to_string();
+
+    sleep(Duration::from_millis(1_200));
+    let before = fixture.run(&["accounts", "lease", "inspect", &lease_id, "--json"]);
+    assert_success(&before);
+    assert_eq!(json(&before)["lease"]["status"], "expired");
+
+    // Expiry is not proof the executor stopped: neither heartbeat nor a new
+    // reservation may silently reuse the still-open capacity.
+    let heartbeat = fixture.run(&[
+        "accounts",
+        "lease",
+        "heartbeat",
+        &lease_id,
+        "--fencing-token",
+        &fencing_token,
+        "--lease-ttl-secs",
+        "60",
+        "--json",
+    ]);
+    assert_eq!(heartbeat.status.code(), Some(6));
+
+    let waiting = fixture.run(&[
+        "accounts", "route", "--run-id", "run-wait", "--model", "gpt-test", "--json",
+    ]);
+    assert_success(&waiting);
+    let admission = &json(&waiting)["admission"];
+    assert_eq!(admission["state"], "waiting");
+    assert_eq!(admission["reason"], "capacity");
+    let ticket_id = admission["ticket_id"].as_str().unwrap().to_owned();
+
+    let stale_token = fixture.run(&[
+        "accounts",
+        "lease",
+        "reconcile",
+        &lease_id,
+        "--fencing-token",
+        "999999",
+        "--action",
+        "abandon",
+        "--reason",
+        "executor lost",
+        "--json",
+    ]);
+    assert_eq!(stale_token.status.code(), Some(6));
+
+    let reconciled = fixture.run(&[
+        "accounts",
+        "lease",
+        "reconcile",
+        &lease_id,
+        "--fencing-token",
+        &fencing_token,
+        "--action",
+        "abandon",
+        "--reason",
+        "executor lost",
+        "--json",
+    ]);
+    assert_success(&reconciled);
+    assert_eq!(json(&reconciled)["lease"]["status"], "reconciled");
+    assert_eq!(
+        json(&reconciled)["lease"]["reconciliation_state"],
+        "reconciled"
+    );
+
+    let tick = fixture.run(&["accounts", "coordinator", "--once", "--json"]);
+    assert_success(&tick);
+    assert_eq!(json(&tick)["processed"], 1);
+    let admitted = fixture.run(&["accounts", "wait", "inspect", &ticket_id, "--json"]);
+    assert_success(&admitted);
+    assert_eq!(json(&admitted)["ticket"]["state"], "admitted");
+    let reused = fixture.run(&["accounts", "inspect", account_id, "--json"]);
+    assert_success(&reused);
+    assert_eq!(json(&reused)["account"]["active_leases"], 1);
+}
+
+#[test]
 fn disable_and_remove_are_immediate_tombstones() {
     let fixture = Fixture::new("controls");
     let account = add(&fixture, "primary");

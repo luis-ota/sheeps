@@ -147,7 +147,7 @@ pub enum AccountAction {
         #[arg(long)]
         json: bool,
     },
-    /// release a reservation with its fencing token
+    /// release a live reservation with its fencing token
     Release {
         #[arg(long)]
         lease_id: String,
@@ -157,6 +157,11 @@ pub enum AccountAction {
         owner: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// inspect, heartbeat, or explicitly reconcile one route lease
+    Lease {
+        #[command(subcommand)]
+        action: LeaseAction,
     },
     /// inspect, pause, resume, or cancel a durable capacity wait
     Wait {
@@ -172,6 +177,57 @@ pub enum AccountAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LeaseAction {
+    /// read one lease with its derived active/expired/released/reconciled status
+    Inspect {
+        lease_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// extend a live lease; an expired lease cannot be revived
+    Heartbeat {
+        lease_id: String,
+        #[arg(long)]
+        fencing_token: u64,
+        #[arg(long, default_value_t = 900)]
+        lease_ttl_secs: i64,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// explicitly reconcile a lease and its route after loss of trust
+    Reconcile {
+        lease_id: String,
+        #[arg(long)]
+        fencing_token: u64,
+        #[arg(long, value_enum)]
+        action: LeaseReconcileArg,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LeaseReconcileArg {
+    Release,
+    Abandon,
+}
+
+impl LeaseReconcileArg {
+    pub fn as_domain(self) -> sheeps_core::accounts::LeaseReconciliationAction {
+        match self {
+            Self::Release => sheeps_core::accounts::LeaseReconciliationAction::Release,
+            Self::Abandon => sheeps_core::accounts::LeaseReconciliationAction::Abandon,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]

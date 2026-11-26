@@ -33,9 +33,12 @@ actually guarantees and what still requires qualification.
 - One canonical account probe lease plus a per-account runtime file lock shared
   by login and probes. Probe claims have generations and TTLs. Direct and
   ticket-driven probes cannot overlap for one account.
-- Transactional account leases with fencing tokens, heartbeat, TTL, immutable
-  route identity, and explicit fenced reconciliation. Expiry alone does not
-  release capacity or prove that an executor stopped.
+- Transactional account leases with fencing tokens, TTL, immutable route
+  identity, and explicit fenced reconciliation reachable from the CLI. `lease
+  inspect`, `lease heartbeat`, and `lease reconcile` are the production surface
+  for live and lost executors. Expiry alone does not release capacity or prove
+  that an executor stopped; a heartbeat only extends a live lease for its fenced
+  owner and cannot revive an expired one.
 - Durable capacity tickets are the only account scheduling source. The
   coordinator probes due accounts, persists sparse backoff after probe failure,
   preserves FIFO order with bounded batches, and reschedules continued
@@ -44,8 +47,9 @@ actually guarantees and what still requires qualification.
 - Pause, resume, and cancel use the canonical typed wait-state machine. Disable,
   remove, delayed login, and stale quota results cannot resurrect an account.
 - Unit, store, CLI, and Linux PTY tests, including disabled-login, pending-login
-  probe, concurrent probe, quota snapshot, resume/backoff, and expired-lease
-  reconciliation cases. Test fixtures are never selected by production code.
+  probe, concurrent probe, quota snapshot, resume/backoff, and an end-to-end
+  CLI case where an expired lease is reconciled before its capacity is reused.
+  Test fixtures are never selected by production code.
 
 ## CLI
 
@@ -63,6 +67,9 @@ sheeps accounts audit --account-id <account-id> --json
 
 sheeps accounts route --run-id <run-id> --model <model-id> --continuity new-thread --json
 sheeps accounts release --lease-id <lease-id> --fencing-token <token>
+sheeps accounts lease inspect <lease-id> --json
+sheeps accounts lease heartbeat <lease-id> --fencing-token <token> --lease-ttl-secs 900
+sheeps accounts lease reconcile <lease-id> --fencing-token <token> --action abandon --reason "executor lost"
 sheeps accounts wait inspect <ticket-id> --json
 sheeps accounts wait pause <ticket-id>
 sheeps accounts wait resume <ticket-id>
@@ -80,6 +87,15 @@ records a route; it does not itself start a model or claim a portable session.
 The long-running coordinator uses the same admission path after durable ticket
 wakes. Account admission does not write scheduling intents to the general
 outbox.
+
+`accounts lease heartbeat` is the production heartbeat for a long-running
+executor: the fenced owner calls it before expiry to extend the reservation.
+There is no automatic background heartbeater in this slice, so a long run must
+call it explicitly or let the lease expire and reconcile afterwards. Routes
+default to a 900-second TTL. `release` is the fast path for a live lease that
+finished normally; `reconcile --action release|abandon` records an explicit
+decision, and `abandon` is accepted only for an expired lease. An elapsed TTL
+never by itself proves that the executor stopped or frees capacity.
 
 ## Codex qualification record
 

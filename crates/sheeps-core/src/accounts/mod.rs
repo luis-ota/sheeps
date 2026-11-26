@@ -289,6 +289,17 @@ pub enum LeaseStatus {
     Reconciled,
 }
 
+impl LeaseStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::Released => "released",
+            Self::Reconciled => "reconciled",
+        }
+    }
+}
+
 /// Explicit operator/coordinator decision after a lease can no longer be trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

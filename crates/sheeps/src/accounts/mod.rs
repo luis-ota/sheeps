@@ -25,7 +25,9 @@ use sheeps_store::{AdmitRoute, ReleaseAccountLease};
 
 use crate::service::AppContext;
 
-use self::controls::{change_account_state, change_wait_state};
+use self::controls::{
+    change_account_state, change_wait_state, heartbeat_lease, inspect_lease, reconcile_lease,
+};
 use self::coordinator::run_coordinator;
 use self::enrollment::{AddAccountOptions, add_account, login_account};
 use self::probe::check_account_with_own_probe;
@@ -270,6 +272,31 @@ pub fn run(command: AccountsCommand) -> Result<(), AccountCliError> {
                 || println!("released lease {}", crate::sanitize::text(&lease_id)),
             )
         }
+        AccountAction::Lease { action } => match action {
+            cli::LeaseAction::Inspect { lease_id, json } => inspect_lease(&lease_id, json),
+            cli::LeaseAction::Heartbeat {
+                lease_id,
+                fencing_token,
+                lease_ttl_secs,
+                owner,
+                json,
+            } => heartbeat_lease(&lease_id, fencing_token, lease_ttl_secs, owner, json),
+            cli::LeaseAction::Reconcile {
+                lease_id,
+                fencing_token,
+                action,
+                reason,
+                owner,
+                json,
+            } => reconcile_lease(
+                &lease_id,
+                fencing_token,
+                action.as_domain(),
+                reason,
+                owner,
+                json,
+            ),
+        },
         AccountAction::Wait { action } => match action {
             WaitAction::Inspect { ticket_id, json } => {
                 let ticket = open_reader_if_present()?
