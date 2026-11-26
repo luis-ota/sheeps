@@ -21,7 +21,6 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 # Crates internos — composition root fica no binário `sheeps`;
 # sheeps-core NÃO depende de sheeps-herdr nem de sheeps-store.
-sheeps-browser = { path = "crates/sheeps-browser" }
 sheeps-core = { path = "crates/sheeps-core" }
 sheeps-herdr = { path = "crates/sheeps-herdr" }
 sheeps-store = { path = "crates/sheeps-store" }

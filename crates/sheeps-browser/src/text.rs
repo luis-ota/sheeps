@@ -7,6 +7,8 @@
 use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
+use std::fmt;
+
 use crate::origin::Origin;
 
 /// Trust level of third-party content.
@@ -38,6 +40,47 @@ impl Provenance {
             observed_at,
             trust: Trust::Untrusted,
         }
+    }
+}
+
+/// Sanitized page text that is deliberately opaque.
+///
+/// It has no `Display`, no `Deref`, and a `Debug` that prints only its length,
+/// so page content cannot be formatted into a prompt, a log line, or a policy
+/// string by accident. Callers must ask for the bytes explicitly.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpaqueText(String);
+
+impl OpaqueText {
+    /// Wrap already sanitized page text.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// Borrow the sanitized bytes.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Consume the wrapper.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    /// UTF-8 byte length.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the text is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for OpaqueText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OpaqueText(<{} bytes>)", self.0.len())
     }
 }
 

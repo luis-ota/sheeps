@@ -19,6 +19,8 @@ pub enum AuditDecision {
     Allowed,
     /// Allowed and notified (`a1`).
     Notified,
+    /// A human approval was consumed for this call.
+    Approved,
     /// Returned a gate to the caller.
     NeedsApproval,
     /// Refused before dispatch.
@@ -50,6 +52,10 @@ pub struct AuditEvent {
     pub origin: Option<Origin>,
     /// Page digest at decision time.
     pub page_digest: Option<ContentHash>,
+    /// HMAC of the exact operation, when an approval was consumed.
+    pub op_hash: Option<ContentHash>,
+    /// Effect or input action, when the tool has one.
+    pub action: Option<String>,
     /// Stable error code for a denial.
     pub error_code: Option<&'static str>,
     /// Bytes returned to the caller.
@@ -89,6 +95,8 @@ mod tests {
             tab_handle: None,
             origin: Some(Origin::parse("https://example.com").unwrap()),
             page_digest: Some(ContentHash::compute_bytes(b"page")),
+            op_hash: None,
+            action: None,
             error_code: None,
             bytes_out: 42,
         };

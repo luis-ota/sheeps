@@ -21,6 +21,8 @@ pub struct BrowserLimits {
     pub max_navigations_per_minute: u32,
     /// Input actions per bot per minute.
     pub max_actions_per_minute: u32,
+    /// Page text reads per bot per minute.
+    pub max_reads_per_minute: u32,
     /// Hidden text returned by `browser.read`.
     pub max_read_bytes: usize,
     /// Snapshot outline returned by `browser.find`.
@@ -45,6 +47,7 @@ impl Default for BrowserLimits {
             max_tabs_per_bot: 2,
             max_navigations_per_minute: 10,
             max_actions_per_minute: 60,
+            max_reads_per_minute: 30,
             max_read_bytes: 64 * 1024,
             max_snapshot_bytes: 64 * 1024,
             max_screenshot_bytes: 5 * 1024 * 1024,
@@ -62,6 +65,7 @@ struct BotUsage {
     window_start: Timestamp,
     navigations: u32,
     actions: u32,
+    reads: u32,
 }
 
 impl BotUsage {
@@ -70,6 +74,7 @@ impl BotUsage {
             window_start: now,
             navigations: 0,
             actions: 0,
+            reads: 0,
         }
     }
 
@@ -114,6 +119,17 @@ impl QuotaLedger {
             return Err(BrowserError::RateLimit("action"));
         }
         usage.actions += 1;
+        Ok(())
+    }
+
+    /// Check and charge one page-text read.
+    pub fn charge_read(&mut self, bot: BotId, now: Timestamp, limit: u32) -> BrowserResult<()> {
+        let usage = self.usage.entry(bot).or_insert_with(|| BotUsage::new(now));
+        usage.roll(now);
+        if usage.reads >= limit {
+            return Err(BrowserError::RateLimit("read"));
+        }
+        usage.reads += 1;
         Ok(())
     }
 
@@ -175,6 +191,7 @@ mod tests {
         let limits = BrowserLimits::default();
         assert_eq!(limits.max_tabs_per_bot, 2);
         assert_eq!(limits.max_read_bytes, 64 * 1024);
+        assert_eq!(limits.max_reads_per_minute, 30);
         assert_eq!(limits.max_screenshot_bytes, 5 * 1024 * 1024);
         assert_eq!(limits.max_upload_bytes, 50 * 1024 * 1024);
     }

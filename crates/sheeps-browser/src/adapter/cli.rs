@@ -1,26 +1,31 @@
-//! CLI adapter for Browse.
+//! CLI wire for Browse.
 //!
 //! The CLI is a diagnostic fallback and a contract surface, but not the bot
 //! path: every call is a process and carries no Sheeps authorization. The
-//! gateway still owns authorization, handles, and artifacts.
+//! gateway still owns authorization, handles, and artifacts. All adapter
+//! logic lives in [`WireAdapter`]; this file only runs processes.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sheeps_core::hash::ContentHash;
 
-use crate::adapter::{
-    AdapterAction, AdapterActionResult, AdapterCapture, AdapterOpen, AdapterPage,
-    AdapterScreenshot, AdapterSnapshot, AdapterText, AdapterWait, BrowseAdapter, BrowseStatus,
-    BrowserSummary, HandoffOutcome, ScreenshotFormat, WaitCondition, action_arguments,
-    capture_from_value, page_from_outline, page_from_value, text_value,
+use crate::adapter::wire::{
+    CALL_DEADLINE, FIXED_TEXT_EXPRESSION, Wire, WireAdapter, WireFailure, WireResult,
 };
+use crate::adapter::{indicates_tab_gone, is_public_primitive, restrict_environment};
 use crate::error::{BrowserError, BrowserResult};
 use crate::session::BrowseTab;
 
-/// The single fixed extraction used by the CLI adapter as well.
-const FIXED_TEXT_EXPRESSION: &str = "document.body ? document.body.innerText : ''";
+/// Largest stdout accepted from one command.
+const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Largest stderr kept (and never shown).
+const MAX_STDERR_BYTES: usize = 64 * 1024;
 
 /// Result of one external command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,10 +38,20 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
-/// Runner injected into the CLI adapter so tests never spawn Browse.
-pub trait CommandRunner: Send + Sync {
+/// Runner injected into the CLI wire so tests never spawn Browse.
+pub trait CommandRunner: Send + Sync + 'static {
     /// Run `program` with an exact argv.
     fn run(&self, program: &Path, args: &[String]) -> BrowserResult<CommandOutput>;
+
+    /// Run with a hard deadline. Runners without a clock ignore it.
+    fn run_within(
+        &self,
+        program: &Path,
+        args: &[String],
+        _deadline: Duration,
+    ) -> BrowserResult<CommandOutput> {
+        self.run(program, args)
+    }
 }
 
 /// Production runner using `std::process`.
@@ -45,47 +60,163 @@ pub struct SystemCommandRunner;
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &Path, args: &[String]) -> BrowserResult<CommandOutput> {
-        let output = Command::new(program)
+        self.run_within(program, args, CALL_DEADLINE)
+    }
+
+    fn run_within(
+        &self,
+        program: &Path,
+        args: &[String],
+        deadline: Duration,
+    ) -> BrowserResult<CommandOutput> {
+        let mut command = Command::new(program);
+        command
             .args(args)
-            .output()
-            .map_err(|_| BrowserError::BrowserOffline)?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        restrict_environment(&mut command);
+        // Own process group so a timeout can kill grandchildren too; a shell
+        // that spawns `sleep 5` must not keep the pipes open past the deadline.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn().map_err(|_| BrowserError::BrowserOffline)?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // Readers send their result over a channel so the parent can stop
+        // waiting at the deadline. A plain `join` would block forever when a
+        // grandchild keeps the pipe open after the child exits.
+        let (out_tx, out_rx) = mpsc::channel();
+        let (err_tx, err_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = out_tx.send(read_capped(stdout, MAX_STDOUT_BYTES));
+        });
+        thread::spawn(move || {
+            let _ = err_tx.send(read_capped(stderr, MAX_STDERR_BYTES));
+        });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if started.elapsed() >= deadline => {
+                    terminate(&mut child);
+                    break None;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(_) => {
+                    terminate(&mut child);
+                    break None;
+                }
+            }
+        };
+        let Some(status) = status else {
+            return Err(BrowserError::Timeout("command"));
+        };
+        let remaining = deadline.checked_sub(started.elapsed()).unwrap_or_default();
+        let (stdout, stdout_over) = match out_rx.recv_timeout(remaining) {
+            Ok(value) => value,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                // The child exited but a descendant still holds stdout; kill
+                // the whole group and fail at the deadline instead of hanging.
+                kill_group(child.id());
+                return Err(BrowserError::Timeout("command"));
+            }
+        };
+        let remaining = deadline.checked_sub(started.elapsed()).unwrap_or_default();
+        let (stderr, _) = match err_rx.recv_timeout(remaining) {
+            Ok(value) => value,
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                kill_group(child.id());
+                return Err(BrowserError::Timeout("command"));
+            }
+        };
+        if stdout_over {
+            return Err(BrowserError::Unavailable("cli_output"));
+        }
         Ok(CommandOutput {
-            code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: status.code(),
+            stdout,
+            stderr,
         })
     }
 }
 
-/// Browse CLI adapter.
-pub struct CliBrowseAdapter<R: CommandRunner> {
+/// Kill a process group by its leader id, even after the leader was reaped.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("kill -KILL -{pid} 2>/dev/null || true"))
+            .status();
+    }
+}
+
+/// Stop a child and everything in its process group.
+fn terminate(child: &mut std::process::Child) {
+    kill_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Read at most `cap` bytes; report whether more was available.
+fn read_capped<R: Read>(reader: Option<R>, cap: usize) -> (String, bool) {
+    let Some(mut reader) = reader else {
+        return (String::new(), false);
+    };
+    let mut buffer = Vec::new();
+    let _ = reader
+        .by_ref()
+        .take((cap as u64).saturating_add(1))
+        .read_to_end(&mut buffer);
+    let over = buffer.len() > cap;
+    buffer.truncate(cap);
+    (String::from_utf8_lossy(&buffer).into_owned(), over)
+}
+
+/// Browse CLI wire.
+pub struct CliWire<R: CommandRunner> {
     program: PathBuf,
     runner: R,
 }
 
-impl<R: CommandRunner> CliBrowseAdapter<R> {
+/// The CLI adapter is the generic adapter over [`CliWire`].
+pub type CliBrowseAdapter<R> = WireAdapter<CliWire<R>>;
+
+impl<R: CommandRunner> WireAdapter<CliWire<R>> {
     /// Build an adapter for an explicit `browse` binary.
     pub fn new(program: impl Into<PathBuf>, runner: R) -> Self {
-        Self {
+        WireAdapter::with_wire(CliWire {
             program: program.into(),
             runner,
-        }
+        })
     }
 
     /// Binary used by this adapter.
     pub fn program(&self) -> &Path {
-        &self.program
+        &self.wire().program
     }
+}
 
+impl<R: CommandRunner> CliWire<R> {
     fn execute(
         &self,
         tool: &str,
         arguments: &Value,
         output: Option<&Path>,
-        allow_internal: bool,
-    ) -> BrowserResult<Value> {
-        if !allow_internal && !is_public_tool(tool) {
-            return Err(BrowserError::Unavailable("cli_primitive"));
+        deadline: Duration,
+    ) -> WireResult<Value> {
+        // The CLI takes its arguments as argv, where every local user can read
+        // them. Any tool that carries a typed value (fill, type, press, select,
+        // drag, upload) therefore never uses this wire; the MCP wire carries
+        // them over a private pipe instead.
+        if carries_argv_secret(tool, arguments) {
+            return Err(WireFailure::before_send(BrowserError::Unavailable(
+                "cli_argv_secret",
+            )));
         }
         let mut argv = vec![tool.to_owned()];
         if let Some(path) = output {
@@ -95,23 +226,54 @@ impl<R: CommandRunner> CliBrowseAdapter<R> {
         argv.push("--json".to_owned());
         argv.push(
             serde_json::to_string(arguments)
-                .map_err(|_| BrowserError::Internal("cli_serialize"))?,
+                .map_err(|_| WireFailure::before_send(BrowserError::Internal("cli_serialize")))?,
         );
-        let result = self.runner.run(&self.program, &argv)?;
+        let result = self
+            .runner
+            .run_within(&self.program, &argv, deadline)
+            .map_err(|error| match error {
+                // The process never started.
+                BrowserError::BrowserOffline => WireFailure::before_send(error),
+                other => WireFailure::after_send(other),
+            })?;
         if result.code != Some(0) {
-            return Err(BrowserError::AdapterFailure {
-                operation: tool_static(tool),
+            // A close whose error names a missing tab is definite enough to
+            // forget the handle; every other non-zero exit stays a failure.
+            if indicates_tab_gone(&[result.stdout.as_str(), result.stderr.as_str()].concat()) {
+                return Err(WireFailure::after_send(BrowserError::TabGone));
+            }
+            return Err(WireFailure::after_send(BrowserError::AdapterFailure {
+                operation: operation_name(tool),
                 retryable: false,
-            });
+            }));
         }
-        parse_stdout(&result.stdout, tool)
+        parse_stdout(&result.stdout, tool).map_err(WireFailure::after_send)
+    }
+}
+
+impl<R: CommandRunner> Wire for CliWire<R> {
+    fn call(
+        &self,
+        primitive: &str,
+        arguments: Value,
+        output: Option<&Path>,
+        deadline: Duration,
+    ) -> WireResult<Value> {
+        if !is_public_primitive(primitive) {
+            return Err(WireFailure::before_send(BrowserError::Unavailable(
+                "cli_primitive",
+            )));
+        }
+        self.execute(primitive, &arguments, output, deadline)
     }
 
-    fn call(&self, tool: &str, arguments: Value) -> BrowserResult<Value> {
-        self.execute(tool, &arguments, None, false)
-    }
-
-    fn fixed_text(&self, tab: BrowseTab, max_chars: usize) -> BrowserResult<Value> {
+    fn fixed_text(
+        &self,
+        tab: BrowseTab,
+        max_chars: usize,
+        deadline: Duration,
+    ) -> WireResult<Value> {
+        // The one internal primitive: a fixed expression, never caller input.
         self.execute(
             "eval",
             &json!({
@@ -120,37 +282,34 @@ impl<R: CommandRunner> CliBrowseAdapter<R> {
                 "maxChars": max_chars
             }),
             None,
-            true,
+            deadline,
         )
+    }
+
+    fn supports(&self, primitive: &str) -> bool {
+        is_public_primitive(primitive)
     }
 }
 
-fn is_public_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "status"
-            | "navigate"
-            | "tabs"
-            | "snapshot"
-            | "screenshot"
-            | "wait_for"
-            | "click"
-            | "fill"
-            | "type"
-            | "press"
-            | "select"
-            | "hover"
-            | "drag"
-            | "scroll"
-            | "upload"
-            | "handoff"
-            | "network"
-            | "console"
-            | "recording"
-    )
+/// Whether a tool would place a secret or private value in argv.
+///
+/// The name list is the act surface with a value; the argument scan is defense
+/// in depth for any primitive that gains a value field later.
+fn carries_argv_secret(tool: &str, arguments: &Value) -> bool {
+    if matches!(
+        tool,
+        "fill" | "type" | "press" | "select" | "drag" | "upload"
+    ) {
+        return true;
+    }
+    arguments.as_object().is_some_and(|object| {
+        object
+            .keys()
+            .any(|key| matches!(key.as_str(), "value" | "text" | "key" | "from" | "to"))
+    })
 }
 
-fn tool_static(name: &str) -> &'static str {
+fn operation_name(name: &str) -> &'static str {
     match name {
         "status" => "status",
         "navigate" => "navigate",
@@ -163,6 +322,7 @@ fn tool_static(name: &str) -> &'static str {
         "network" => "capture_network",
         "console" => "capture_console",
         "recording" => "record",
+        "eval" => "read",
         _ => "browse",
     }
 }
@@ -181,300 +341,15 @@ fn parse_stdout(stdout: &str, tool: &str) -> BrowserResult<Value> {
         }
     }
     Err(BrowserError::AdapterFailure {
-        operation: tool_static(tool),
+        operation: operation_name(tool),
         retryable: false,
     })
-}
-
-impl<R: CommandRunner> BrowseAdapter for CliBrowseAdapter<R> {
-    fn status(&self) -> BrowserResult<BrowseStatus> {
-        let value = self.call("status", json!({}))?;
-        let browsers = value
-            .get("browsers")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        Some(BrowserSummary {
-                            id: item.get("id").and_then(Value::as_str)?.to_owned(),
-                            kind: item
-                                .get("kind")
-                                .or_else(|| item.get("browser"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("chromium")
-                                .to_owned(),
-                            connected: item
-                                .get("connected")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(BrowseStatus {
-            version: value
-                .get("version")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_owned(),
-            connected: value
-                .get("connected")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            browsers,
-            extension_protocol: value
-                .get("protocol")
-                .and_then(|protocol| protocol.as_u64().map(|value| value.to_string())),
-            next_step: value
-                .get("nextStep")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        })
-    }
-
-    fn open(&self, request: &AdapterOpen) -> BrowserResult<AdapterPage> {
-        let value = self.call(
-            "navigate",
-            json!({
-                "url": request.url,
-                "group": request.group,
-                "readOnly": request.read_only,
-                "allowedOrigins": request.allowed_origins,
-                "browser": request.profile_id
-            }),
-        )?;
-        let tab = BrowseTab::new(value.get("tab").and_then(Value::as_u64).ok_or(
-            BrowserError::AdapterFailure {
-                operation: "navigate",
-                retryable: false,
-            },
-        )? as u32);
-        Ok(page_from_value(&value, tab))
-    }
-
-    fn snapshot(&self, tab: BrowseTab, max_items: u16) -> BrowserResult<AdapterSnapshot> {
-        let value = self.call(
-            "snapshot",
-            json!({ "tab": tab.value(), "maxItems": max_items }),
-        )?;
-        let outline = value
-            .get("outline")
-            .or_else(|| value.get("snapshot"))
-            .or_else(|| value.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        Ok(AdapterSnapshot {
-            page: page_from_outline(&value, tab, &outline),
-            truncated: value
-                .get("truncated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            outline,
-        })
-    }
-
-    fn read_text(&self, tab: BrowseTab, max_bytes: usize) -> BrowserResult<AdapterText> {
-        let value = self.fixed_text(tab, max_bytes)?;
-        let text = text_value(&value);
-        Ok(AdapterText {
-            page: page_from_outline(&value, tab, &text),
-            digest: ContentHash::compute_bytes(text.as_bytes()),
-            truncated: value
-                .get("truncated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            text,
-        })
-    }
-
-    fn screenshot(
-        &self,
-        tab: BrowseTab,
-        path: &Path,
-        format: ScreenshotFormat,
-        full_page: bool,
-    ) -> BrowserResult<AdapterScreenshot> {
-        let value = self.execute(
-            "screenshot",
-            &json!({
-                "tab": tab.value(),
-                "format": format.as_str(),
-                "fullPage": full_page
-            }),
-            Some(path),
-            false,
-        )?;
-        let bytes = std::fs::read(path).map_err(|_| BrowserError::AdapterFailure {
-            operation: "screenshot",
-            retryable: false,
-        })?;
-        Ok(AdapterScreenshot {
-            page: page_from_outline(&value, tab, ""),
-            path: path.to_path_buf(),
-            bytes: bytes.len() as u64,
-            digest: ContentHash::compute_bytes(&bytes),
-        })
-    }
-
-    fn wait(
-        &self,
-        tab: BrowseTab,
-        condition: &WaitCondition,
-        timeout_ms: u64,
-    ) -> BrowserResult<AdapterWait> {
-        let mut arguments = json!({ "tab": tab.value(), "timeout": timeout_ms });
-        match condition {
-            WaitCondition::Text(text) => arguments["text"] = json!(text),
-            WaitCondition::UrlContains(url) => arguments["url"] = json!(url),
-            WaitCondition::Selector(selector) => arguments["selector"] = json!(selector),
-            WaitCondition::Load => arguments["state"] = json!("load"),
-        }
-        let value = self.call("wait_for", arguments)?;
-        Ok(AdapterWait {
-            page: page_from_outline(&value, tab, ""),
-            matched: value
-                .get("matched")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        })
-    }
-
-    fn act(&self, tab: BrowseTab, action: &AdapterAction) -> BrowserResult<AdapterActionResult> {
-        let (primitive, arguments) = action_arguments(tab, action)?;
-        let value = self.call(primitive, arguments)?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: Some(action.action.as_str().to_owned()),
-        })
-    }
-
-    fn scroll(
-        &self,
-        tab: BrowseTab,
-        delta_x: i32,
-        delta_y: i32,
-    ) -> BrowserResult<AdapterActionResult> {
-        let value = self.call(
-            "scroll",
-            json!({ "tab": tab.value(), "x": delta_x, "y": delta_y }),
-        )?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: None,
-        })
-    }
-
-    fn hover(&self, tab: BrowseTab, reference: &str) -> BrowserResult<AdapterActionResult> {
-        let value = self.call("hover", json!({ "tab": tab.value(), "target": reference }))?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: None,
-        })
-    }
-
-    fn upload(
-        &self,
-        tab: BrowseTab,
-        reference: &str,
-        path: &Path,
-    ) -> BrowserResult<AdapterActionResult> {
-        let value = self.call(
-            "upload",
-            json!({
-                "tab": tab.value(),
-                "target": reference,
-                "path": path.to_string_lossy()
-            }),
-        )?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: None,
-        })
-    }
-
-    fn handoff(
-        &self,
-        tab: BrowseTab,
-        reason: &str,
-        timeout_ms: u64,
-    ) -> BrowserResult<HandoffOutcome> {
-        let value = self.call(
-            "handoff",
-            json!({ "tab": tab.value(), "reason": reason, "timeout": timeout_ms }),
-        )?;
-        Ok(
-            match value
-                .get("status")
-                .or_else(|| value.get("outcome"))
-                .and_then(Value::as_str)
-                .unwrap_or("continued")
-            {
-                "timeout" | "timed_out" => HandoffOutcome::TimedOut,
-                "closed" | "cancelled" => HandoffOutcome::Closed,
-                _ => HandoffOutcome::Continued,
-            },
-        )
-    }
-
-    fn close_tab(&self, tab: BrowseTab) -> BrowserResult<()> {
-        let _ = self.call("tabs", json!({ "action": "close", "tab": tab.value() }))?;
-        Ok(())
-    }
-
-    fn capture_network(
-        &self,
-        tab: BrowseTab,
-        duration_ms: u64,
-        max_bytes: u64,
-    ) -> BrowserResult<AdapterCapture> {
-        let value = self.call(
-            "network",
-            json!({ "tab": tab.value(), "duration": duration_ms, "maxBytes": max_bytes }),
-        )?;
-        Ok(capture_from_value(&value))
-    }
-
-    fn capture_console(&self, tab: BrowseTab, max_bytes: u64) -> BrowserResult<AdapterCapture> {
-        let value = self.call(
-            "console",
-            json!({ "tab": tab.value(), "maxBytes": max_bytes }),
-        )?;
-        Ok(capture_from_value(&value))
-    }
-
-    fn record(
-        &self,
-        tab: BrowseTab,
-        path: &Path,
-        duration_ms: u64,
-    ) -> BrowserResult<AdapterCapture> {
-        let _ = self.execute(
-            "recording",
-            &json!({ "tab": tab.value(), "duration": duration_ms }),
-            Some(path),
-            false,
-        )?;
-        let bytes = std::fs::metadata(path)
-            .map_err(|_| BrowserError::AdapterFailure {
-                operation: "record",
-                retryable: false,
-            })?
-            .len();
-        Ok(AdapterCapture {
-            text: String::new(),
-            bytes,
-            truncated: false,
-            redactions: Vec::new(),
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::{ActAction, AdapterAction, AdapterOpen, BrowseAdapter, SensitiveString};
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone)]
@@ -513,6 +388,14 @@ mod tests {
         }
     }
 
+    struct Hanging;
+
+    impl CommandRunner for Hanging {
+        fn run(&self, _program: &Path, _args: &[String]) -> BrowserResult<CommandOutput> {
+            Err(BrowserError::Timeout("command"))
+        }
+    }
+
     #[test]
     fn open_builds_a_json_call_without_a_token() {
         let runner = FakeRunner::new(r#"{"tab":7,"url":"https://example.com","title":"T"}"#);
@@ -523,14 +406,69 @@ mod tests {
                 read_only: true,
                 group: "run".into(),
                 allowed_origins: vec!["https://example.com".into()],
-                profile_id: "ephemeral".into(),
+                browser_id: "chrome-1".into(),
             })
             .unwrap();
         assert_eq!(page.tab, BrowseTab::new(7));
         let calls = runner.calls();
         assert_eq!(calls[0][0], "navigate");
         assert!(calls[0].contains(&"--json".to_owned()));
+        assert!(calls[0].join(" ").contains("chrome-1"));
         assert!(!calls[0].join(" ").contains("relay-token"));
+    }
+
+    #[test]
+    fn value_bearing_tools_are_refused_before_argv() {
+        for action in [
+            ActAction::Fill,
+            ActAction::Type,
+            ActAction::Select,
+            ActAction::Drag,
+        ] {
+            let runner = FakeRunner::new("{}");
+            let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
+            let error = adapter
+                .act(
+                    BrowseTab::new(1),
+                    &AdapterAction {
+                        action,
+                        reference: "#field".into(),
+                        role: None,
+                        name: None,
+                        value: Some(SensitiveString::new("hunter2")),
+                        key: None,
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(
+                error,
+                BrowserError::Unavailable("cli_argv_secret"),
+                "accepted {action:?}"
+            );
+            // Nothing was spawned, so the secret never reached a process list.
+            assert!(runner.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn press_is_refused_before_argv_too() {
+        let runner = FakeRunner::new("{}");
+        let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
+        let error = adapter
+            .act(
+                BrowseTab::new(1),
+                &AdapterAction {
+                    action: ActAction::Press,
+                    reference: "#field".into(),
+                    role: None,
+                    name: None,
+                    value: None,
+                    key: Some("Enter".into()),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
+        assert!(runner.calls().is_empty());
     }
 
     #[test]
@@ -540,9 +478,13 @@ mod tests {
         let text = adapter.read_text(BrowseTab::new(2), 1_024).unwrap();
         assert_eq!(text.text, "hello");
         let calls = runner.calls();
-        assert_eq!(calls[0][0], "eval");
-        assert!(calls[0].join(" ").contains("document.body"));
-        assert!(!is_public_tool("eval"));
+        let eval = calls
+            .iter()
+            .find(|call| call.first().is_some_and(|name| name == "eval"))
+            .expect("read must call the fixed expression");
+        assert!(eval.join(" ").contains("document.body"));
+        assert!(!is_public_primitive("eval"));
+        assert!(!adapter.wire().supports("eval"));
     }
 
     #[test]
@@ -568,8 +510,116 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_click_after_spawn_is_ambiguous() {
+        let runner = FakeRunner {
+            output: CommandOutput {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            calls: Arc::new(Mutex::new(Vec::new())),
+        };
+        let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner);
+        let error = adapter
+            .act(
+                BrowseTab::new(1),
+                &AdapterAction {
+                    action: ActAction::Click,
+                    reference: "e1".into(),
+                    role: None,
+                    name: None,
+                    value: None,
+                    key: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, BrowserError::AmbiguousResult("act"));
+    }
+
+    #[test]
+    fn a_missing_binary_is_a_pre_send_failure_even_for_mutations() {
+        struct Missing;
+        impl CommandRunner for Missing {
+            fn run(&self, _program: &Path, _args: &[String]) -> BrowserResult<CommandOutput> {
+                Err(BrowserError::BrowserOffline)
+            }
+        }
+        let adapter = CliBrowseAdapter::new("/missing/browse", Missing);
+        let error = adapter.close_tab(BrowseTab::new(1)).unwrap_err();
+        assert_eq!(error, BrowserError::BrowserOffline);
+    }
+
+    #[test]
+    fn a_timed_out_mutation_is_ambiguous() {
+        let adapter = CliBrowseAdapter::new("/usr/bin/browse", Hanging);
+        let error = adapter.close_tab(BrowseTab::new(1)).unwrap_err();
+        assert_eq!(error, BrowserError::AmbiguousResult("tabs"));
+    }
+
+    #[test]
     fn stdout_with_a_log_prefix_uses_the_last_json_line() {
         let value = parse_stdout("warn: something\n{\"ok\":true}\n", "status").unwrap();
         assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn capped_reader_reports_overflow() {
+        let (text, over) = read_capped(Some(&b"abcdef"[..]), 4);
+        assert_eq!(text, "abcd");
+        assert!(over);
+        let (text, over) = read_capped(Some(&b"abc"[..]), 4);
+        assert_eq!(text, "abc");
+        assert!(!over);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_runner_kills_a_process_that_overruns_its_deadline() {
+        let started = Instant::now();
+        let error = SystemCommandRunner
+            .run_within(
+                Path::new("/bin/sh"),
+                &["-c".to_owned(), "sleep 5".to_owned()],
+                Duration::from_millis(100),
+            )
+            .unwrap_err();
+        assert_eq!(error, BrowserError::Timeout("command"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_grandchild_holding_the_pipe_cannot_exceed_the_deadline() {
+        let started = Instant::now();
+        let error = SystemCommandRunner
+            .run_within(
+                Path::new("/bin/sh"),
+                &["-c".to_owned(), "(sleep 5) & echo hi".to_owned()],
+                Duration::from_millis(200),
+            )
+            .unwrap_err();
+        assert_eq!(error, BrowserError::Timeout("command"));
+        // The child exits at once but the grandchild holds stdout; the runner
+        // must return near the deadline, never after the five-second sleep.
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_runner_does_not_leak_the_environment() {
+        // Cargo sets this variable for every test process; the child must not
+        // inherit it because it is not on the allowlist.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let output = SystemCommandRunner
+            .run_within(
+                Path::new("/bin/sh"),
+                &[
+                    "-c".to_owned(),
+                    "echo \"${CARGO_MANIFEST_DIR:-clean}\"".to_owned(),
+                ],
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(output.stdout.trim(), "clean");
     }
 }

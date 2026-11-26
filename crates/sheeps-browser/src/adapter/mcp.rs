@@ -1,24 +1,32 @@
-//! Long-lived MCP adapter for Browse.
+//! Long-lived MCP wire for Browse.
 //!
-//! The adapter owns the child process and the MCP session. The bot never sees
-//! the process, the relay token, the MCP catalog, or arbitrary `eval`. Reading
-//! text uses one fixed expression owned by this adapter.
+//! The wire owns the child process and the MCP session. The bot never sees
+//! the process, the relay token, the MCP catalog, or arbitrary `eval`. Text
+//! extraction uses one fixed expression owned by this wire. All adapter logic
+//! lives in [`WireAdapter`].
+//!
+//! The stdio channel is single-flight: a long handoff holds it. Other calls
+//! wait only until their own deadline and then fail with `E_BUSY` instead of
+//! blocking the coordinator. Multiplexing is tracked in `GAPS.md`.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sheeps_core::hash::ContentHash;
 
+use crate::adapter::wire::{
+    CALL_DEADLINE, FIXED_TEXT_EXPRESSION, Wire, WireAdapter, WireFailure, WireResult,
+};
 use crate::adapter::{
-    AdapterAction, AdapterActionResult, AdapterCapture, AdapterOpen, AdapterPage,
-    AdapterScreenshot, AdapterSnapshot, AdapterText, AdapterWait, BrowseAdapter, BrowseStatus,
-    BrowserSummary, HandoffOutcome, ScreenshotFormat, WaitCondition, action_arguments,
-    capture_from_value, content_text, page_from_outline, page_from_value, text_value,
+    REQUIRED_PRIMITIVES, content_text, indicates_tab_gone, is_public_primitive,
+    restrict_environment,
 };
 use crate::error::{BrowserError, BrowserResult};
 use crate::session::BrowseTab;
@@ -26,95 +34,73 @@ use crate::session::BrowseTab;
 /// Maximum JSON line accepted from the MCP child.
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-/// The only text extraction expression the adapter will run.
-const FIXED_TEXT_EXPRESSION: &str = "document.body ? document.body.innerText : ''";
-
-/// Tools the adapter may ask Browse for. `eval` is deliberately absent.
-const ALLOWED_PRIMITIVES: [&str; 20] = [
-    "status",
-    "navigate",
-    "tabs",
-    "snapshot",
-    "screenshot",
-    "wait_for",
-    "click",
-    "fill",
-    "type",
-    "press",
-    "select",
-    "hover",
-    "drag",
-    "scroll",
-    "upload",
-    "handoff",
-    "network",
-    "console",
-    "recording",
-    "instructions",
-];
-
-/// Primitives that must never be exposed or dispatched by a public path.
-const FORBIDDEN_PRIMITIVES: [&str; 4] = ["eval", "execute", "settings", "webmcp"];
-
-/// Minimum Browse tool surface for the gateway.
-const REQUIRED_PRIMITIVES: [&str; 16] = [
-    "status",
-    "navigate",
-    "tabs",
-    "snapshot",
-    "screenshot",
-    "wait_for",
-    "click",
-    "fill",
-    "type",
-    "press",
-    "select",
-    "hover",
-    "drag",
-    "scroll",
-    "upload",
-    "handoff",
-];
+/// Messages skipped while waiting for one response id.
+const MAX_SKIPPED_MESSAGES: usize = 128;
 
 /// A JSON-lines transport. Tests inject a scripted implementation.
-pub trait McpTransport: Send {
+///
+/// The channel is single-flight per cell: a caller that cannot take the cell
+/// before its deadline fails with `Busy` before sending. Multiplexing is not
+/// implemented and is tracked in `GAPS.md`.
+pub trait McpTransport: Send + 'static {
     /// Send one JSON line without the trailing newline requirement.
     fn send_line(&mut self, line: &str) -> BrowserResult<()>;
 
+    /// Send one JSON line before `timeout`. Transports without a clock fall
+    /// back to `send_line`; a timeout means the line may have been sent.
+    fn send_line_within(&mut self, line: &str, _timeout: Duration) -> BrowserResult<()> {
+        self.send_line(line)
+    }
+
     /// Receive one JSON line.
     fn recv_line(&mut self) -> BrowserResult<String>;
+
+    /// Receive one JSON line before `timeout`. Transports without a clock
+    /// fall back to `recv_line`.
+    fn recv_line_within(&mut self, _timeout: Duration) -> BrowserResult<String> {
+        self.recv_line()
+    }
 
     /// Close the transport and reap the child.
     fn close(&mut self) -> BrowserResult<()>;
 }
 
-/// `browse mcp` over stdio.
+enum Incoming {
+    Line(String),
+    Eof,
+    TooLarge,
+    Failed,
+}
+
+/// `browse mcp` over stdio, read by a thread so every receive has a deadline
+/// and written by a thread so every send has one too.
 pub struct StdioMcpTransport {
     child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    writer: mpsc::Sender<(String, mpsc::Sender<BrowserResult<()>>)>,
+    lines: Receiver<Incoming>,
 }
 
 impl StdioMcpTransport {
-    /// Spawn `program mcp` with the browser-cell environment.
+    /// Spawn `program mcp` with a cleared, allowlisted environment.
     ///
     /// The relay token is never read or passed here; Browse reads its own
-    /// private token file. Dangerous environment switches are removed.
+    /// private token file. Dangerous environment switches cannot leak in
+    /// because nothing outside the allowlist is inherited.
     pub fn spawn(program: &Path, args: &[String]) -> BrowserResult<Self> {
         let mut command = Command::new(program);
         command
             .args(args)
-            .env("OPENCODE_BROWSER_TOOLS", "plain")
-            .env("OPENCODE_BROWSER_AUTO_UPDATE", "off")
-            .env_remove("OPENCODE_BROWSER_ALLOW_ALL_COOKIES")
-            .env_remove("OPENCODE_BROWSER_ALLOW_ALL_STORAGE")
-            .env_remove("OPENCODE_BROWSER_ALLOW_FILE_URLS")
-            .env_remove("OPENCODE_BROWSER_ALLOW_FOREGROUND")
-            .env_remove("ALLOW_ALL_COOKIES")
-            .env_remove("ALLOW_ALL_STORAGE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        restrict_environment(&mut command);
+        // Own process group: a close or a crash must be able to kill the whole
+        // Browse tree, including helpers it spawned.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         let mut child = command.spawn().map_err(|_| BrowserError::BrowserOffline)?;
         let stdin = child
             .stdin
@@ -124,89 +110,195 @@ impl StdioMcpTransport {
             .stdout
             .take()
             .ok_or(BrowserError::Unavailable("mcp_stdout"))?;
+        let (sender, lines) = mpsc::channel();
+        thread::Builder::new()
+            .name("sheeps-browser-mcp-reader".to_owned())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let mut line = String::new();
+                    let message = match reader
+                        .by_ref()
+                        .take((MAX_LINE_BYTES as u64) + 1)
+                        .read_line(&mut line)
+                    {
+                        Ok(0) => Incoming::Eof,
+                        Ok(_) if line.len() > MAX_LINE_BYTES => Incoming::TooLarge,
+                        Ok(_) => Incoming::Line(line.trim_end().to_owned()),
+                        Err(_) => Incoming::Failed,
+                    };
+                    let stop = !matches!(message, Incoming::Line(_));
+                    if sender.send(message).is_err() || stop {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| BrowserError::Unavailable("mcp_reader"))?;
+        // Writes go through a thread too: a full pipe or a stuck child must not
+        // block the coordinator past the call deadline.
+        let (writer, jobs) = mpsc::channel::<(String, mpsc::Sender<BrowserResult<()>>)>();
+        thread::Builder::new()
+            .name("sheeps-browser-mcp-writer".to_owned())
+            .spawn(move || {
+                let mut stdin = stdin;
+                while let Ok((line, ack)) = jobs.recv() {
+                    let result = stdin
+                        .write_all(line.as_bytes())
+                        .and_then(|()| stdin.write_all(b"\n"))
+                        .and_then(|()| stdin.flush())
+                        .map_err(|_| BrowserError::BrowserOffline);
+                    let failed = result.is_err();
+                    let _ = ack.send(result);
+                    if failed {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| BrowserError::Unavailable("mcp_writer"))?;
         Ok(Self {
             child,
-            stdin,
-            stdout: BufReader::new(stdout),
+            writer,
+            lines,
         })
     }
 }
 
 impl McpTransport for StdioMcpTransport {
     fn send_line(&mut self, line: &str) -> BrowserResult<()> {
-        self.stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| self.stdin.write_all(b"\n"))
-            .and_then(|()| self.stdin.flush())
-            .map_err(|_| BrowserError::BrowserOffline)
+        self.send_line_within(line, CALL_DEADLINE)
+    }
+
+    fn send_line_within(&mut self, line: &str, timeout: Duration) -> BrowserResult<()> {
+        let (ack, result) = mpsc::channel();
+        self.writer
+            .send((line.to_owned(), ack))
+            .map_err(|_| BrowserError::BrowserOffline)?;
+        match result.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(BrowserError::Timeout("mcp_write")),
+            Err(RecvTimeoutError::Disconnected) => Err(BrowserError::BrowserOffline),
+        }
     }
 
     fn recv_line(&mut self) -> BrowserResult<String> {
-        let mut line = String::new();
-        let read = self
-            .stdout
-            .read_line(&mut line)
-            .map_err(|_| BrowserError::BrowserOffline)?;
-        if read == 0 {
-            return Err(BrowserError::BrowserOffline);
+        self.recv_line_within(CALL_DEADLINE)
+    }
+
+    fn recv_line_within(&mut self, timeout: Duration) -> BrowserResult<String> {
+        match self.lines.recv_timeout(timeout) {
+            Ok(Incoming::Line(line)) => Ok(line),
+            Ok(Incoming::TooLarge) => Err(BrowserError::Unavailable("mcp_line_too_large")),
+            Ok(Incoming::Eof | Incoming::Failed) => Err(BrowserError::BrowserOffline),
+            Err(RecvTimeoutError::Timeout) => Err(BrowserError::Timeout("mcp")),
+            Err(RecvTimeoutError::Disconnected) => Err(BrowserError::BrowserOffline),
         }
-        if line.len() > MAX_LINE_BYTES {
-            return Err(BrowserError::Unavailable("mcp_line_too_large"));
-        }
-        Ok(line.trim_end().to_owned())
     }
 
     fn close(&mut self) -> BrowserResult<()> {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        terminate(&mut self.child);
         Ok(())
     }
 }
 
 impl Drop for StdioMcpTransport {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        terminate(&mut self.child);
     }
 }
 
-/// MCP JSON-RPC client that filters the Browse catalog.
-pub struct McpBrowseAdapter<T: McpTransport> {
+/// Kill a child and everything in its process group.
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // `process_group(0)` made the child its own group leader, so the
+        // negative pid reaches the whole tree.
+        let _ = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("kill -KILL -{} 2>/dev/null || true", child.id()))
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// MCP JSON-RPC wire that filters the Browse catalog.
+pub struct McpWire<T: McpTransport> {
     transport: Mutex<T>,
     next_id: AtomicU64,
     tools: BTreeSet<String>,
     version: String,
 }
 
-impl<T: McpTransport> McpBrowseAdapter<T> {
+/// The MCP adapter is the generic adapter over [`McpWire`].
+pub type McpBrowseAdapter<T> = WireAdapter<McpWire<T>>;
+
+impl<T: McpTransport> WireAdapter<McpWire<T>> {
     /// Perform the MCP handshake and load the filtered catalog.
     pub fn connect(transport: T) -> BrowserResult<Self> {
-        let adapter = Self {
+        Ok(WireAdapter::with_wire(McpWire::connect(transport)?))
+    }
+
+    /// Filtered tool names; `eval` and friends are never present.
+    pub fn tools(&self) -> Vec<String> {
+        self.wire().tools.iter().cloned().collect()
+    }
+
+    /// Version reported during initialization.
+    pub fn version(&self) -> &str {
+        &self.wire().version
+    }
+}
+
+impl<T: McpTransport> McpWire<T> {
+    /// Handshake with a transport.
+    pub fn connect(transport: T) -> BrowserResult<Self> {
+        let mut wire = Self {
             transport: Mutex::new(transport),
             next_id: AtomicU64::new(0),
             tools: BTreeSet::new(),
             version: String::new(),
         };
-        let initialized = adapter.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {
-                    "name": "sheeps-browser",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }),
-        )?;
-        adapter.notify("notifications/initialized", json!({}))?;
-        let listed = adapter.request("tools/list", json!({}))?;
+        let initialized = wire
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "sheeps-browser",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+                CALL_DEADLINE,
+            )
+            .map_err(|failure| failure.error)?;
+        // The pinned-version policy is enforced at connect time, before the
+        // initialized notification and before any bot call.
+        let version = initialized
+            .get("serverInfo")
+            .and_then(|info| info.get("version"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if version.is_empty() {
+            return Err(BrowserError::UnsupportedVersion {
+                found: "unknown".to_owned(),
+                minimum: crate::detect::MINIMUM_VERSION.to_owned(),
+            });
+        }
+        crate::detect::check_version(&version)?;
+        wire.version = version;
+        wire.notify("notifications/initialized", json!({}))?;
+        let listed = wire
+            .request("tools/list", json!({}), CALL_DEADLINE)
+            .map_err(|failure| failure.error)?;
         let mut tools = BTreeSet::new();
         if let Some(items) = listed.get("tools").and_then(Value::as_array) {
             for item in items {
                 let Some(name) = item.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                if is_allowed_primitive(name) {
+                if is_public_primitive(name) {
                     tools.insert(name.to_owned());
                 }
             }
@@ -216,118 +308,124 @@ impl<T: McpTransport> McpBrowseAdapter<T> {
                 return Err(BrowserError::Unavailable("mcp_catalog"));
             }
         }
-        let version = initialized
-            .get("serverInfo")
-            .and_then(|info| info.get("version"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        Ok(Self {
-            transport: adapter.transport,
-            next_id: adapter.next_id,
-            tools,
-            version,
-        })
+        wire.tools = tools;
+        Ok(wire)
     }
 
-    /// Filtered tool names; `eval` and friends are never present.
-    pub fn tools(&self) -> Vec<String> {
-        self.tools.iter().cloned().collect()
+    /// Lock the channel, giving up when `deadline` passes.
+    fn lock(&self, deadline: Instant) -> WireResult<MutexGuard<'_, T>> {
+        loop {
+            match self.transport.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(poison)) => return Ok(poison.into_inner()),
+                Err(TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return Err(WireFailure::before_send(BrowserError::Busy));
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 
-    /// Version reported during initialization.
-    pub fn version(&self) -> &str {
-        &self.version
-    }
-
-    fn lock(&self) -> MutexGuard<'_, T> {
-        self.transport
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-    }
-
-    fn request(&self, method: &str, params: Value) -> BrowserResult<Value> {
+    fn request(&self, method: &str, params: Value, within: Duration) -> WireResult<Value> {
+        let deadline = Instant::now() + within;
         let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-        let message = json!({
+        let line = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params
-        });
-        let line =
-            serde_json::to_string(&message).map_err(|_| BrowserError::Internal("mcp_serialize"))?;
-        {
-            let mut transport = self.lock();
-            transport.send_line(&line)?;
-            for _ in 0..128 {
-                let response = transport.recv_line()?;
-                if response.trim().is_empty() {
-                    continue;
-                }
-                let value: Value =
-                    serde_json::from_str(&response).map_err(|_| BrowserError::AdapterFailure {
-                        operation: "mcp_json",
-                        retryable: false,
-                    })?;
-                if value.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if let Some(error) = value.get("error") {
-                    if error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .is_some_and(|message| message.contains("LEGACY_CLIENT"))
-                    {
-                        return Err(BrowserError::LegacyClient);
-                    }
-                    return Err(BrowserError::AdapterFailure {
-                        operation: method_to_static(method),
-                        retryable: false,
-                    });
-                }
-                return value
-                    .get("result")
-                    .cloned()
-                    .ok_or(BrowserError::AdapterFailure {
-                        operation: method_to_static(method),
-                        retryable: false,
-                    });
-            }
+        }))
+        .map_err(|_| WireFailure::before_send(BrowserError::Internal("mcp_serialize")))?;
+        let mut transport = self.lock(deadline)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(WireFailure::before_send(BrowserError::Timeout("mcp")));
         }
-        Err(BrowserError::AdapterFailure {
+        transport
+            .send_line_within(&line, remaining)
+            // Once a write is attempted, the request may have reached Browse
+            // even if the write reports a timeout or a broken pipe. The call is
+            // therefore always ambiguous, never safely retryable.
+            .map_err(|_| WireFailure::after_send(BrowserError::AmbiguousResult("mcp_write")))?;
+        // From here the request may have been received.
+        let failure = |error: BrowserError| WireFailure::after_send(error);
+        for _ in 0..MAX_SKIPPED_MESSAGES {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let response = transport.recv_line_within(remaining).map_err(failure)?;
+            if response.trim().is_empty() {
+                continue;
+            }
+            let value: Value = serde_json::from_str(&response).map_err(|_| {
+                failure(BrowserError::AdapterFailure {
+                    operation: "mcp_json",
+                    retryable: false,
+                })
+            })?;
+            if value.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(error) = value.get("error") {
+                if error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|message| message.contains("LEGACY_CLIENT"))
+                {
+                    return Err(failure(BrowserError::LegacyClient));
+                }
+                if indicates_tab_gone(&error.to_string()) {
+                    return Err(failure(BrowserError::TabGone));
+                }
+                return Err(failure(BrowserError::AdapterFailure {
+                    operation: method_to_static(method),
+                    retryable: false,
+                }));
+            }
+            return value.get("result").cloned().ok_or_else(|| {
+                failure(BrowserError::AdapterFailure {
+                    operation: method_to_static(method),
+                    retryable: false,
+                })
+            });
+        }
+        Err(failure(BrowserError::AdapterFailure {
             operation: method_to_static(method),
             retryable: false,
-        })
+        }))
     }
 
     fn notify(&self, method: &str, params: Value) -> BrowserResult<()> {
-        let message = json!({
+        let line = serde_json::to_string(&json!({
             "jsonrpc": "2.0",
             "method": method,
             "params": params
-        });
-        let line =
-            serde_json::to_string(&message).map_err(|_| BrowserError::Internal("mcp_serialize"))?;
-        self.lock().send_line(&line)
+        }))
+        .map_err(|_| BrowserError::Internal("mcp_serialize"))?;
+        let deadline = Instant::now() + CALL_DEADLINE;
+        let mut transport = self.lock(deadline).map_err(|failure| failure.error)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        transport.send_line_within(&line, remaining)
     }
 
-    fn call(&self, name: &str, arguments: Value) -> BrowserResult<Value> {
-        if !is_allowed_primitive(name) {
-            return Err(BrowserError::Unavailable("mcp_primitive"));
-        }
+    fn call_tool(&self, name: &str, arguments: Value, deadline: Duration) -> WireResult<Value> {
         let result = self.request(
             "tools/call",
             json!({ "name": name, "arguments": arguments }),
+            deadline,
         )?;
         if result
             .get("isError")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            return Err(BrowserError::AdapterFailure {
+            if indicates_tab_gone(&content_text(&result)) {
+                return Err(WireFailure::after_send(BrowserError::TabGone));
+            }
+            return Err(WireFailure::after_send(BrowserError::AdapterFailure {
                 operation: primitive_to_static(name),
                 retryable: false,
-            });
+            }));
         }
         if let Some(structured) = result.get("structuredContent") {
             if !structured.is_null() {
@@ -341,337 +439,57 @@ impl<T: McpTransport> McpBrowseAdapter<T> {
         Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "text": text })))
     }
 
-    /// The single fixed extraction. Not reachable from the public catalog.
-    fn fixed_text(&self, tab: BrowseTab, max_chars: usize) -> BrowserResult<Value> {
-        let result = self.request(
-            "tools/call",
-            json!({
-                "name": "eval",
-                "arguments": {
-                    "tab": tab.value(),
-                    "expression": FIXED_TEXT_EXPRESSION,
-                    "maxChars": max_chars
-                }
-            }),
-        )?;
-        let text = content_text(&result);
-        if text.is_empty() {
-            return Ok(result);
-        }
-        Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "text": text })))
+    fn tools(&self) -> &BTreeSet<String> {
+        &self.tools
     }
 }
 
-impl<T: McpTransport> BrowseAdapter for McpBrowseAdapter<T> {
-    fn status(&self) -> BrowserResult<BrowseStatus> {
-        let value = self.call("status", json!({}))?;
-        let connected = value
-            .get("connected")
-            .and_then(Value::as_bool)
-            .or_else(|| {
-                value
-                    .get("relay")
-                    .and_then(|relay| relay.get("connected"))
-                    .and_then(Value::as_bool)
-            })
-            .unwrap_or(true);
-        let browsers = value
-            .get("browsers")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        Some(BrowserSummary {
-                            id: item.get("id").and_then(Value::as_str)?.to_owned(),
-                            kind: item
-                                .get("kind")
-                                .or_else(|| item.get("browser"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("chromium")
-                                .to_owned(),
-                            connected: item
-                                .get("connected")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let version = value
-            .get("version")
-            .and_then(Value::as_str)
-            .filter(|version| !version.is_empty())
-            .unwrap_or(&self.version)
-            .to_owned();
-        Ok(BrowseStatus {
-            version,
-            connected,
-            browsers,
-            extension_protocol: value.get("protocol").and_then(|protocol| {
-                protocol
-                    .as_str()
-                    .map(str::to_owned)
-                    .or_else(|| protocol.as_u64().map(|value| value.to_string()))
-            }),
-            next_step: value
-                .get("nextStep")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        })
-    }
-
-    fn open(&self, request: &AdapterOpen) -> BrowserResult<AdapterPage> {
-        let value = self.call(
-            "navigate",
-            json!({
-                "url": request.url,
-                "group": request.group,
-                "readOnly": request.read_only,
-                "allowedOrigins": request.allowed_origins,
-                "browser": request.profile_id
-            }),
-        )?;
-        let tab = BrowseTab::new(value.get("tab").and_then(Value::as_u64).ok_or(
-            BrowserError::AdapterFailure {
-                operation: "navigate",
-                retryable: false,
-            },
-        )? as u32);
-        Ok(page_from_value(&value, tab))
-    }
-
-    fn snapshot(&self, tab: BrowseTab, max_items: u16) -> BrowserResult<AdapterSnapshot> {
-        let value = self.call(
-            "snapshot",
-            json!({ "tab": tab.value(), "maxItems": max_items }),
-        )?;
-        let outline = value
-            .get("outline")
-            .or_else(|| value.get("snapshot"))
-            .or_else(|| value.get("text"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        Ok(AdapterSnapshot {
-            page: page_from_outline(&value, tab, &outline),
-            truncated: value
-                .get("truncated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            outline,
-        })
-    }
-
-    fn read_text(&self, tab: BrowseTab, max_bytes: usize) -> BrowserResult<AdapterText> {
-        let value = self.fixed_text(tab, max_bytes)?;
-        let text = text_value(&value);
-        Ok(AdapterText {
-            page: page_from_outline(&value, tab, &text),
-            digest: ContentHash::compute_bytes(text.as_bytes()),
-            truncated: value
-                .get("truncated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            text,
-        })
-    }
-
-    fn screenshot(
+impl<T: McpTransport> Wire for McpWire<T> {
+    fn call(
         &self,
-        tab: BrowseTab,
-        path: &Path,
-        format: ScreenshotFormat,
-        full_page: bool,
-    ) -> BrowserResult<AdapterScreenshot> {
-        let value = self.call(
-            "screenshot",
-            json!({
-                "tab": tab.value(),
-                "path": path.to_string_lossy(),
-                "format": format.as_str(),
-                "fullPage": full_page
-            }),
-        )?;
-        let bytes = std::fs::read(path).map_err(|_| BrowserError::AdapterFailure {
-            operation: "screenshot",
-            retryable: false,
-        })?;
-        Ok(AdapterScreenshot {
-            page: page_from_outline(&value, tab, ""),
-            path: path.to_path_buf(),
-            bytes: bytes.len() as u64,
-            digest: ContentHash::compute_bytes(&bytes),
-        })
-    }
-
-    fn wait(
-        &self,
-        tab: BrowseTab,
-        condition: &WaitCondition,
-        timeout_ms: u64,
-    ) -> BrowserResult<AdapterWait> {
-        let mut arguments = json!({ "tab": tab.value(), "timeout": timeout_ms });
-        match condition {
-            WaitCondition::Text(text) => arguments["text"] = json!(text),
-            WaitCondition::UrlContains(url) => arguments["url"] = json!(url),
-            WaitCondition::Selector(selector) => arguments["selector"] = json!(selector),
-            WaitCondition::Load => arguments["state"] = json!("load"),
+        primitive: &str,
+        mut arguments: Value,
+        output: Option<&Path>,
+        deadline: Duration,
+    ) -> WireResult<Value> {
+        if !is_public_primitive(primitive) || !self.tools().contains(primitive) {
+            return Err(WireFailure::before_send(BrowserError::Unavailable(
+                "mcp_primitive",
+            )));
         }
-        let value = self.call("wait_for", arguments)?;
-        Ok(AdapterWait {
-            page: page_from_outline(&value, tab, ""),
-            matched: value
-                .get("matched")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-        })
+        if let (Some(path), Some(object)) = (output, arguments.as_object_mut()) {
+            object.insert("path".to_owned(), json!(path.to_string_lossy()));
+        }
+        self.call_tool(primitive, arguments, deadline)
     }
 
-    fn act(&self, tab: BrowseTab, action: &AdapterAction) -> BrowserResult<AdapterActionResult> {
-        let (primitive, arguments) = action_arguments(tab, action)?;
-        let value = self.call(primitive, arguments)?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: Some(action.action.as_str().to_owned()),
-        })
-    }
-
-    fn scroll(
+    fn fixed_text(
         &self,
         tab: BrowseTab,
-        delta_x: i32,
-        delta_y: i32,
-    ) -> BrowserResult<AdapterActionResult> {
-        let value = self.call(
-            "scroll",
-            json!({ "tab": tab.value(), "x": delta_x, "y": delta_y }),
-        )?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: None,
-        })
-    }
-
-    fn hover(&self, tab: BrowseTab, reference: &str) -> BrowserResult<AdapterActionResult> {
-        let value = self.call("hover", json!({ "tab": tab.value(), "target": reference }))?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: None,
-        })
-    }
-
-    fn upload(
-        &self,
-        tab: BrowseTab,
-        reference: &str,
-        path: &Path,
-    ) -> BrowserResult<AdapterActionResult> {
-        let value = self.call(
-            "upload",
+        max_chars: usize,
+        deadline: Duration,
+    ) -> WireResult<Value> {
+        // The one internal primitive: a fixed expression, never caller input.
+        // It goes through `call_tool` so `isError` becomes a real error and is
+        // never returned to the caller as page text.
+        self.call_tool(
+            "eval",
             json!({
                 "tab": tab.value(),
-                "target": reference,
-                "path": path.to_string_lossy()
+                "expression": FIXED_TEXT_EXPRESSION,
+                "maxChars": max_chars
             }),
-        )?;
-        Ok(AdapterActionResult {
-            page: page_from_outline(&value, tab, ""),
-            message: None,
-        })
-    }
-
-    fn handoff(
-        &self,
-        tab: BrowseTab,
-        reason: &str,
-        timeout_ms: u64,
-    ) -> BrowserResult<HandoffOutcome> {
-        let value = self.call(
-            "handoff",
-            json!({ "tab": tab.value(), "reason": reason, "timeout": timeout_ms }),
-        )?;
-        Ok(
-            match value
-                .get("status")
-                .or_else(|| value.get("outcome"))
-                .and_then(Value::as_str)
-                .unwrap_or("continued")
-            {
-                "timeout" | "timed_out" => HandoffOutcome::TimedOut,
-                "closed" | "cancelled" => HandoffOutcome::Closed,
-                _ => HandoffOutcome::Continued,
-            },
+            deadline,
         )
     }
 
-    fn close_tab(&self, tab: BrowseTab) -> BrowserResult<()> {
-        let _ = self.call("tabs", json!({ "action": "close", "tab": tab.value() }))?;
-        Ok(())
+    fn supports(&self, primitive: &str) -> bool {
+        self.tools.contains(primitive)
     }
 
-    fn capture_network(
-        &self,
-        tab: BrowseTab,
-        duration_ms: u64,
-        max_bytes: u64,
-    ) -> BrowserResult<AdapterCapture> {
-        if !self.tools.contains("network") {
-            return Err(BrowserError::Unavailable("capture_network"));
-        }
-        let value = self.call(
-            "network",
-            json!({ "tab": tab.value(), "duration": duration_ms, "maxBytes": max_bytes }),
-        )?;
-        Ok(capture_from_value(&value))
+    fn version(&self) -> String {
+        self.version.clone()
     }
-
-    fn capture_console(&self, tab: BrowseTab, max_bytes: u64) -> BrowserResult<AdapterCapture> {
-        if !self.tools.contains("console") {
-            return Err(BrowserError::Unavailable("capture_console"));
-        }
-        let value = self.call(
-            "console",
-            json!({ "tab": tab.value(), "maxBytes": max_bytes }),
-        )?;
-        Ok(capture_from_value(&value))
-    }
-
-    fn record(
-        &self,
-        tab: BrowseTab,
-        path: &Path,
-        duration_ms: u64,
-    ) -> BrowserResult<AdapterCapture> {
-        if !self.tools.contains("recording") {
-            return Err(BrowserError::Unavailable("record"));
-        }
-        let _ = self.call(
-            "recording",
-            json!({
-                "tab": tab.value(),
-                "path": path.to_string_lossy(),
-                "duration": duration_ms
-            }),
-        )?;
-        let bytes = std::fs::metadata(path)
-            .map_err(|_| BrowserError::AdapterFailure {
-                operation: "recording",
-                retryable: false,
-            })?
-            .len();
-        Ok(AdapterCapture {
-            text: String::new(),
-            bytes,
-            truncated: false,
-            redactions: Vec::new(),
-        })
-    }
-}
-
-fn is_allowed_primitive(name: &str) -> bool {
-    ALLOWED_PRIMITIVES.contains(&name) && !FORBIDDEN_PRIMITIVES.contains(&name)
 }
 
 fn method_to_static(method: &str) -> &'static str {
@@ -685,6 +503,7 @@ fn method_to_static(method: &str) -> &'static str {
 
 fn primitive_to_static(name: &str) -> &'static str {
     match name {
+        "status" => "status",
         "navigate" => "navigate",
         "snapshot" => "snapshot",
         "screenshot" => "screenshot",
@@ -710,23 +529,28 @@ fn primitive_to_static(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::{AdapterOpen, BrowseAdapter};
     use std::collections::VecDeque;
+    use std::sync::Arc;
 
     #[derive(Debug)]
     struct ScriptedTransport {
         incoming: VecDeque<String>,
+        sent: Vec<String>,
     }
 
     impl ScriptedTransport {
         fn new(incoming: Vec<&str>) -> Self {
             Self {
                 incoming: incoming.into_iter().map(str::to_owned).collect(),
+                sent: Vec::new(),
             }
         }
     }
 
     impl McpTransport for ScriptedTransport {
-        fn send_line(&mut self, _line: &str) -> BrowserResult<()> {
+        fn send_line(&mut self, line: &str) -> BrowserResult<()> {
+            self.sent.push(line.to_owned());
             Ok(())
         }
 
@@ -741,36 +565,39 @@ mod tests {
         }
     }
 
+    const HANDSHAKE: &str =
+        r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"0.1.5"}}}"#;
+
+    fn manifest(extra: &[&str]) -> String {
+        let mut names = vec![
+            "status",
+            "navigate",
+            "tabs",
+            "snapshot",
+            "screenshot",
+            "wait_for",
+            "click",
+            "fill",
+            "type",
+            "press",
+            "select",
+            "hover",
+            "drag",
+            "scroll",
+            "upload",
+            "handoff",
+        ];
+        names.extend_from_slice(extra);
+        let tools: Vec<Value> = names.iter().map(|name| json!({ "name": name })).collect();
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}}",
+            json!({ "tools": tools })
+        )
+    }
+
     fn connect() -> McpBrowseAdapter<ScriptedTransport> {
-        let manifest = json!({
-            "tools": [
-                {"name": "status"},
-                {"name": "navigate"},
-                {"name": "tabs"},
-                {"name": "snapshot"},
-                {"name": "screenshot"},
-                {"name": "wait_for"},
-                {"name": "click"},
-                {"name": "fill"},
-                {"name": "type"},
-                {"name": "press"},
-                {"name": "select"},
-                {"name": "hover"},
-                {"name": "drag"},
-                {"name": "scroll"},
-                {"name": "upload"},
-                {"name": "handoff"},
-                {"name": "eval"},
-                {"name": "execute"},
-                {"name": "settings"},
-                {"name": "webmcp"},
-                {"name": "recording"}
-            ]
-        });
-        let transport = ScriptedTransport::new(vec![
-            r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"0.1.5"}}}"#,
-            &format!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{manifest}}}"),
-        ]);
+        let listing = manifest(&["eval", "execute", "settings", "webmcp", "recording"]);
+        let transport = ScriptedTransport::new(vec![HANDSHAKE, &listing]);
         McpBrowseAdapter::connect(transport).unwrap()
     }
 
@@ -780,7 +607,7 @@ mod tests {
         let tools = adapter.tools();
         assert!(tools.contains(&"snapshot".to_owned()));
         assert!(tools.contains(&"recording".to_owned()));
-        for forbidden in FORBIDDEN_PRIMITIVES {
+        for forbidden in crate::adapter::FORBIDDEN_PRIMITIVES {
             assert!(!tools.contains(&forbidden.to_owned()));
         }
         assert_eq!(adapter.version(), "0.1.5");
@@ -788,18 +615,59 @@ mod tests {
 
     #[test]
     fn read_text_uses_the_fixed_expression_and_never_exposes_eval() {
+        let listing = manifest(&[]);
         let transport = ScriptedTransport::new(vec![
-            r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"0.1.5"}}}"#,
-            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"status"},{"name":"navigate"},{"name":"tabs"},{"name":"snapshot"},{"name":"screenshot"},{"name":"wait_for"},{"name":"click"},{"name":"fill"},{"name":"type"},{"name":"press"},{"name":"select"},{"name":"hover"},{"name":"drag"},{"name":"scroll"},{"name":"upload"},{"name":"handoff"}]}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"{\"result\":\"hello\"}"}]}}"#,
+            HANDSHAKE,
+            &listing,
+            r#"{"jsonrpc":"2.0","id":3,"result":{"url":"https://example.com","title":"t","outline":"same"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"result\":\"hello\",\"url\":\"https://example.com\",\"title\":\"t\"}"}]}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"result":{"url":"https://example.com","title":"t","outline":"same"}}"#,
         ]);
         let adapter = McpBrowseAdapter::connect(transport).unwrap();
         let text = adapter.read_text(BrowseTab::new(4), 1_024).unwrap();
         assert_eq!(text.text, "hello");
-        // The test transport is gone; inspect through a second adapter would be
-        // awkward, so the behavior is covered by the public surface: no `eval`
-        // appears in `tools()` and `read_text` succeeded.
         assert!(!adapter.tools().contains(&"eval".to_owned()));
+        assert!(!adapter.wire().supports("eval"));
+        let sent = adapter
+            .wire()
+            .transport
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .sent
+            .clone();
+        assert!(sent.iter().any(|call| call.contains("document.body")));
+        assert!(sent.iter().any(|call| call.contains("\"eval\"")));
+    }
+
+    #[test]
+    fn a_fixed_text_error_is_never_returned_as_text() {
+        let listing = manifest(&[]);
+        let transport = ScriptedTransport::new(vec![
+            HANDSHAKE,
+            &listing,
+            r#"{"jsonrpc":"2.0","id":3,"result":{"url":"https://example.com","title":"t","outline":"same"}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"result":{"isError":true,"content":[{"type":"text","text":"boom"}]}}"#,
+        ]);
+        let adapter = McpBrowseAdapter::connect(transport).unwrap();
+        let error = adapter.read_text(BrowseTab::new(4), 1_024).unwrap_err();
+        assert!(matches!(
+            error,
+            BrowserError::AdapterFailure {
+                retryable: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn eval_is_not_dispatchable_through_the_public_call() {
+        let adapter = connect();
+        let failure = adapter
+            .wire()
+            .call("eval", json!({}), None, Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(failure.error, BrowserError::Unavailable("mcp_primitive"));
+        assert!(!failure.sent);
     }
 
     #[test]
@@ -816,7 +684,7 @@ mod tests {
     #[test]
     fn missing_required_tools_fail_closed() {
         let transport = ScriptedTransport::new(vec![
-            r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"0.1.5"}}}"#,
+            HANDSHAKE,
             r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"status"}]}}"#,
         ]);
         assert_eq!(
@@ -826,17 +694,151 @@ mod tests {
     }
 
     #[test]
-    fn page_digest_changes_with_outline() {
-        let first = page_from_outline(
-            &json!({"url":"https://example.com","title":"t"}),
-            BrowseTab::new(1),
-            "a",
-        );
-        let second = page_from_outline(
-            &json!({"url":"https://example.com","title":"t"}),
-            BrowseTab::new(1),
-            "b",
-        );
-        assert_ne!(first.page_digest, second.page_digest);
+    fn open_with_an_oversized_tab_id_is_refused() {
+        let listing = manifest(&[]);
+        let transport = ScriptedTransport::new(vec![
+            HANDSHAKE,
+            &listing,
+            r#"{"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"tab":4294967303,"url":"https://example.com"}}}"#,
+        ]);
+        let adapter = McpBrowseAdapter::connect(transport).unwrap();
+        let error = adapter
+            .open(&AdapterOpen {
+                url: "https://example.com".into(),
+                read_only: true,
+                group: "run".into(),
+                allowed_origins: vec!["https://example.com".into()],
+                browser_id: "chrome".into(),
+            })
+            .unwrap_err();
+        assert!(matches!(error, BrowserError::AdapterFailure { .. }));
+    }
+
+    #[test]
+    fn a_silent_child_times_out_instead_of_hanging() {
+        struct Silent;
+        impl McpTransport for Silent {
+            fn send_line(&mut self, _line: &str) -> BrowserResult<()> {
+                Ok(())
+            }
+            fn recv_line(&mut self) -> BrowserResult<String> {
+                Err(BrowserError::Timeout("mcp"))
+            }
+            fn close(&mut self) -> BrowserResult<()> {
+                Ok(())
+            }
+        }
+        let wire = McpWire {
+            transport: Mutex::new(Silent),
+            next_id: AtomicU64::new(0),
+            tools: BTreeSet::new(),
+            version: String::new(),
+        };
+        let failure = wire
+            .request("tools/call", json!({}), Duration::from_millis(50))
+            .unwrap_err();
+        assert_eq!(failure.error, BrowserError::Timeout("mcp"));
+        assert!(failure.sent);
+    }
+
+    #[test]
+    fn a_busy_channel_fails_fast_before_sending() {
+        let wire = Arc::new(McpWire {
+            transport: Mutex::new(ScriptedTransport::new(vec![])),
+            next_id: AtomicU64::new(0),
+            tools: BTreeSet::new(),
+            version: String::new(),
+        });
+        let held = wire
+            .transport
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let failure = wire
+            .request("tools/call", json!({}), Duration::from_millis(30))
+            .unwrap_err();
+        assert_eq!(failure.error, BrowserError::Busy);
+        assert!(!failure.sent);
+        drop(held);
+    }
+
+    #[test]
+    fn connect_rejects_an_unsupported_or_missing_version() {
+        let listing = manifest(&[]);
+        let old = ScriptedTransport::new(vec![
+            r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"version":"0.0.9"}}}"#,
+            &listing,
+        ]);
+        assert!(matches!(
+            McpBrowseAdapter::connect(old).err(),
+            Some(BrowserError::UnsupportedVersion { .. })
+        ));
+        let missing = ScriptedTransport::new(vec![
+            r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{}}}"#,
+            &listing,
+        ]);
+        assert!(matches!(
+            McpBrowseAdapter::connect(missing).err(),
+            Some(BrowserError::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn a_write_timeout_is_ambiguous() {
+        struct SlowWriter;
+        impl McpTransport for SlowWriter {
+            fn send_line(&mut self, _line: &str) -> BrowserResult<()> {
+                Ok(())
+            }
+            fn send_line_within(&mut self, _line: &str, _timeout: Duration) -> BrowserResult<()> {
+                Err(BrowserError::Timeout("mcp_write"))
+            }
+            fn recv_line(&mut self) -> BrowserResult<String> {
+                Err(BrowserError::BrowserOffline)
+            }
+            fn close(&mut self) -> BrowserResult<()> {
+                Ok(())
+            }
+        }
+        let wire = McpWire {
+            transport: Mutex::new(SlowWriter),
+            next_id: AtomicU64::new(0),
+            tools: BTreeSet::new(),
+            version: String::new(),
+        };
+        let failure = wire
+            .request("tools/call", json!({}), Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(failure.error, BrowserError::AmbiguousResult("mcp_write"));
+        assert!(failure.sent);
+    }
+
+    #[test]
+    fn any_write_error_is_ambiguous_after_send() {
+        struct BrokenWriter;
+        impl McpTransport for BrokenWriter {
+            fn send_line(&mut self, _line: &str) -> BrowserResult<()> {
+                Ok(())
+            }
+            fn send_line_within(&mut self, _line: &str, _timeout: Duration) -> BrowserResult<()> {
+                Err(BrowserError::BrowserOffline)
+            }
+            fn recv_line(&mut self) -> BrowserResult<String> {
+                Err(BrowserError::BrowserOffline)
+            }
+            fn close(&mut self) -> BrowserResult<()> {
+                Ok(())
+            }
+        }
+        let wire = McpWire {
+            transport: Mutex::new(BrokenWriter),
+            next_id: AtomicU64::new(0),
+            tools: BTreeSet::new(),
+            version: String::new(),
+        };
+        let failure = wire
+            .request("tools/call", json!({}), Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(failure.error, BrowserError::AmbiguousResult("mcp_write"));
+        assert!(failure.sent);
     }
 }

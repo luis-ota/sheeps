@@ -8,6 +8,7 @@ use std::fmt;
 
 use crate::error::{BrowserError, BrowserResult};
 use crate::profile::DataClass;
+use crate::session::SessionState;
 
 /// Capataz approval class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,8 +92,6 @@ pub enum BrowserTool {
     Act,
     /// Upload an artifact into a file input.
     Upload,
-    /// Import a download with a scan.
-    Download,
     /// Ask a human to complete login, 2FA, captcha, or payment.
     Handoff,
     /// Capture redacted network metadata.
@@ -105,13 +104,11 @@ pub enum BrowserTool {
     TabsClose,
     /// Bind a persistent profile; human-only.
     ProfileBind,
-    /// Lend the pastor's browser tab; human-only.
-    PastorLend,
 }
 
 impl BrowserTool {
     /// Tools visible to a granted sheep, in catalog order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 16] = [
         Self::Status,
         Self::Open,
         Self::Read,
@@ -122,14 +119,12 @@ impl BrowserTool {
         Self::Hover,
         Self::Act,
         Self::Upload,
-        Self::Download,
         Self::Handoff,
         Self::CaptureNetwork,
         Self::CaptureConsole,
         Self::Record,
         Self::TabsClose,
         Self::ProfileBind,
-        Self::PastorLend,
     ];
 
     /// Canonical `browser.*` name.
@@ -145,14 +140,12 @@ impl BrowserTool {
             Self::Hover => "browser.hover",
             Self::Act => "browser.act",
             Self::Upload => "browser.upload",
-            Self::Download => "browser.download",
             Self::Handoff => "browser.handoff",
             Self::CaptureNetwork => "browser.capture_network",
             Self::CaptureConsole => "browser.capture_console",
             Self::Record => "browser.record",
             Self::TabsClose => "browser.tabs.close",
             Self::ProfileBind => "browser.profile.bind",
-            Self::PastorLend => "browser.pastor_lend",
         }
     }
 
@@ -165,13 +158,90 @@ impl BrowserTool {
             | Self::Screenshot
             | Self::Wait
             | Self::TabsClose => ApprovalClass::A0,
-            Self::Open | Self::Scroll | Self::Hover | Self::Handoff | Self::CaptureConsole => {
-                ApprovalClass::A1
-            }
-            Self::Act | Self::Upload | Self::Download | Self::CaptureNetwork | Self::Record => {
-                ApprovalClass::A2
-            }
-            Self::ProfileBind | Self::PastorLend => ApprovalClass::A3,
+            Self::Open | Self::Scroll | Self::Hover | Self::Handoff => ApprovalClass::A1,
+            // Console capture can expose credentials, tokens, and page data;
+            // recording and network capture always need a human. None of them
+            // is a1 "notify only".
+            Self::Act
+            | Self::Upload
+            | Self::CaptureNetwork
+            | Self::CaptureConsole
+            | Self::Record => ApprovalClass::A2,
+            Self::ProfileBind => ApprovalClass::A3,
+        }
+    }
+
+    /// Whether the tool returns page-derived content to the bot.
+    ///
+    /// `wait` counts: its match outcome is a side channel into the page.
+    pub const fn reads_content(self) -> bool {
+        matches!(
+            self,
+            Self::Read
+                | Self::Find
+                | Self::Screenshot
+                | Self::Wait
+                | Self::CaptureNetwork
+                | Self::CaptureConsole
+                | Self::Record
+        )
+    }
+
+    /// Whether the tool returns page metadata (URL, title, digest, text, or an
+    /// artifact) to the bot.
+    ///
+    /// Clearance applies to every one of these, not only to bulk text: a URL or
+    /// title from a classified page is still page data.
+    pub const fn exposes_page_metadata(self) -> bool {
+        matches!(
+            self,
+            Self::Open
+                | Self::Read
+                | Self::Find
+                | Self::Screenshot
+                | Self::Wait
+                | Self::Scroll
+                | Self::Hover
+                | Self::Act
+                | Self::Upload
+                | Self::Handoff
+                | Self::CaptureNetwork
+                | Self::CaptureConsole
+                | Self::Record
+        )
+    }
+
+    /// Whether the tool changes page or remote state and so needs a writable tab.
+    pub const fn writes(self) -> bool {
+        matches!(self, Self::Act | Self::Upload)
+    }
+
+    /// Whether the live page digest must be re-verified right before dispatch.
+    pub const fn needs_live_digest(self) -> bool {
+        matches!(
+            self,
+            Self::Read
+                | Self::Find
+                | Self::Screenshot
+                | Self::Act
+                | Self::Upload
+                | Self::CaptureNetwork
+                | Self::CaptureConsole
+                | Self::Record
+        )
+    }
+
+    /// Tool x state matrix.
+    ///
+    /// `blocked_human` allows only the human handoff itself and closing the
+    /// tab; `unknown` allows only closing it. Nothing reads or acts on a tab
+    /// whose state is not known to be safe.
+    pub const fn allowed_in(self, state: SessionState) -> bool {
+        match state {
+            SessionState::Running => true,
+            SessionState::BlockedHuman => matches!(self, Self::Handoff | Self::TabsClose),
+            SessionState::Unknown => matches!(self, Self::TabsClose),
+            SessionState::Closed => false,
         }
     }
 
@@ -180,19 +250,22 @@ impl BrowserTool {
     /// Reading a confidential profile is visible but notified (`a1`); a
     /// restricted profile escalates reads to `a2`. Classification belongs to
     /// the profile and origin, never to the model.
-    pub const fn class_for(self, data_class: DataClass) -> ApprovalClass {
-        match (self, data_class) {
-            (Self::Read | Self::Find | Self::Screenshot, DataClass::Confidential) => {
-                ApprovalClass::A1
-            }
-            (Self::Read | Self::Find | Self::Screenshot, DataClass::Restricted) => {
-                ApprovalClass::A2
-            }
-            _ => self.base_class(),
+    pub fn class_for(self, data_class: DataClass) -> ApprovalClass {
+        let base = self.base_class();
+        if !self.reads_content() {
+            return base;
+        }
+        match data_class {
+            DataClass::Confidential => base.max(ApprovalClass::A1),
+            DataClass::Restricted => base.max(ApprovalClass::A2),
+            DataClass::Public | DataClass::Internal => base,
         }
     }
 
     /// Whether the gateway may replay this tool on a retry.
+    ///
+    /// `scroll` and `hover` change page state and are deliberately excluded:
+    /// replaying a cached outcome would hide a second, real effect.
     pub const fn idempotent(self) -> bool {
         matches!(
             self,
@@ -202,8 +275,6 @@ impl BrowserTool {
                 | Self::Find
                 | Self::Screenshot
                 | Self::Wait
-                | Self::Scroll
-                | Self::Hover
                 | Self::TabsClose
         )
     }
@@ -224,14 +295,12 @@ impl BrowserTool {
             "hover" => Ok(Self::Hover),
             "act" => Ok(Self::Act),
             "upload" => Ok(Self::Upload),
-            "download" => Ok(Self::Download),
             "handoff" => Ok(Self::Handoff),
             "capture_network" => Ok(Self::CaptureNetwork),
             "capture_console" => Ok(Self::CaptureConsole),
             "record" => Ok(Self::Record),
             "tabs.close" => Ok(Self::TabsClose),
             "profile.bind" => Ok(Self::ProfileBind),
-            "pastor_lend" => Ok(Self::PastorLend),
             _ => Err(BrowserError::UnknownTool),
         }
     }
@@ -280,14 +349,12 @@ const fn description(tool: BrowserTool) -> &'static str {
         BrowserTool::Hover => "hover an element in the current tab",
         BrowserTool::Act => "click, fill, type, press, select, or drag after approval",
         BrowserTool::Upload => "upload an artifact into a file input after approval",
-        BrowserTool::Download => "import a download after approval and a scan",
         BrowserTool::Handoff => "ask a human to complete a login, 2FA, captcha, or payment",
         BrowserTool::CaptureNetwork => "capture redacted network metadata after approval",
         BrowserTool::CaptureConsole => "capture page console output",
         BrowserTool::Record => "record a short tab video after approval",
         BrowserTool::TabsClose => "close a tab owned by this run",
-        BrowserTool::ProfileBind => "bind a persistent profile; human-only",
-        BrowserTool::PastorLend => "lend the operator browser; human-only",
+        BrowserTool::ProfileBind => "bind an offered persistent profile; human-only",
     }
 }
 
@@ -324,8 +391,9 @@ mod tests {
         assert_eq!(BrowserTool::Open.base_class(), ApprovalClass::A1);
         assert_eq!(BrowserTool::Act.base_class(), ApprovalClass::A2);
         assert_eq!(BrowserTool::Upload.base_class(), ApprovalClass::A2);
+        assert_eq!(BrowserTool::CaptureConsole.base_class(), ApprovalClass::A2);
+        assert_eq!(BrowserTool::Record.base_class(), ApprovalClass::A2);
         assert_eq!(BrowserTool::ProfileBind.base_class(), ApprovalClass::A3);
-        assert_eq!(BrowserTool::PastorLend.base_class(), ApprovalClass::A3);
     }
 
     #[test]
@@ -342,6 +410,56 @@ mod tests {
             BrowserTool::Act.class_for(DataClass::Restricted),
             ApprovalClass::A2
         );
+    }
+
+    #[test]
+    fn wait_is_a_read_for_class_and_clearance() {
+        assert!(BrowserTool::Wait.reads_content());
+        assert_eq!(
+            BrowserTool::Wait.class_for(DataClass::Confidential),
+            ApprovalClass::A1
+        );
+        assert_eq!(
+            BrowserTool::Wait.class_for(DataClass::Restricted),
+            ApprovalClass::A2
+        );
+        assert_eq!(
+            BrowserTool::Wait.class_for(DataClass::Internal),
+            ApprovalClass::A0
+        );
+    }
+
+    #[test]
+    fn tool_state_matrix_blocks_everything_but_recovery() {
+        for tool in BrowserTool::ALL {
+            assert!(tool.allowed_in(SessionState::Running), "{tool}");
+            assert!(!tool.allowed_in(SessionState::Closed), "{tool}");
+            let blocked = matches!(tool, BrowserTool::Handoff | BrowserTool::TabsClose);
+            assert_eq!(
+                tool.allowed_in(SessionState::BlockedHuman),
+                blocked,
+                "{tool}"
+            );
+            let unknown = matches!(tool, BrowserTool::TabsClose);
+            assert_eq!(tool.allowed_in(SessionState::Unknown), unknown, "{tool}");
+        }
+    }
+
+    #[test]
+    fn scroll_and_hover_are_not_idempotent_but_reads_are() {
+        assert!(!BrowserTool::Scroll.idempotent());
+        assert!(!BrowserTool::Hover.idempotent());
+        assert!(!BrowserTool::Act.idempotent());
+        assert!(BrowserTool::Read.idempotent());
+        assert!(BrowserTool::Wait.idempotent());
+    }
+
+    #[test]
+    fn removed_stub_tools_are_unknown() {
+        for raw in ["browser.download", "browser.pastor_lend"] {
+            assert_eq!(BrowserTool::parse(raw), Err(BrowserError::UnknownTool));
+        }
+        assert_eq!(BrowserTool::ALL.len(), 16);
     }
 
     #[test]

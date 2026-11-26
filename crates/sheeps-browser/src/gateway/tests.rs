@@ -10,17 +10,35 @@ use ulid::Ulid;
 use super::*;
 use crate::adapter::fake::FakeBrowse;
 use crate::adapter::{ActAction, HandoffOutcome, ScreenshotFormat};
-use crate::artifact::LocalArtifacts;
-use crate::authorization::{ApprovalProof, BrowserGrant, Principal};
+use crate::artifact::{ArtifactSink, LocalArtifacts};
+use crate::authorization::{ApprovalProof, ApprovalRequest, BrowserGrant, Principal};
 use crate::class::{ApprovalClass, BrowserTool};
-use crate::origin::Origin;
+use crate::origin::{AddressResolver, Origin};
+
 use crate::profile::{DataClass, ProfileBinding, ProfileId, ProfileKind};
 use crate::protocol::*;
-use crate::session::{SequenceHandleGenerator, TabHandle};
+use crate::session::{SequenceHandleGenerator, SessionState, TabHandle};
+
+mod approvals;
+mod artifacts;
+mod basic;
+mod idempotency;
+mod lifecycle;
+mod security;
 
 #[derive(Clone, Default)]
 struct RecordingAudit(Arc<Mutex<Vec<AuditEvent>>>);
 
+/// Resolver for offline tests: every name is a public address.
+struct TestResolver;
+
+impl AddressResolver for TestResolver {
+    fn resolve(&self, _host: &str, _port: u16) -> BrowserResult<Vec<std::net::IpAddr>> {
+        Ok(vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            93, 184, 216, 34,
+        ))])
+    }
+}
 impl AuditSink for RecordingAudit {
     fn record(&mut self, event: AuditEvent) {
         self.0
@@ -63,6 +81,15 @@ fn fixture_profile(
     clearance: DataClass,
     configure: impl FnOnce(BrowserGrant) -> BrowserGrant,
 ) -> Fixture {
+    fixture_binding(class, clearance, false, configure)
+}
+
+fn fixture_binding(
+    class: DataClass,
+    clearance: DataClass,
+    read_only: bool,
+    configure: impl FnOnce(BrowserGrant) -> BrowserGrant,
+) -> Fixture {
     let browse = FakeBrowse::new();
     let root = std::env::temp_dir().join(format!("sheeps-browser-gw-{}", Ulid::new()));
     let artifacts = LocalArtifacts::new(root.clone());
@@ -75,7 +102,9 @@ fn fixture_profile(
         handles,
         Box::new(clock.clone()),
         Box::new(audit.clone()),
-    );
+        ApprovalKey::from_bytes([7_u8; 32]),
+    )
+    .with_resolver(Box::new(TestResolver));
     let bot = BotId::from_ulid(Ulid::new());
     let run = RunId::from_ulid(Ulid::new());
     let profile = ProfileBinding::new(
@@ -84,17 +113,24 @@ fn fixture_profile(
         Some(bot),
         "ws",
         class,
-        false,
+        read_only,
         false,
     )
-    .unwrap();
+    .unwrap()
+    // R1: every profile must name the browser it runs in; there is no
+    // single-browser fallback.
+    .with_browser("fake-chrome");
     gateway.register_profile(profile.clone()).unwrap();
     let grant = configure(
         BrowserGrant::empty()
             .tools(BrowserTool::ALL)
             .max_class(ApprovalClass::A3)
             .allow_origin(Origin::parse("https://example.com").unwrap())
-            .allow_profile(profile.id.clone())
+            .allow_upload_destination(
+                Origin::parse("https://example.com").unwrap(),
+                DataClass::Public,
+            )
+            .allow_profile(profile.id().clone())
             .provider_clearance(clearance),
     );
     let principal = Principal::new(bot, run, "ws", grant).unwrap();
@@ -161,390 +197,53 @@ impl Drop for Fixture {
     }
 }
 
-#[test]
-fn ungranted_tool_is_unknown_even_when_called_directly() {
-    let mut fixture = fixture_with(|grant| BrowserGrant {
-        tools: [BrowserTool::Status].into_iter().collect(),
-        ..grant
-    });
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Read(ReadRequest {
-                handle: fixture.handle.clone(),
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::UnknownTool)
-    );
-    assert!(fixture.audit.events().iter().any(|event| {
-        event.decision == AuditDecision::Denied && event.error_code == Some("E_UNKNOWN_TOOL")
-    }));
-}
-
-#[test]
-fn catalog_only_contains_granted_tools_and_never_raw_primitives() {
-    let fixture = fixture_with(|grant| BrowserGrant {
-        tools: [BrowserTool::Status, BrowserTool::Read]
-            .into_iter()
-            .collect(),
-        ..grant
-    });
-    let catalog = fixture.gateway.catalog(&fixture.principal).unwrap();
-    let names: Vec<_> = catalog.iter().map(|item| item.name.as_str()).collect();
-    assert_eq!(names, vec!["browser.read", "browser.status"]);
-    for forbidden in ["eval", "execute", "settings", "webmcp"] {
-        assert!(!names.iter().any(|name| name.contains(forbidden)));
-    }
-}
-
-#[test]
-fn open_returns_only_an_opaque_handle_and_read_is_untrusted() {
-    let mut fixture = fixture();
-    assert!(fixture.handle.as_str().starts_with("bh_"));
-    let text = fixture.read();
-    assert!(text.text.contains("example.com"));
-    assert_eq!(text.provenance.trust, crate::text::Trust::Untrusted);
-    assert!(fixture.browse.calls().contains(&"read_text".to_owned()));
-}
-
-#[test]
-fn another_bot_cannot_resolve_the_handle() {
-    let mut fixture = fixture();
-    let other_bot = BotId::from_ulid(Ulid::new());
-    let other_run = RunId::from_ulid(Ulid::new());
-    let other =
-        Principal::new(other_bot, other_run, "ws", fixture.principal.grant.clone()).unwrap();
-    assert_eq!(
-        fixture.gateway.invoke(
-            &other,
-            BrowserRequest::Read(ReadRequest {
-                handle: fixture.handle.clone(),
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::Scope)
-    );
-}
-
-#[test]
-fn act_requires_exact_approval_and_updates_the_page() {
-    let mut fixture = fixture();
-    let act = |digest| ActRequest {
-        handle: fixture.handle.clone(),
-        action: ActAction::Click,
-        reference: "e42".into(),
-        role: Some("button".into()),
-        name: Some("Send".into()),
-        value: None,
-        key: None,
-        page_digest: digest,
-        meta: RequestMeta::new(),
-    };
-    let gate = fixture
+fn approve(fixture: &mut Fixture, approval: &ApprovalRequest, step_up: bool) -> ApprovalProof {
+    fixture
         .gateway
-        .invoke(&fixture.principal, BrowserRequest::Act(act(fixture.digest)))
-        .unwrap();
-    let ToolOutcome::NeedsApproval(approval) = gate else {
-        panic!("expected approval");
-    };
-    let proof = ApprovalProof {
-        op_hash: approval.op_hash,
-        tab_handle: fixture.handle.clone(),
-        page_digest: approval.page_digest,
-        policy_version: approval.policy_version,
-        grant_version: approval.grant_version,
-        expires_at: approval.expires_at,
-        approved_by_human: true,
-        step_up: false,
-    };
-    let mut request = act(fixture.digest);
-    request.meta = RequestMeta::new().with_approval(proof);
-    let outcome = fixture
-        .gateway
-        .invoke(&fixture.principal, BrowserRequest::Act(request))
-        .unwrap();
-    let ToolOutcome::Action(action) = outcome else {
-        panic!("expected action");
-    };
-    assert_ne!(action.page_digest, fixture.digest);
-    assert_eq!(
-        fixture
-            .gateway
-            .invoke(&fixture.principal, BrowserRequest::Act(act(fixture.digest))),
-        Err(BrowserError::Conflict)
-    );
-}
-
-#[test]
-fn read_only_profile_refuses_act_before_the_gate() {
-    let mut fixture = fixture();
-    let open = match fixture
-        .gateway
-        .invoke(
-            &fixture.principal,
-            BrowserRequest::Open(OpenRequest {
-                url: "https://example.com".into(),
-                read_only: true,
-                group: None,
-                profile_id: None,
-                meta: RequestMeta::new(),
-            }),
-        )
-        .unwrap()
-    {
-        ToolOutcome::Opened(opened) => opened,
-        other => panic!("expected open, got {other:?}"),
-    };
-    let outcome = fixture.gateway.invoke(
-        &fixture.principal,
-        BrowserRequest::Act(ActRequest {
-            handle: open.handle,
-            action: ActAction::Click,
-            reference: "e1".into(),
-            role: None,
-            name: None,
-            value: None,
-            key: None,
-            page_digest: open.page_digest,
-            meta: RequestMeta::new(),
-        }),
-    );
-    assert_eq!(outcome, Err(BrowserError::ReadOnly));
-}
-
-#[test]
-fn a_new_origin_requires_approval_and_is_denied_without_it() {
-    let mut fixture = fixture_with(|grant| BrowserGrant {
-        allow_new_origins: true,
-        ..grant
-    });
-    let outcome = fixture
-        .gateway
-        .invoke(
-            &fixture.principal,
-            BrowserRequest::Open(OpenRequest {
-                url: "https://other.example".into(),
-                read_only: true,
-                group: None,
-                profile_id: None,
-                meta: RequestMeta::new(),
-            }),
+        .record_human_approval(
+            fixture.principal.bot_id,
+            fixture.principal.run_id,
+            approval.op_hash,
+            step_up,
         )
         .unwrap();
-    assert!(matches!(outcome, ToolOutcome::NeedsApproval(_)));
-
-    let mut denied = fixture_with(|grant| BrowserGrant {
-        allow_new_origins: false,
-        ..grant
-    });
-    assert_eq!(
-        denied.gateway.invoke(
-            &denied.principal,
-            BrowserRequest::Open(OpenRequest {
-                url: "https://other.example".into(),
-                read_only: true,
-                group: None,
-                profile_id: None,
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::DeniedOrigin("https://other.example".into()))
-    );
-}
-
-#[test]
-fn screenshot_returns_only_a_receipt() {
-    let mut fixture = fixture();
-    let outcome = fixture
-        .gateway
-        .invoke(
-            &fixture.principal,
-            BrowserRequest::Screenshot(ScreenshotRequest {
-                handle: fixture.handle.clone(),
-                artifact_id: "shot-1".into(),
-                format: ScreenshotFormat::Jpeg,
-                full_page: false,
-                meta: RequestMeta::new(),
-            }),
-        )
-        .unwrap();
-    let ToolOutcome::Screenshot(receipt) = outcome else {
-        panic!("expected screenshot");
-    };
-    assert_eq!(receipt.artifact_id, "shot-1");
-    assert!(receipt.size_bytes > 0);
-}
-
-#[test]
-fn upload_without_a_stored_artifact_is_refused() {
-    let mut fixture = fixture();
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Upload(UploadRequest {
-                handle: fixture.handle.clone(),
-                reference: "input".into(),
-                artifact_id: "missing".into(),
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::ArtifactDenied("missing"))
-    );
-}
-
-#[test]
-fn restricted_read_requires_clearance() {
-    let mut fixture = fixture_profile(DataClass::Restricted, DataClass::Public, |grant| grant);
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Read(ReadRequest {
-                handle: fixture.handle.clone(),
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::DataClearance)
-    );
-}
-
-#[test]
-fn offline_browse_fails_closed() {
-    let mut fixture = fixture();
-    fixture.browse.set_offline(true);
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Read(ReadRequest {
-                handle: fixture.handle.clone(),
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::BrowserOffline)
-    );
-}
-
-#[test]
-fn idempotent_read_returns_the_cached_outcome() {
-    let mut fixture = fixture();
-    let request = || {
-        BrowserRequest::Read(ReadRequest {
-            handle: fixture.handle.clone(),
-            meta: RequestMeta::new().with_key("read-1"),
-        })
-    };
-    let first = fixture
-        .gateway
-        .invoke(&fixture.principal, request())
-        .unwrap();
-    let calls = fixture.browse.calls().len();
-    let second = fixture
-        .gateway
-        .invoke(&fixture.principal, request())
-        .unwrap();
-    assert_eq!(first, second);
-    assert_eq!(fixture.browse.calls().len(), calls);
-}
-
-#[test]
-fn handoff_timeout_is_unknown_not_success() {
-    let mut fixture = fixture();
-    fixture.browse.set_handoff(HandoffOutcome::TimedOut);
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Handoff(HandoffRequest {
-                handle: fixture.handle.clone(),
-                reason: "login".into(),
-                timeout_ms: 1_000,
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::HandoffTimeout)
-    );
-}
-
-#[test]
-fn tab_quota_is_enforced() {
-    let mut fixture = fixture();
-    fixture.gateway.limits = BrowserLimits {
-        max_tabs_per_bot: 1,
-        ..BrowserLimits::default()
-    };
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Open(OpenRequest {
-                url: "https://example.com/second".into(),
-                read_only: true,
-                group: None,
-                profile_id: None,
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::Quota("tabs"))
-    );
-}
-
-#[test]
-fn a3_profile_bind_requires_step_up() {
-    let mut fixture = fixture_with(|grant| BrowserGrant {
-        tools: [BrowserTool::ProfileBind].into_iter().collect(),
-        ..grant
-    });
-    let binding = ProfileBinding::new(
-        ProfileId::for_bot(fixture.principal.bot_id),
-        ProfileKind::Bot,
-        Some(fixture.principal.bot_id),
-        "ws",
-        DataClass::Internal,
-        false,
-        true,
-    )
-    .unwrap();
-    let mut grant = fixture.principal.grant.clone();
-    grant.tools.insert(BrowserTool::ProfileBind);
-    grant.profiles.insert(binding.id.clone());
-    fixture.principal.grant = grant;
-    let request = || {
-        BrowserRequest::ProfileBind(ProfileBindRequest {
-            profile: binding.clone(),
-            meta: RequestMeta::new(),
-        })
-    };
-    let gate = fixture
-        .gateway
-        .invoke(&fixture.principal, request())
-        .unwrap();
-    let ToolOutcome::NeedsApproval(approval) = gate else {
-        panic!("expected approval");
-    };
-    let proof = ApprovalProof {
+    ApprovalProof {
         op_hash: approval.op_hash,
         tab_handle: approval
             .tab_handle
-            .unwrap_or_else(|| TabHandle::from_u128(1)),
+            .clone()
+            .unwrap_or_else(|| fixture.handle.clone()),
         page_digest: approval.page_digest,
         policy_version: approval.policy_version,
         grant_version: approval.grant_version,
         expires_at: approval.expires_at,
         approved_by_human: true,
-        step_up: false,
-    };
-    let mut retry = request();
-    if let BrowserRequest::ProfileBind(request) = &mut retry {
-        request.meta = RequestMeta::new().with_approval(proof);
+        step_up,
     }
-    assert_eq!(
-        fixture.gateway.invoke(&fixture.principal, retry),
-        Err(BrowserError::ApprovalMismatch)
-    );
 }
 
-#[test]
-fn expired_approval_is_refused() {
-    let mut fixture = fixture();
-    let act = |digest| ActRequest {
+fn with_proof(request: BrowserRequest, proof: ApprovalProof) -> BrowserRequest {
+    let mut request = request;
+    match &mut request {
+        BrowserRequest::Act(act) => act.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Upload(upload) => upload.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::ProfileBind(bind) => bind.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Open(open) => open.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Record(record) => record.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Read(read) => read.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Find(find) => find.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Screenshot(shot) => shot.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Wait(wait) => wait.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::CaptureNetwork(capture) => {
+            capture.meta = RequestMeta::new().with_approval(proof);
+        }
+        _ => panic!("tool does not take an approval in tests"),
+    }
+    request
+}
+
+fn act_request(fixture: &Fixture, digest: ContentHash) -> BrowserRequest {
+    BrowserRequest::Act(ActRequest {
         handle: fixture.handle.clone(),
         action: ActAction::Click,
         reference: "e42".into(),
@@ -554,61 +253,38 @@ fn expired_approval_is_refused() {
         key: None,
         page_digest: digest,
         meta: RequestMeta::new(),
-    };
-    let gate = fixture
-        .gateway
-        .invoke(&fixture.principal, BrowserRequest::Act(act(fixture.digest)))
-        .unwrap();
-    let ToolOutcome::NeedsApproval(approval) = gate else {
-        panic!("expected approval");
-    };
-    let proof = ApprovalProof {
-        op_hash: approval.op_hash,
-        tab_handle: fixture.handle.clone(),
-        page_digest: approval.page_digest,
-        policy_version: approval.policy_version,
-        grant_version: approval.grant_version,
-        expires_at: approval.expires_at,
-        approved_by_human: true,
-        step_up: false,
-    };
-    fixture
-        .clock
-        .advance(BrowserLimits::default().approval_ttl_ms + 1_000);
-    let mut request = act(fixture.digest);
-    request.meta = RequestMeta::new().with_approval(proof);
-    assert_eq!(
-        fixture
-            .gateway
-            .invoke(&fixture.principal, BrowserRequest::Act(request)),
-        Err(BrowserError::ApprovalExpired)
-    );
+    })
 }
 
-#[test]
-fn close_releases_the_browse_tab_and_the_handle() {
-    let mut fixture = fixture();
-    assert_eq!(fixture.browse.tab_count(), 1);
-    let closed = fixture
-        .gateway
-        .invoke(
-            &fixture.principal,
-            BrowserRequest::TabsClose(TabsCloseRequest {
-                handle: fixture.handle.clone(),
-                meta: RequestMeta::new(),
-            }),
-        )
-        .unwrap();
-    assert_eq!(closed, ToolOutcome::Closed(fixture.handle.clone()));
-    assert_eq!(fixture.browse.tab_count(), 0);
-    assert_eq!(
-        fixture.gateway.invoke(
-            &fixture.principal,
-            BrowserRequest::Read(ReadRequest {
-                handle: fixture.handle.clone(),
-                meta: RequestMeta::new(),
-            })
-        ),
-        Err(BrowserError::TabGone)
-    );
+fn upload_request(fixture: &Fixture, artifact: &str) -> BrowserRequest {
+    BrowserRequest::Upload(UploadRequest {
+        handle: fixture.handle.clone(),
+        reference: "input".into(),
+        artifact_id: artifact.into(),
+        meta: RequestMeta::new(),
+    })
+}
+
+fn read_request(fixture: &Fixture) -> BrowserRequest {
+    BrowserRequest::Read(ReadRequest {
+        handle: fixture.handle.clone(),
+        meta: RequestMeta::new(),
+    })
+}
+
+fn commit_artifact(fixture: &Fixture, id: &str, bytes: &[u8], class: DataClass) {
+    let mut store = LocalArtifacts::new(fixture.root.clone());
+    let run = fixture.principal.run_id;
+    let path = store.stage_path(run, id, "png").unwrap();
+    fs::write(&path, bytes).unwrap();
+    store.commit(run, id, &path, 1_024, class).unwrap();
+}
+
+fn stored_content(fixture: &Fixture, id: &str) -> std::path::PathBuf {
+    fixture
+        .root
+        .join("store")
+        .join(fixture.principal.run_id.to_string())
+        .join(id)
+        .join("content")
 }

@@ -4,7 +4,7 @@
 //! checked outside the bot sandbox. A missing tool is absent from the catalog
 //! and a direct call is still `E_UNKNOWN_TOOL`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sheeps_core::hash::ContentHash;
 use sheeps_core::ids::{BotId, RunId};
@@ -65,6 +65,12 @@ pub struct BrowserGrant {
     pub provider_clearance: DataClass,
     /// Whether a new origin may be approved inside the run.
     pub allow_new_origins: bool,
+    /// Highest artifact class this grant may upload to a page. Artifacts
+    /// above it need an explicit destination policy and are refused.
+    pub upload_clearance: DataClass,
+    /// Per-destination upload policy. A destination absent here refuses every
+    /// upload, whatever `upload_clearance` says.
+    pub upload_destinations: BTreeMap<Origin, DataClass>,
     /// Monotonic grant version used in approvals.
     pub version: u64,
 }
@@ -79,6 +85,8 @@ impl BrowserGrant {
             profiles: BTreeSet::new(),
             provider_clearance: DataClass::Public,
             allow_new_origins: false,
+            upload_clearance: DataClass::Public,
+            upload_destinations: BTreeMap::new(),
             version: 1,
         }
     }
@@ -117,6 +125,25 @@ impl BrowserGrant {
     pub const fn allow_new_origins(mut self, allowed: bool) -> Self {
         self.allow_new_origins = allowed;
         self
+    }
+
+    /// Set the highest artifact class that may be uploaded.
+    pub const fn upload_clearance(mut self, class: DataClass) -> Self {
+        self.upload_clearance = class;
+        self
+    }
+
+    /// Allow uploads to one origin, up to `class`.
+    pub fn allow_upload_destination(mut self, origin: Origin, class: DataClass) -> Self {
+        self.upload_destinations.insert(origin, class);
+        self
+    }
+
+    /// Whether an artifact of `class` may be uploaded to `origin`.
+    pub fn allows_upload_destination(&self, origin: &Origin, class: DataClass) -> bool {
+        self.upload_destinations
+            .get(origin)
+            .is_some_and(|allowed| class <= *allowed)
     }
 
     /// Set the grant version used by approval binding.
@@ -169,6 +196,38 @@ impl ApprovalProof {
     }
 }
 
+/// Human-readable, sanitized description of what is being approved.
+///
+/// It never carries typed values or page text beyond a short, sanitized
+/// accessible name; a typed value appears only as a short digest.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovalSummary {
+    /// One line shown first, e.g. `click "Send" on https://example.com`.
+    pub headline: String,
+    /// Ordered label/value pairs.
+    pub details: Vec<(String, String)>,
+}
+
+impl ApprovalSummary {
+    /// Start a summary with a sanitized headline.
+    pub fn new(headline: &str) -> Self {
+        Self {
+            headline: clean(headline),
+            details: Vec::new(),
+        }
+    }
+
+    /// Append one sanitized detail.
+    pub fn detail(mut self, label: &str, value: &str) -> Self {
+        self.details.push((clean(label), clean(value)));
+        self
+    }
+}
+
+fn clean(raw: &str) -> String {
+    crate::text::sanitize_text(raw, 256).text
+}
+
 /// Gate returned to the caller when a human decision is required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequest {
@@ -190,8 +249,10 @@ pub struct ApprovalRequest {
     pub policy_version: u64,
     /// Grant version.
     pub grant_version: u64,
-    /// Expiry of the requested decision.
+    /// Expiry of the requested decision. Fixed when first issued.
     pub expires_at: Timestamp,
+    /// What a human reads before deciding.
+    pub summary: ApprovalSummary,
 }
 
 impl ApprovalRequest {
@@ -204,6 +265,7 @@ impl ApprovalRequest {
             || proof.page_digest != self.page_digest
             || proof.policy_version != self.policy_version
             || proof.grant_version != self.grant_version
+            || proof.expires_at != self.expires_at
         {
             return Err(BrowserError::ApprovalMismatch);
         }
@@ -242,6 +304,7 @@ mod tests {
             policy_version: 3,
             grant_version: 2,
             expires_at: now.checked_add(1_000).unwrap(),
+            summary: ApprovalSummary::new("click Send"),
         }
     }
 
@@ -287,6 +350,26 @@ mod tests {
             request.verify(&proof(&request), Timestamp::from_millis(2_000)),
             Err(BrowserError::ApprovalExpired)
         );
+    }
+
+    #[test]
+    fn proof_must_carry_the_original_expiry() {
+        let now = Timestamp::from_millis(10);
+        let request = request(now);
+        let mut stretched = proof(&request);
+        stretched.expires_at = now.checked_add(10_000_000).unwrap();
+        assert_eq!(
+            request.verify(&stretched, now),
+            Err(BrowserError::ApprovalMismatch)
+        );
+    }
+
+    #[test]
+    fn summary_is_sanitized() {
+        let summary = ApprovalSummary::new("click\u{1b}[31m Send\u{202e}")
+            .detail("origin", "https://example.com\u{7}");
+        assert_eq!(summary.headline, "click Send");
+        assert_eq!(summary.details[0].1, "https://example.com");
     }
 
     #[test]

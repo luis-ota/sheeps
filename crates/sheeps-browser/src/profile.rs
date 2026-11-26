@@ -1,8 +1,11 @@
-//! Browser profiles: the cookie boundary and the per-run ephemeral default.
+//! Browser profiles: identity binding and the per-run ephemeral directory.
 //!
 //! Tabs inside one profile share cookies, storage, and sessions. A profile is
-//! therefore bound to exactly one bot and one workspace, and the default for a
-//! run is a fresh ephemeral profile that is erased when the run ends.
+//! therefore bound to exactly one bot and one workspace, and a run has a fresh
+//! ephemeral directory that is erased when the run ends.
+//!
+//! Gap (see `GAPS.md`): the directory is created and erased here, but Browse
+//! never receives it, so browser-level profile isolation is not enforced yet.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -76,6 +79,18 @@ pub enum ProfileKind {
     Pastor,
 }
 
+impl ProfileKind {
+    /// Stable name used in audit and approval hashing.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EphemeralRun => "ephemeral_run",
+            Self::WorkspacePublic => "workspace_public",
+            Self::Bot => "bot",
+            Self::Pastor => "pastor",
+        }
+    }
+}
+
 /// Data classification of a profile and its origins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DataClass {
@@ -99,28 +114,76 @@ impl DataClass {
             Self::Restricted => "restricted",
         }
     }
+
+    /// Parse a stable name; unknown names are not a class.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "public" => Some(Self::Public),
+            "internal" => Some(Self::Internal),
+            "confidential" => Some(Self::Confidential),
+            "restricted" => Some(Self::Restricted),
+            _ => None,
+        }
+    }
 }
 
 /// Binding of a profile to one bot and one workspace.
+///
+/// Fields are read through accessors so a caller cannot mutate a live binding
+/// after it is registered or bound into an approval hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileBinding {
-    /// Profile identity.
-    pub id: ProfileId,
-    /// Lifecycle kind.
-    pub kind: ProfileKind,
-    /// Owning bot; the pastor profile has no bot owner.
-    pub bot_id: Option<BotId>,
-    /// Workspace that may use the profile.
-    pub workspace_id: String,
-    /// Data classification.
-    pub class: DataClass,
-    /// Whether write actions are refused.
-    pub read_only: bool,
-    /// Whether cookies and storage are encrypted at rest.
-    pub encrypted: bool,
+    id: ProfileId,
+    kind: ProfileKind,
+    bot_id: Option<BotId>,
+    workspace_id: String,
+    class: DataClass,
+    read_only: bool,
+    encrypted: bool,
+    browser_id: Option<String>,
 }
 
 impl ProfileBinding {
+    /// Profile identity.
+    pub fn id(&self) -> &ProfileId {
+        &self.id
+    }
+
+    /// Lifecycle kind.
+    pub const fn kind(&self) -> ProfileKind {
+        self.kind
+    }
+
+    /// Owning bot; the pastor profile has no bot owner.
+    pub const fn bot_id(&self) -> Option<BotId> {
+        self.bot_id
+    }
+
+    /// Workspace that may use the profile.
+    pub fn workspace_id(&self) -> &str {
+        &self.workspace_id
+    }
+
+    /// Data classification.
+    pub const fn class(&self) -> DataClass {
+        self.class
+    }
+
+    /// Whether write actions are refused.
+    pub const fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Whether cookies and storage are encrypted at rest.
+    pub const fn encrypted(&self) -> bool {
+        self.encrypted
+    }
+
+    /// Browse browser id this profile maps to; checked against live status.
+    pub fn browser_id(&self) -> Option<&str> {
+        self.browser_id.as_deref()
+    }
+
     /// Create a binding and enforce the profile invariants.
     pub fn new(
         id: ProfileId,
@@ -158,6 +221,13 @@ impl ProfileBinding {
                 }
             }
         }
+        // The operator's real browser is always the most restricted class,
+        // whatever the caller passed.
+        let class = if kind == ProfileKind::Pastor {
+            DataClass::Restricted
+        } else {
+            class
+        };
         Ok(Self {
             id,
             kind,
@@ -166,6 +236,27 @@ impl ProfileBinding {
             class,
             read_only,
             encrypted,
+            browser_id: None,
+        })
+    }
+
+    /// Pin the Browse browser id this profile must run in.
+    pub fn with_browser(mut self, browser_id: impl Into<String>) -> Self {
+        self.browser_id = Some(browser_id.into());
+        self
+    }
+
+    /// Structured form bound into approval hashes.
+    pub(crate) fn canonical(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id.as_str(),
+            "kind": self.kind.as_str(),
+            "bot": self.bot_id.map(|bot| bot.to_string()),
+            "workspace": self.workspace_id,
+            "class": self.class.as_str(),
+            "read_only": self.read_only,
+            "encrypted": self.encrypted,
+            "browser": self.browser_id,
         })
     }
 
@@ -210,6 +301,11 @@ impl ProfileRegistry {
             return Err(BrowserError::ProfileDenied);
         }
         Ok(binding.clone())
+    }
+
+    /// Remove a binding; returns it when it existed.
+    pub fn remove(&mut self, profile: &ProfileId) -> Option<ProfileBinding> {
+        self.profiles.remove(profile)
     }
 
     /// Read a binding without an ownership check (coordinator-only).
@@ -292,8 +388,21 @@ pub fn open_ephemeral(
     workspace_id: &str,
     class: DataClass,
 ) -> BrowserResult<EphemeralProfile> {
+    let id = ProfileId::for_run(run);
+    // Opening the same run twice is idempotent. The second call must never
+    // recreate or erase the directory owned by the first binding.
+    if let Some(existing) = registry.get(&id) {
+        if existing.kind() != ProfileKind::EphemeralRun || !existing.belongs_to(bot, workspace_id) {
+            return Err(BrowserError::ProfileDenied);
+        }
+        let directory = files.create(&id)?;
+        return Ok(EphemeralProfile {
+            binding: existing.clone(),
+            directory,
+        });
+    }
     let binding = ProfileBinding::new(
-        ProfileId::for_run(run),
+        id,
         ProfileKind::EphemeralRun,
         Some(bot),
         workspace_id,
@@ -421,6 +530,30 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_same_run_twice_keeps_the_original_profile() {
+        let (bot, run) = ids();
+        let root = unique_root();
+        let files = ProfileFiles::new(root.clone());
+        let mut registry = ProfileRegistry::default();
+        let first =
+            open_ephemeral(&files, &mut registry, bot, run, "ws", DataClass::Public).unwrap();
+        let second =
+            open_ephemeral(&files, &mut registry, bot, run, "ws", DataClass::Public).unwrap();
+        assert_eq!(first.binding, second.binding);
+        assert_eq!(registry.len(), 1);
+        assert!(second.directory.is_dir());
+        // A different bot cannot take over the run's profile.
+        let other = BotId::from_ulid(Ulid::new());
+        assert_eq!(
+            open_ephemeral(&files, &mut registry, other, run, "ws", DataClass::Public),
+            Err(BrowserError::ProfileDenied)
+        );
+        close_ephemeral(&files, &mut registry, &first.binding.id).unwrap();
+        assert!(!first.directory.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn ephemeral_profile_is_created_and_erased() {
         let (bot, run) = ids();
         let root = unique_root();
@@ -464,5 +597,21 @@ mod tests {
         )
         .unwrap();
         assert!(binding.belongs_to(bot, "ws"));
+    }
+
+    #[test]
+    fn a_pastor_profile_is_always_restricted() {
+        let binding = ProfileBinding::new(
+            ProfileId::pastor(),
+            ProfileKind::Pastor,
+            None,
+            "ws",
+            DataClass::Public,
+            true,
+            false,
+        )
+        .unwrap();
+        // Whatever the caller passed, the real browser stays restricted.
+        assert_eq!(binding.class(), DataClass::Restricted);
     }
 }

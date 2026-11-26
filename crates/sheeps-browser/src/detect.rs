@@ -132,7 +132,12 @@ pub fn check_version(raw: &str) -> BrowserResult<VersionVerdict> {
     if version.major == 0 && version.minor == 1 {
         return Ok(VersionVerdict::NewerInSeries);
     }
-    Ok(VersionVerdict::Untested)
+    // A minor or major outside the tested series has no contract coverage; the
+    // gateway refuses it instead of trusting an unknown wire contract.
+    Err(BrowserError::UnsupportedVersion {
+        found: version.to_string(),
+        minimum: MINIMUM_VERSION.to_owned(),
+    })
 }
 
 /// Read-only detector for tests and local diagnostics.
@@ -210,7 +215,15 @@ mod tests {
             check_version("0.1.6").unwrap(),
             VersionVerdict::NewerInSeries
         );
-        assert_eq!(check_version("0.2.0").unwrap(), VersionVerdict::Untested);
+        // Outside the tested series: refused, never accepted as `Untested`.
+        assert!(matches!(
+            check_version("0.2.0"),
+            Err(BrowserError::UnsupportedVersion { .. })
+        ));
+        assert!(matches!(
+            check_version("1.0.0"),
+            Err(BrowserError::UnsupportedVersion { .. })
+        ));
         assert!(matches!(
             check_version("0.1.4"),
             Err(BrowserError::UnsupportedVersion { .. })

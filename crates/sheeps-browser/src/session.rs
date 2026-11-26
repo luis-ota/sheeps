@@ -5,6 +5,7 @@
 //! another bot's tab and a handle from one run cannot leak across runs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
@@ -101,11 +102,18 @@ pub struct BrowserSession {
     pub(crate) run_id: RunId,
     pub(crate) workspace_id: String,
     pub(crate) group: String,
+    /// Browser id this tab was opened in; every later observation must match.
+    pub(crate) browser_id: String,
     pub(crate) read_only: bool,
     pub(crate) allowed_origins: BTreeSet<Origin>,
+    pub(crate) resolved_origin: Origin,
+    pub(crate) resolved_addresses: Vec<IpAddr>,
     pub(crate) page: Option<PageUrl>,
     pub(crate) page_digest: Option<sheeps_core::hash::ContentHash>,
     pub(crate) state: SessionState,
+    /// Whether a human handoff completed on this tab. An authenticated tab is
+    /// treated as `Restricted` for class and clearance.
+    pub(crate) authenticated: bool,
     pub(crate) created_at: Timestamp,
     pub(crate) last_used_at: Timestamp,
 }
@@ -127,20 +135,32 @@ pub struct SessionDraft {
     pub workspace_id: String,
     /// Browse group name.
     pub group: String,
+    /// Browser id chosen from live status for this tab.
+    pub browser_id: String,
     /// Whether the tab refuses actions.
     pub read_only: bool,
     /// Origins the tab may navigate to.
     pub allowed_origins: BTreeSet<Origin>,
+    /// Origin whose DNS answers were pinned before the tab was opened.
+    pub resolved_origin: Origin,
+    /// Addresses pinned for `resolved_origin`; never re-resolved.
+    pub resolved_addresses: Vec<IpAddr>,
 }
 
 impl BrowserSession {
     /// Create a running session from a validated draft.
     pub fn from_draft(draft: SessionDraft, now: Timestamp) -> BrowserResult<Self> {
-        if draft.workspace_id.is_empty() || draft.group.is_empty() {
+        if draft.workspace_id.is_empty() || draft.group.is_empty() || draft.browser_id.is_empty() {
             return Err(BrowserError::InvalidRequest("session"));
         }
         if draft.allowed_origins.is_empty() {
             return Err(BrowserError::InvalidOrigin("allowlist"));
+        }
+        if !draft.allowed_origins.contains(&draft.resolved_origin) {
+            return Err(BrowserError::InvalidOrigin("allowlist"));
+        }
+        if draft.resolved_addresses.is_empty() {
+            return Err(BrowserError::DeniedOrigin("unresolved".to_owned()));
         }
         Ok(Self {
             handle: draft.handle,
@@ -150,11 +170,15 @@ impl BrowserSession {
             run_id: draft.run_id,
             workspace_id: draft.workspace_id,
             group: draft.group,
+            browser_id: draft.browser_id,
             read_only: draft.read_only,
             allowed_origins: draft.allowed_origins,
+            resolved_origin: draft.resolved_origin,
+            resolved_addresses: draft.resolved_addresses,
             page: None,
             page_digest: None,
             state: SessionState::Running,
+            authenticated: false,
             created_at: now,
             last_used_at: now,
         })
@@ -220,6 +244,24 @@ impl BrowserSession {
         self.allowed_origins.contains(origin)
     }
 
+    /// Addresses pinned for `origin`, if it is the one resolved at open.
+    ///
+    /// A session never resolves a name again; an origin without pinned
+    /// answers is refused by the caller.
+    pub fn resolved_for(&self, origin: &Origin) -> Option<&[IpAddr]> {
+        (self.resolved_origin == *origin).then_some(self.resolved_addresses.as_slice())
+    }
+
+    /// Browser id this tab lives in.
+    pub fn browser_id(&self) -> &str {
+        &self.browser_id
+    }
+
+    /// Whether a human handoff completed on this tab.
+    pub const fn authenticated(&self) -> bool {
+        self.authenticated
+    }
+
     /// Whether the session belongs to the caller.
     pub fn is_owned_by(&self, bot: BotId, run: RunId) -> bool {
         self.bot_id == bot && self.run_id == run
@@ -240,6 +282,12 @@ impl BrowserSession {
         self.state = state;
         self.last_used_at = now;
     }
+
+    /// Mark the turn authenticated after a human completed a handoff.
+    pub(crate) fn mark_authenticated(&mut self, now: Timestamp) {
+        self.authenticated = true;
+        self.last_used_at = now;
+    }
 }
 
 /// All sessions owned by the gateway.
@@ -250,6 +298,16 @@ pub struct SessionRegistry {
 }
 
 impl SessionRegistry {
+    /// Mark every live session unknown; used when Browse goes offline and no
+    /// tab can still be assumed to exist.
+    pub fn invalidate_all(&mut self, now: Timestamp) -> usize {
+        let handles: Vec<_> = self.sessions.keys().cloned().collect();
+        for handle in &handles {
+            let _ = self.set_state(handle, SessionState::Unknown, now);
+        }
+        handles.len()
+    }
+
     /// Register a new session.
     pub fn insert(&mut self, session: BrowserSession) -> BrowserResult<()> {
         if self.sessions.contains_key(&session.handle) || self.tab_ids.contains(&session.browse_tab)
@@ -295,6 +353,28 @@ impl SessionRegistry {
         Ok(())
     }
 
+    /// Update the page location but keep the last snapshot digest.
+    pub fn set_url(
+        &mut self,
+        handle: &TabHandle,
+        page: PageUrl,
+        now: Timestamp,
+    ) -> BrowserResult<()> {
+        let session = self.sessions.get_mut(handle).ok_or(BrowserError::TabGone)?;
+        session.page = Some(page);
+        session.last_used_at = now;
+        Ok(())
+    }
+
+    /// Handles owned by one bot and run, for end-of-run cleanup.
+    pub fn handles_for_run(&self, bot: BotId, run: RunId) -> Vec<TabHandle> {
+        self.sessions
+            .values()
+            .filter(|session| session.is_owned_by(bot, run))
+            .map(|session| session.handle.clone())
+            .collect()
+    }
+
     /// Update only the digest when the adapter does not return a URL.
     pub fn set_digest(
         &mut self,
@@ -320,6 +400,13 @@ impl SessionRegistry {
         Ok(())
     }
 
+    /// Mark one session authenticated after a completed handoff.
+    pub fn mark_authenticated(&mut self, handle: &TabHandle, now: Timestamp) -> BrowserResult<()> {
+        let session = self.sessions.get_mut(handle).ok_or(BrowserError::TabGone)?;
+        session.mark_authenticated(now);
+        Ok(())
+    }
+
     /// Remove a closed session and release its real tab id.
     pub fn remove(&mut self, handle: &TabHandle) -> Option<BrowserSession> {
         let session = self.sessions.remove(handle)?;
@@ -335,18 +422,42 @@ impl SessionRegistry {
             .count()
     }
 
-    /// Handles idle for at least `idle_ms`.
+    /// Handles idle for at least `idle_ms` that are not waiting on a human.
+    ///
+    /// A `blocked_human` tab belongs to an in-flight handoff; its lifetime is
+    /// governed by the handoff deadline, not by the idle sweep.
     pub fn idle_since(&self, now: Timestamp, idle_ms: u64) -> Vec<TabHandle> {
         self.sessions
             .values()
             .filter(|session| {
                 session.state != SessionState::Closed
+                    && session.state != SessionState::BlockedHuman
                     && now
                         .duration_since(session.last_used_at)
                         .is_some_and(|elapsed| elapsed >= idle_ms)
             })
             .map(|session| session.handle.clone())
             .collect()
+    }
+
+    /// Real Browse tab for a handle, for cleanup paths.
+    pub fn browse_tab(&self, handle: &TabHandle) -> Option<BrowseTab> {
+        self.sessions.get(handle).map(|session| session.browse_tab)
+    }
+
+    /// Profile bound to a live handle.
+    pub fn profile_id(&self, handle: &TabHandle) -> Option<ProfileId> {
+        self.sessions
+            .get(handle)
+            .filter(|session| session.state != SessionState::Closed)
+            .map(|session| session.profile_id().clone())
+    }
+
+    /// Whether a handle still names a non-closed session.
+    pub fn is_live(&self, handle: &TabHandle) -> bool {
+        self.sessions
+            .get(handle)
+            .is_some_and(|session| session.state != SessionState::Closed)
     }
 
     /// Number of tracked sessions.
@@ -413,10 +524,13 @@ mod tests {
             run_id: run,
             workspace_id: "ws".into(),
             group: "run".into(),
+            browser_id: "fake-chrome".into(),
             read_only: true,
             allowed_origins: [Origin::parse("https://example.com").unwrap()]
                 .into_iter()
                 .collect(),
+            resolved_origin: Origin::parse("https://example.com").unwrap(),
+            resolved_addresses: vec!["93.184.216.34".parse().expect("test address is valid")],
         }
     }
 

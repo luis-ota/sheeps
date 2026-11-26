@@ -6,8 +6,6 @@
 
 use thiserror::Error;
 
-use crate::class::ApprovalClass;
-
 /// Result of a `browser.*` operation.
 pub type BrowserResult<T> = Result<T, BrowserError>;
 
@@ -38,15 +36,6 @@ pub enum BrowserError {
     #[error("invalid origin: {0}")]
     InvalidOrigin(&'static str),
 
-    /// A human decision is required before the effect.
-    #[error("approval required for {tool} ({class})")]
-    ApprovalRequired {
-        /// Stable `browser.*` name.
-        tool: &'static str,
-        /// Class that triggered the gate.
-        class: ApprovalClass,
-    },
-
     /// The supplied approval is no longer valid.
     #[error("approval expired")]
     ApprovalExpired,
@@ -70,6 +59,10 @@ pub enum BrowserError {
     /// The profile data class exceeds the provider clearance.
     #[error("profile data class exceeds the provider clearance")]
     DataClearance,
+
+    /// A credential or one-time code appeared in a typed payload.
+    #[error("credential material is not accepted in a browser payload")]
+    CredentialInPayload,
 
     /// A configured browser quota would be exceeded.
     #[error("browser quota exceeded: {0}")]
@@ -125,6 +118,18 @@ pub enum BrowserError {
     #[error("browser operation unsupported: {0}")]
     Unsupported(&'static str),
 
+    /// The tab state forbids this tool (`blocked_human` or `unknown`).
+    #[error("session is {0}; this tool is blocked")]
+    SessionBlocked(&'static str),
+
+    /// The single Browse channel is held by another long call.
+    #[error("browser channel is busy")]
+    Busy,
+
+    /// A transport or process deadline elapsed.
+    #[error("browser deadline elapsed during {0}")]
+    Timeout(&'static str),
+
     /// An internal invariant failed.
     #[error("internal browser invariant violated: {0}")]
     Internal(&'static str),
@@ -140,13 +145,13 @@ impl BrowserError {
             Self::TabGone => "E_TAB_GONE",
             Self::DeniedOrigin(_) => "E_ORIGIN_DENIED",
             Self::InvalidOrigin(_) => "E_INVALID_ORIGIN",
-            Self::ApprovalRequired { .. } => "E_APPROVAL_REQUIRED",
             Self::ApprovalExpired => "E_APPROVAL_EXPIRED",
             Self::ApprovalMismatch => "E_APPROVAL_MISMATCH",
             Self::Conflict => "E_CONFLICT",
             Self::ReadOnly => "E_READ_ONLY",
             Self::ProfileDenied => "E_PROFILE",
             Self::DataClearance => "E_DATA_CLASS",
+            Self::CredentialInPayload => "E_CREDENTIAL_IN_PAYLOAD",
             Self::Quota(_) => "E_QUOTA",
             Self::RateLimit(_) => "E_RATE_LIMIT",
             Self::UnsupportedVersion { .. } => "E_UNSUPPORTED_VERSION",
@@ -158,6 +163,9 @@ impl BrowserError {
             Self::InvalidRequest(_) => "E_INVALID_REQUEST",
             Self::ArtifactDenied(_) => "E_ARTIFACT",
             Self::Unsupported(_) => "E_UNSUPPORTED",
+            Self::SessionBlocked(_) => "E_SESSION_BLOCKED",
+            Self::Busy => "E_BUSY",
+            Self::Timeout(_) => "E_TIMEOUT",
             Self::Internal(_) => "E_INTERNAL",
         }
     }
@@ -166,7 +174,7 @@ impl BrowserError {
     pub const fn retryable(&self) -> bool {
         match self {
             Self::AdapterFailure { retryable, .. } => *retryable,
-            Self::BrowserOffline | Self::RateLimit(_) => true,
+            Self::BrowserOffline | Self::RateLimit(_) | Self::Busy => true,
             _ => false,
         }
     }
