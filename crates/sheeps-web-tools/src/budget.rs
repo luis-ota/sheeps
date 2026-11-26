@@ -86,10 +86,8 @@ impl BudgetLedger {
             .map_or(0, |entry| entry.reserved.saturating_add(entry.spent));
         let day = self.days.entry(day_key).or_default();
         let run_committed = run.reserved.saturating_add(run.spent);
-        let day_committed = day
-            .reserved
-            .saturating_add(day.spent)
-            .saturating_add(other_day);
+        let day_scope_committed = day.reserved.saturating_add(day.spent);
+        let day_committed = day_scope_committed.saturating_add(other_day);
         if run_committed.saturating_add(amount) > run_limit {
             return Err(ToolError::Budget("run"));
         }
@@ -97,7 +95,7 @@ impl BudgetLedger {
             return Err(ToolError::Budget("day"));
         }
         run.reserved = run_committed.saturating_add(amount) - run.spent;
-        day.reserved = day_committed.saturating_add(amount) - day.spent;
+        day.reserved = day_scope_committed.saturating_add(amount) - day.spent;
         Ok(())
     }
 
@@ -399,6 +397,31 @@ mod tests {
                 .reserve(&principal, BudgetScope::Search, 5_000, 10_000, 20_000, now)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn daily_budget_is_shared_across_query_and_deep_scopes() {
+        let principal = principal();
+        let now = Timestamp::from_millis(86_400_000);
+        let mut ledger = BudgetLedger::default();
+        ledger
+            .reserve(&principal, BudgetScope::Search, 6_000, 50_000, 10_000, now)
+            .unwrap();
+        assert_eq!(
+            ledger
+                .reserve(
+                    &principal,
+                    BudgetScope::SearchDeep,
+                    5_000,
+                    50_000,
+                    10_000,
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "E_BUDGET"
+        );
+        assert_eq!(ledger.daily_spent(&principal, now), 6_000);
     }
 
     #[test]
