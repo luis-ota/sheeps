@@ -61,6 +61,33 @@ pub enum Command {
         #[arg(long)]
         plain: bool,
     },
+    /// opens the flock chat over the durable store and the real herdr-core
+    Chat {
+        /// sheep of this session
+        #[arg(long, default_value = "mimosa")]
+        bot: String,
+        /// role shown in the header (it does not change behavior)
+        #[arg(long, default_value = "implementer")]
+        role: String,
+        /// sheep working directory; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        cwd: Option<PathBuf>,
+        /// resumes an existing session (`sess_<ULID>`)
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// flock id; defaults to a hash of the canonical working directory
+        #[arg(long, value_name = "ID")]
+        flock: Option<String>,
+        /// adapter id recorded in the session
+        #[arg(long, default_value = "opencode")]
+        adapter: String,
+        /// text mode: no color or styles
+        #[arg(long)]
+        plain: bool,
+        /// sheep program and arguments, after `--`
+        #[arg(last = true, value_name = "ARGV")]
+        command: Vec<String>,
+    },
     /// measure TUI latencies (render, input-to-render, startup) with a synthetic backend
     Bench {
         /// samples per metric and size
@@ -132,6 +159,7 @@ mod tests {
             "onboarding",
             "doctor",
             "tui",
+            "chat",
             "bench",
             "Run without a subcommand",
             "the default when no subcommand",

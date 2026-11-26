@@ -271,3 +271,76 @@ pub fn event_kind(event: &Event) -> &'static str {
         _ => "other",
     }
 }
+
+#[cfg(test)]
+mod pty_restore_tests {
+    use std::process::Command;
+
+    const CHILD_ENV: &str = "SHEEPS_PTY_RESTORE_CHILD";
+    const CHILD_TEST: &str = "tui::pty_restore_tests::pty_child";
+
+    /// Filho executado dentro de um PTY real por `script`.
+    #[test]
+    fn pty_child() {
+        let Some(mode) = std::env::var_os(CHILD_ENV) else {
+            return;
+        };
+        let guard = super::TerminalGuard::enter().expect("guard in pty");
+        if mode == "panic" {
+            let _ = std::panic::catch_unwind(|| panic!("pty restore test"));
+        }
+        drop(guard);
+    }
+
+    fn script_available() -> bool {
+        Command::new("script")
+            .arg("--version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn run_child(mode: &str) -> String {
+        let exe = std::env::current_exe().expect("current exe");
+        let command = format!("{} --exact {} --nocapture", exe.display(), CHILD_TEST);
+        let output = Command::new("script")
+            .args(["-qfec", command.as_str(), "/dev/null"])
+            .env(CHILD_ENV, mode)
+            .env("TERM", "xterm-256color")
+            .output()
+            .expect("script runs");
+        assert!(
+            output.status.success(),
+            "child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn terminal_restores_on_normal_exit_and_panic() {
+        if !script_available() {
+            eprintln!("skipped: `script` (util-linux) is not available");
+            return;
+        }
+        for mode in ["exit", "panic"] {
+            let bytes = run_child(mode);
+            assert!(
+                bytes.contains("\u{1b}[?1049h"),
+                "{mode}: alternate screen was not entered"
+            );
+            assert!(
+                bytes.contains("\u{1b}[?1049l"),
+                "{mode}: alternate screen was not restored"
+            );
+            assert!(
+                bytes.contains("\u{1b}[?1000l") || bytes.contains("\u{1b}[?1006l"),
+                "{mode}: mouse capture was not disabled"
+            );
+            assert!(
+                bytes.contains("\u{1b}[?25h"),
+                "{mode}: cursor was not shown again"
+            );
+        }
+    }
+}

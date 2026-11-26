@@ -12,6 +12,7 @@
 pub mod attach;
 pub mod cancel;
 pub mod capabilities;
+pub mod chat;
 pub mod client;
 pub mod error;
 pub mod events;

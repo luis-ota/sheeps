@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::model::RunState;
 use sheeps_store::backup::{BackupOptions, backup_database, restore_database};
+use sheeps_store::migrations::SCHEMA_VERSION;
 use sheeps_store::model::EventKind;
 use sheeps_store::model::*;
 use sheeps_store::{ReaderStore, Store, StoreError};
@@ -26,7 +27,7 @@ fn writer_e_reader_aplicam_pragmas() {
     assert_eq!(writer.wal_autocheckpoint, 1_000);
     assert_eq!(writer.journal_size_limit, 64 * 1024 * 1024);
     assert_eq!(writer.locking_mode.to_ascii_lowercase(), "normal");
-    assert_eq!(writer.schema_version, 3);
+    assert_eq!(writer.schema_version, SCHEMA_VERSION);
     assert_eq!(writer.quick_check, "ok");
     assert_eq!(writer.foreign_key_violations, 0);
 
@@ -141,22 +142,25 @@ fn migrations_reabrem_idempotentemente_e_reader_rejeita_schema_futuro() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(version, 3);
-    connection.pragma_update(None, "user_version", 4).unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+    let future = SCHEMA_VERSION + 1;
+    connection
+        .pragma_update(None, "user_version", future)
+        .unwrap();
     drop(connection);
     assert!(matches!(
         ReaderStore::open(&path),
         Err(StoreError::SchemaVersionNewer {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported
+        }) if found == future && supported == SCHEMA_VERSION
     ));
     assert!(matches!(
         Store::open(&path),
         Err(StoreError::SchemaVersionNewer {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported
+        }) if found == future && supported == SCHEMA_VERSION
     ));
 }
 

@@ -4,6 +4,7 @@
 //! TUI; no simulated adapter takes part in the production path. See
 //! docs/engineering/foundation.md and docs/architecture/target.md.
 
+mod chat;
 mod cli;
 mod onboarding;
 mod paths;
@@ -87,6 +88,73 @@ async fn main() -> ExitCode {
         Some(Command::Doctor) => {
             doctor().await;
             ExitCode::SUCCESS
+        }
+        Some(Command::Chat {
+            bot,
+            role,
+            cwd,
+            session,
+            flock,
+            adapter,
+            plain,
+            command,
+        }) => {
+            let cwd = match cwd {
+                Some(path) => path,
+                None => match std::env::current_dir() {
+                    Ok(path) => path,
+                    Err(error) => {
+                        eprintln!("🐑 working directory: {error}");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            let flock_id = match flock {
+                Some(id) => {
+                    if let Err(error) = sheeps_core::chat::validate_flock_id(&id) {
+                        eprintln!("🐑 flock id: {error}");
+                        return ExitCode::from(2);
+                    }
+                    id
+                }
+                None => match sheeps_core::chat::flock_id_for_path(&cwd) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        eprintln!("🐑 flock from working directory: {error}");
+                        return ExitCode::from(2);
+                    }
+                },
+            };
+            let command = if command.is_empty() {
+                vec!["opencode".to_owned()]
+            } else {
+                command
+            };
+            let options = chat::ChatOptions {
+                bot,
+                role,
+                cwd,
+                command,
+                flock_id,
+                adapter_id: adapter,
+                session,
+                plain,
+            };
+            let run = tokio::task::spawn_blocking(move || chat::run(options)).await;
+            match run {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(message)) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&message));
+                    ExitCode::from(2)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "🐑 chat thread failed: {}",
+                        crate::sanitize::text(&error.to_string())
+                    );
+                    ExitCode::from(2)
+                }
+            }
         }
         Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain)).await,
     }
