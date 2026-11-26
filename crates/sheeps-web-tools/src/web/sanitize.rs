@@ -7,14 +7,14 @@ pub fn sanitize_text(raw: &str) -> String {
     let mut characters = raw.chars();
     while let Some(character) = characters.next() {
         match character {
-            '\u{1b}' => {
-                // CSI/OSC and other ESC sequences end at a final byte. BEL is
-                // also an OSC terminator and must not leak into the output.
-                for next in characters.by_ref() {
-                    if next == '\u{7}' || ('\u{40}'..='\u{7e}').contains(&next) {
-                        break;
-                    }
-                }
+            '\u{1b}' => match characters.next() {
+                Some('[') => skip_csi(&mut characters),
+                Some(']' | 'P' | 'X' | '^' | '_') => skip_string_sequence(&mut characters),
+                Some(_) | None => {}
+            },
+            '\u{9b}' => skip_csi(&mut characters),
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => {
+                skip_string_sequence(&mut characters)
             }
             '\n' | '\t' => output.push(character),
             character if character.is_control() => {}
@@ -36,6 +36,25 @@ pub fn truncate_utf8(raw: &str, max_bytes: usize) -> &str {
         boundary -= 1;
     }
     &raw[..boundary]
+}
+
+fn skip_csi(characters: &mut std::str::Chars<'_>) {
+    for character in characters.by_ref() {
+        if ('\u{40}'..='\u{7e}').contains(&character) {
+            break;
+        }
+    }
+}
+
+fn skip_string_sequence(characters: &mut std::str::Chars<'_>) {
+    for character in characters.by_ref() {
+        if character == '\u{7}' {
+            break;
+        }
+        if character == '\u{1b}' && characters.next() == Some('\\') {
+            break;
+        }
+    }
 }
 
 fn decode_entities(raw: &str) -> String {
@@ -91,6 +110,8 @@ mod tests {
     fn controls_bidi_and_zero_width_are_removed() {
         let raw = "\u{1b}[31mred\u{1b}[0m\u{7}\u{202e}hidden\u{202c}\u{200b}";
         assert_eq!(sanitize_text(raw), "redhidden");
+        assert_eq!(sanitize_text("\u{9b}31mred\u{9b}0m"), "red");
+        assert_eq!(sanitize_text("\u{9d}title\u{7}visible"), "visible");
     }
 
     #[test]
