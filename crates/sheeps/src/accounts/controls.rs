@@ -46,12 +46,14 @@ pub(super) fn heartbeat_lease(
     owner: Option<String>,
     json: bool,
 ) -> Result<(), AccountCliError> {
+    // Resolve the authenticated owner before any store is opened.
+    let owner = resolve_owner(owner)?;
     let context = AppContext::default();
     let lease = context
         .open_store()?
         .heartbeat_account_lease(HeartbeatAccountLease {
             lease_id: lease_id.to_owned(),
-            owner: resolve_owner(owner)?,
+            owner,
             expected_fencing_token: fencing_token,
             lease_ttl_ms: lease_ttl_secs.saturating_mul(1_000),
             now_ms: now_ms(),
@@ -67,12 +69,14 @@ pub(super) fn reconcile_lease(
     owner: Option<String>,
     json: bool,
 ) -> Result<(), AccountCliError> {
+    // Resolve the authenticated owner before any store is opened.
+    let owner = resolve_owner(owner)?;
     let context = AppContext::default();
     let lease = context
         .open_store()?
         .reconcile_account_lease(ReconcileAccountLease {
             lease_id: lease_id.to_owned(),
-            owner: resolve_owner(owner)?,
+            owner,
             expected_fencing_token: fencing_token,
             action,
             reason,

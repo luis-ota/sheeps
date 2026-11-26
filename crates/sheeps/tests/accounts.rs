@@ -29,7 +29,12 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        // Under $HOME, not /tmp or the build tree: the pinned-executable check
+        // refuses a group-writable ancestor, and the fixture must be trusted.
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
+        let root = base.join(format!(
             "sheeps-accounts-{name}-{}-{nanos}",
             std::process::id()
         ));
@@ -38,13 +43,13 @@ impl Fixture {
         let config = root.join("config");
         let bin = root.join("bin");
         let workspace = root.join("workspace");
-        for directory in [&home, &data, &config, &bin, &workspace] {
+        for directory in [&root, &home, &data, &config, &bin, &workspace] {
             fs::create_dir_all(directory).unwrap();
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for directory in [&home, &data, &config, &bin, &workspace] {
+            for directory in [&root, &home, &data, &config, &bin, &workspace] {
                 fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
