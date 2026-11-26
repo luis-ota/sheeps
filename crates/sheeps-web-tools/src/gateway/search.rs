@@ -57,18 +57,15 @@ impl WebToolsGateway {
             }
             ToolRequest::SearchStatus(_) => {
                 let class = SearchTool::Status.class_for(principal.search.data_class);
-                match self
-                    .authorize(
-                        principal,
-                        &ToolRequest::SearchStatus(EmptyArgs::default()),
-                        class,
-                        principal.search.version,
-                        vec![],
-                        meta,
-                        now,
-                    )
-                    .await?
-                {
+                match self.authorize(
+                    principal,
+                    &ToolRequest::SearchStatus(EmptyArgs::default()),
+                    class,
+                    principal.search.version,
+                    vec![],
+                    meta,
+                    now,
+                )? {
                     Authorization::Proceed(approved) => {
                         draft.provider = Some("exa");
                         draft.region = Some(principal.search.region);
@@ -100,18 +97,15 @@ impl WebToolsGateway {
             ToolRequest::SearchCachePurge(_) => {
                 let class = SearchTool::CachePurge.class_for(principal.search.data_class);
                 let details = vec![("workspace".into(), principal.workspace_id.clone())];
-                match self
-                    .authorize(
-                        principal,
-                        &ToolRequest::SearchCachePurge(EmptyArgs::default()),
-                        class,
-                        principal.search.version,
-                        details,
-                        meta,
-                        now,
-                    )
-                    .await?
-                {
+                match self.authorize(
+                    principal,
+                    &ToolRequest::SearchCachePurge(EmptyArgs::default()),
+                    class,
+                    principal.search.version,
+                    details,
+                    meta,
+                    now,
+                )? {
                     Authorization::Proceed(approved) => {
                         let l1 = self.l1.purge_workspace(&principal.workspace_id);
                         let l2 = self.l2.purge_workspace(&principal.workspace_id)?;
@@ -159,18 +153,15 @@ impl WebToolsGateway {
             ("results".into(), prepared.provider.num_results.to_string()),
             ("region".into(), principal.search.region.as_str().into()),
         ];
-        let approved = match self
-            .authorize(
-                principal,
-                &prepared.typed,
-                class,
-                principal.search.version,
-                details,
-                meta,
-                now,
-            )
-            .await?
-        {
+        let approved = match self.authorize(
+            principal,
+            &prepared.typed,
+            class,
+            principal.search.version,
+            details,
+            meta,
+            now,
+        )? {
             Authorization::Proceed(approved) => approved,
             Authorization::NeedsApproval(approval) => {
                 return Ok((ToolOutcome::NeedsApproval(approval), class, false));

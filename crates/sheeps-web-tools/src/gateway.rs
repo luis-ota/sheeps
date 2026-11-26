@@ -175,7 +175,7 @@ impl WebToolsGateway {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn authorize(
+    fn authorize(
         &mut self,
         principal: &Principal,
         request: &ToolRequest,

@@ -90,18 +90,15 @@ impl WebToolsGateway {
         for origin in &draft.origins {
             details.push(("origin".into(), origin.clone()));
         }
-        let approved = match self
-            .authorize(
-                principal,
-                &prepared.typed,
-                prepared.class,
-                principal.web.version,
-                details,
-                meta,
-                now,
-            )
-            .await?
-        {
+        let approved = match self.authorize(
+            principal,
+            &prepared.typed,
+            prepared.class,
+            principal.web.version,
+            details,
+            meta,
+            now,
+        )? {
             Authorization::Proceed(approved) => approved,
             Authorization::NeedsApproval(approval) => {
                 return Ok((ToolOutcome::NeedsApproval(approval), prepared.class, false));
