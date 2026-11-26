@@ -760,6 +760,16 @@ fn arguments_are_recognized(args: &[String], semantics: &ProgramSemantics) -> bo
                 OptionArity::Flag => return false,
             }
         } else {
+            // A bare `key=value` operand (e.g. `dd of=/fora`) is not a plain
+            // positional path: the value can hide a target the option table
+            // does not describe. Treat it as unrecognized so the caller fails
+            // closed instead of positively classifying the command.
+            if argument
+                .split_once('=')
+                .is_some_and(|(key, _)| !key.starts_with('-') && !key.is_empty())
+            {
+                return false;
+            }
             positionals = positionals.saturating_add(1);
             if positionals > semantics.max_positionals {
                 return false;

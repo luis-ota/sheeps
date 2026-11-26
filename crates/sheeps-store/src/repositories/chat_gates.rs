@@ -24,6 +24,29 @@ use crate::chat_model::{
 use crate::validation::{json_text, validate_text};
 use crate::writer::Store;
 
+/// Verifies that the caller-supplied actor id is the authenticated local actor:
+/// the effective uid of this process, read from a non-spoofable syscall. A
+/// caller cannot decide a gate under a typed-in name or a synthetic identity.
+/// On platforms without an effective uid, decisions fail closed.
+#[cfg(unix)]
+fn authenticate_actor(decided_by: &str) -> Result<(), StoreError> {
+    let authenticated = format!("uid:{}", rustix::process::geteuid().as_raw());
+    if decided_by == authenticated {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidValue(
+            "decision actor is not the authenticated local user".to_owned(),
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn authenticate_actor(_decided_by: &str) -> Result<(), StoreError> {
+    Err(StoreError::InvalidValue(
+        "no authenticated local actor on this platform".to_owned(),
+    ))
+}
+
 fn load_approval(
     connection: &rusqlite::Connection,
     approval: ChatApprovalId,
@@ -356,6 +379,10 @@ impl Store {
     ) -> Result<ChatDecisionOutcome, StoreError> {
         validate_text(&decision.decided_by, "decided_by", 200)?;
         validate_text(flock_id, "flock_id", 128)?;
+        // The store authenticates the actor itself: a caller-supplied name is
+        // never enough to issue a grant. Only the effective uid of this process
+        // can decide, and no placeholder identity is accepted.
+        authenticate_actor(&decision.decided_by)?;
         let transaction = self.transaction()?;
         let mut approval = load_approval(&transaction, decision.approval_id)?;
         ensure_same_flock(&transaction, &approval, flock_id)?;
@@ -437,6 +464,9 @@ impl Store {
     ) -> Result<ChatDecisionOutcome, StoreError> {
         validate_text(&decision.decided_by, "decided_by", 200)?;
         validate_text(flock_id, "flock_id", 128)?;
+        // The store authenticates the actor itself: a typed-in name is never
+        // enough to deny a gate. Only the effective uid of this process counts.
+        authenticate_actor(&decision.decided_by)?;
         if decision
             .note
             .as_deref()

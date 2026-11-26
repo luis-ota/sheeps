@@ -156,6 +156,31 @@ fn action_kind_also_requires_an_authenticated_program() {
 }
 
 #[test]
+fn destructive_operands_are_detected_by_key_value_not_verb() {
+    let (trust, _directory, root) = trusted(&["dd", "cat"]);
+    for command in [
+        argv(&root, &["dd", "if=/dev/zero", "of=/fora"]),
+        argv(&root, &["dd", "of=/etc/passwd"]),
+        argv(&root, &["dd", "if=../outside"]),
+    ] {
+        assert!(
+            derive_risk(&command, RiskClass::Read, &trust) >= RiskClass::Execute,
+            "{command:?}"
+        );
+    }
+    // A read command with an unknown key=value operand also fails closed:
+    // positional key=value tokens are not implicitly recognized arguments.
+    assert_eq!(
+        derive_risk(
+            &argv(&root, &["cat", "unrecognized=/fora"]),
+            RiskClass::Read,
+            &trust
+        ),
+        RiskClass::Execute
+    );
+}
+
+#[test]
 fn destructive_examples_fail_closed() {
     let (trust, _directory, root) = trusted(&[
         "mv", "dd", "tee", "install", "shred", "wipefs", "find", "sed", "perl", "python", "git",

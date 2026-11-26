@@ -1,6 +1,6 @@
 [package]
 name = "sheeps-chat-proof"
-description = "Trusted rendering boundary for chat gate visibility evidence"
+description = "Trusted render evidence and sealed decision capability for chat gates"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

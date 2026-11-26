@@ -21,6 +21,12 @@ fn ts(value: u64) -> Timestamp {
     Timestamp::from_millis(value)
 }
 
+/// The store authenticates decisions against the effective uid; use the same
+/// identity the store accepts.
+fn actor() -> String {
+    format!("uid:{}", rustix::process::geteuid().as_raw())
+}
+
 fn open(directory: &tempfile::TempDir) -> Store {
     Store::open(database_path(directory)).expect("open store")
 }
@@ -47,7 +53,8 @@ fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
                 "mimosa",
                 &gate,
                 true,
-            );
+            )
+            .map(|capability| capability.into_evidence());
         })
         .unwrap();
     evidence.expect("the complete gate fits the test backend")
@@ -382,7 +389,7 @@ fn gate_approval_issues_grant_and_chained_audit() {
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence: render_evidence(&stored),
                 note: None,
                 decided_at: ts(6),
@@ -419,7 +426,7 @@ fn gate_approval_issues_grant_and_chained_audit() {
         .find(|row| row.kind == "approval.decided")
         .expect("audit decision");
     assert_eq!(decision.actor_kind, "human");
-    assert_eq!(decision.actor_id.as_deref(), Some("tester"));
+    assert_eq!(decision.actor_id.as_deref(), Some(actor().as_str()));
 }
 
 #[test]
@@ -455,7 +462,7 @@ fn gate_denied_without_grant_and_gate_expired() {
         .deny_chat_gate(
             DenyChatApproval {
                 approval_id,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence: render_evidence(&stored),
                 note: Some("not now".into()),
                 decided_at: ts(3),
@@ -539,7 +546,7 @@ fn grant_does_not_apply_to_changed_command() {
                 DecideChatApproval {
                     approval_id,
                     scope: DecisionScope::Flock,
-                    decided_by: "tester".into(),
+                    decided_by: actor(),
                     evidence,
                     note: None,
                     decided_at: ts(3),
@@ -649,7 +656,7 @@ fn grant_is_consumed_once_by_a_turn() {
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence,
                 note: None,
                 decided_at: ts(6),
@@ -833,7 +840,7 @@ fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Turn,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence,
                 note: None,
                 decided_at: ts(6),
@@ -889,7 +896,7 @@ fn once_grant_cannot_outlive_its_turn() {
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence: render_evidence(&stored),
                 note: None,
                 decided_at: ts(6),

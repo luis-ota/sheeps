@@ -439,7 +439,11 @@ pub fn draw(
             gate,
             ui.plain,
         );
-        visible_gate = (ui.mode == Mode::Gate).then_some(rendered).flatten();
+        visible_gate = if ui.mode == Mode::Gate {
+            rendered.map(|capability| capability.into_evidence())
+        } else {
+            None
+        };
         if let Some(notice) = &ui.notice {
             let notice_area = Rect {
                 x: hint_area.x,

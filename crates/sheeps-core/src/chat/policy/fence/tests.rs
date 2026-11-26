@@ -227,3 +227,48 @@ fn attached_short_options_and_dangling_symlinks_fail_closed() {
         FenceVerdict::Inside
     );
 }
+
+#[test]
+fn key_value_operands_outside_the_fence_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let (trust, _programs, program_root) = trusted(&["dd", "cat"]);
+    let fence = Fence::new(root.path().display().to_string(), trust).unwrap();
+
+    // `dd of=/fora` carries the output path in the value of a key=value
+    // operand. It must be resolved, not treated as a literal filename.
+    assert_eq!(
+        fence.check(&exec_in(
+            &program_root,
+            root.path(),
+            &["dd", "if=/dev/zero", "of=/fora"],
+        )),
+        FenceVerdict::Outside
+    );
+    assert_eq!(
+        fence.check(&exec_in(
+            &program_root,
+            root.path(),
+            &["dd", "if=/fora", "of=inside/out"],
+        )),
+        FenceVerdict::Outside
+    );
+    assert_eq!(
+        fence.check(&exec_in(
+            &program_root,
+            root.path(),
+            &["dd", "if=inside/in", "of=inside/out"],
+        )),
+        FenceVerdict::Inside
+    );
+
+    // An unrecognized key=value operand must not be certified as inside just
+    // because the whole token is not a path shape.
+    assert_eq!(
+        fence.check(&exec_in(
+            &program_root,
+            root.path(),
+            &["cat", "unrecognized=/fora"],
+        )),
+        FenceVerdict::Outside
+    );
+}

@@ -128,7 +128,8 @@ fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
                 "mimosa",
                 &gate,
                 true,
-            );
+            )
+            .map(|capability| capability.into_evidence());
         })
         .unwrap();
     evidence.expect("the complete gate fits the test backend")
