@@ -50,6 +50,18 @@ pub enum ContentTaint {
     Authenticated,
 }
 
+impl ContentTaint {
+    /// Explicit default used when the coordinator supplies no provenance.
+    /// Everything is treated as public until trusted evidence says otherwise.
+    pub const DEFAULT: Self = Self::Public;
+}
+
+impl Default for ContentTaint {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Caller identity and effective family grants for one invocation.
 #[derive(Debug, Clone)]
 pub struct Principal {
@@ -84,8 +96,8 @@ impl Principal {
             workspace_id,
             search: SearchGrant::empty(),
             web: WebGrant::empty(),
-            search_taint: ContentTaint::Public,
-            web_taint: ContentTaint::Public,
+            search_taint: ContentTaint::DEFAULT,
+            web_taint: ContentTaint::DEFAULT,
         })
     }
 
@@ -613,6 +625,14 @@ impl ApprovalLedger {
 mod tests {
     use super::*;
     use ulid::Ulid;
+
+    #[test]
+    fn taint_default_is_explicitly_public() {
+        assert_eq!(ContentTaint::default(), ContentTaint::Public);
+        let principal = principal();
+        assert_eq!(principal.search_taint, ContentTaint::DEFAULT);
+        assert_eq!(principal.web_taint, ContentTaint::DEFAULT);
+    }
 
     fn principal() -> Principal {
         Principal::new(

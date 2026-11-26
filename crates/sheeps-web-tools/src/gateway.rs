@@ -13,7 +13,7 @@ use sheeps_core::ports::Clock;
 use sheeps_core::time::Timestamp;
 
 use crate::artifact::ArtifactSink;
-use crate::audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer};
+use crate::audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer, PendingLedger, PendingStore};
 use crate::authorization::{
     ApprovalLedger, ApprovalProof, ApprovalRequest, Confirmation, Principal, RequestMeta, ToolCall,
 };
@@ -120,6 +120,8 @@ pub struct WebToolsGateway {
     egress: Arc<dyn EgressVerifier>,
     egress_proof: EgressProof,
     approvals: ApprovalLedger,
+    pending: PendingLedger,
+    pending_seq: u64,
     budgets: BudgetLedger,
     quotas: QuotaLedger,
     jobs: JobRegistry,
@@ -156,6 +158,8 @@ impl WebToolsGateway {
             egress,
             egress_proof,
             approvals: ApprovalLedger::default(),
+            pending: PendingLedger::default(),
+            pending_seq: 0,
             budgets: BudgetLedger::default(),
             quotas: QuotaLedger::default(),
             jobs: JobRegistry::default(),
@@ -163,6 +167,12 @@ impl WebToolsGateway {
             policy_version: 1,
             limits: WebToolsLimits::default(),
         }
+    }
+
+    /// Use a durable pending-effect ledger (production injects SQLite).
+    pub fn with_pending_store(mut self, store: Box<dyn PendingStore>) -> Self {
+        self.pending = PendingLedger::with_store(store);
+        self
     }
 
     /// Replace hard limits.
@@ -322,6 +332,7 @@ pub(crate) struct AuditDraft {
     pub(crate) approval_proof_digest: Option<ContentHash>,
     pub(crate) input_digest: Option<ContentHash>,
     pub(crate) notification_key: Option<String>,
+    pub(crate) pending_key: Option<String>,
     pub(crate) grant_version: u64,
     pub(crate) error_code: Option<String>,
 }
@@ -456,6 +467,24 @@ impl ToolGateway for WebToolsGateway {
 }
 
 impl WebToolsGateway {
+    /// Durably record the intent for every class that has an external effect.
+    /// The final event recorded by `settle` reconciles this entry.
+    async fn begin_pending(
+        &mut self,
+        principal: &Principal,
+        draft: &mut AuditDraft,
+        class: ApprovalClass,
+    ) -> ToolResult<()> {
+        self.pending_seq = self.pending_seq.wrapping_add(1);
+        let key = format!("{}:{}", principal.run_id, self.pending_seq);
+        let pending = self.audit_event(principal, draft, class, AuditDecision::Pending, None, 0);
+        let audit = Arc::clone(&self.audit);
+        audit.record(pending).await?;
+        self.pending.begin(key.clone(), self.clock.now())?;
+        draft.pending_key = Some(key);
+        Ok(())
+    }
+
     fn audit_event(
         &self,
         principal: &Principal,
@@ -536,6 +565,9 @@ impl WebToolsGateway {
         // Audit-before-effect: the final event is recorded before the outcome
         // is returned to the caller; denials and gates reconcile here too.
         audit.record(event).await?;
+        if let Some(key) = draft.pending_key.take() {
+            self.pending.reconcile(&key)?;
+        }
         match result {
             Ok((outcome, _)) => Ok(outcome),
             Err(error) => Err(error),

@@ -35,7 +35,10 @@ pub mod search;
 pub mod web;
 
 pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
-pub use audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer};
+pub use audit::{
+    AuditDecision, AuditEvent, AuditSink, CacheLayer, PendingLedger, PendingStore,
+    SqlitePendingStore,
+};
 pub use authorization::{
     ApprovalProof, ApprovalRequest, Confirmation, ContentTaint, Principal, RequestMeta,
     SearchGrant, SearchRegion, ToolCall, WebGrant,

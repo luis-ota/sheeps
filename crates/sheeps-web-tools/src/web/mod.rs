@@ -9,5 +9,6 @@ pub use adapter::{FirecrawlClient, JobStart, JobStatus, MapResponse, ScrapeRespo
 pub use jobs::{CrawlJob, JobRegistry};
 pub use sanitize::{sanitize_text, truncate_utf8};
 pub use url::{
-    AddressResolver, PublicUrl, SystemResolver, canonicalize, is_public, validate_public,
+    AddressResolver, PublicUrl, SystemResolver, canonicalize, is_public, origin_port,
+    validate_final_url, validate_link, validate_public,
 };

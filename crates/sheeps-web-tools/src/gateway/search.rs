@@ -72,6 +72,7 @@ impl WebToolsGateway {
                     now,
                 )? {
                     Authorization::Proceed(approved) => {
+                        self.begin_pending(principal, draft, class).await?;
                         draft.provider = Some("exa");
                         draft.region = Some(principal.search.region);
                         let outcome = ToolOutcome::SearchStatus(SearchStatusOutcome {
@@ -112,6 +113,7 @@ impl WebToolsGateway {
                     now,
                 )? {
                     Authorization::Proceed(approved) => {
+                        self.begin_pending(principal, draft, class).await?;
                         let l1 = self.l1.purge_workspace(&principal.workspace_id);
                         let l2 = self.l2.purge_workspace(&principal.workspace_id)?;
                         let outcome = ToolOutcome::CachePurged(CachePurgeOutcome {
@@ -173,6 +175,7 @@ impl WebToolsGateway {
                 return Ok((ToolOutcome::NeedsApproval(approval), class, false));
             }
         };
+        self.begin_pending(principal, draft, class).await?;
 
         if prepared.cacheable {
             if let Some(entry) = self
@@ -927,7 +930,9 @@ fn cached_outcome(
         notices: entry.payload.notices,
         deep_output: entry.payload.deep_output,
         cost: CostInfo {
-            estimated_usd_micros: 0,
+            // The estimate is still the cost avoided by the cache hit; only
+            // the provider charge is zero.
+            estimated_usd_micros: prepared.estimate,
             actual_usd_micros: 0,
             source: CostSource::NotBilled,
         },
@@ -940,7 +945,9 @@ fn cached_outcome(
         degraded_reason: None,
         truncated: entry.payload.truncated,
         provenance: Provenance {
-            retrieved_at: now,
+            // Provenance reports when the provider produced the cached data,
+            // not when the cache was read.
+            retrieved_at: entry.retrieved_at,
             input_digest: prepared.query_hash,
             trust: "untrusted",
         },

@@ -3,10 +3,13 @@
 //! Neither port is ever supplied by the model. Both are injected by the
 //! operator at composition time and are checked before any egress or effect.
 
+use std::net::IpAddr;
+
 use async_trait::async_trait;
 use sheeps_core::hash::ContentHash;
 
 use crate::error::{ToolError, ToolResult};
+use crate::web::url::is_public;
 
 /// A one-shot notification for an `a1` operation. Delivery must be reliable:
 /// a failed notification makes the call fail instead of silently allowing an
@@ -85,11 +88,38 @@ impl EgressProof {
     }
 }
 
+/// Fail closed unless the addresses that will be connected to are exactly the
+/// public addresses pinned during validation. Called again at connect time so
+/// a DNS rebinding between validation and dispatch cannot change the target.
+pub fn verify_pinned_addresses(expected: &[IpAddr], observed: &[IpAddr]) -> ToolResult<()> {
+    if expected.is_empty() || observed.is_empty() {
+        return Err(ToolError::DnsDenied);
+    }
+    if observed.iter().any(|address| !is_public(*address)) {
+        return Err(ToolError::DnsDenied);
+    }
+    let mut expected = expected.to_vec();
+    let mut observed = observed.to_vec();
+    expected.sort_unstable();
+    observed.sort_unstable();
+    if expected != observed {
+        return Err(ToolError::DnsDenied);
+    }
+    Ok(())
+}
+
 /// Verifies the live egress isolation of the web cell at dispatch time.
 #[async_trait]
 pub trait EgressVerifier: Send + Sync {
     /// Return `Ok(())` only when the cell currently matches `proof`.
     async fn verify(&self, proof: &EgressProof) -> ToolResult<()>;
+
+    /// Return `Ok(())` only when the live connect answers still match the
+    /// addresses pinned by validation. Production override inspects the
+    /// connection; the default is the fail-closed DNS comparison.
+    async fn verify_connect(&self, expected: &[IpAddr], observed: &[IpAddr]) -> ToolResult<()> {
+        verify_pinned_addresses(expected, observed)
+    }
 }
 
 /// Test verifier that accepts any well-formed proof. Production injects a

@@ -262,12 +262,21 @@ impl ExaClient {
         let endpoint = endpoint.into().trim_end_matches('/').to_owned();
         let parsed =
             url::Url::parse(&endpoint).map_err(|_| ToolError::InvalidRequest("endpoint"))?;
-        if !matches!(parsed.scheme(), "http" | "https")
-            || parsed.host_str().is_none()
+        // This constructor exists for an operator-configured local cell. A
+        // remote authority, implicit port, or path would let a caller steer
+        // provider credentials outside the pinned regional endpoint.
+        let loopback = parsed
+            .host_str()
+            .and_then(|host| host.parse::<std::net::IpAddr>().ok())
+            .is_some_and(|address| address.is_loopback());
+        if parsed.scheme() != "http"
+            || !loopback
+            || parsed.port().is_none()
             || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
+            || !matches!(parsed.path(), "" | "/")
         {
             return Err(ToolError::InvalidRequest("endpoint"));
         }
@@ -352,12 +361,13 @@ impl ExaClient {
 }
 
 fn verify_region(response: &crate::http::HttpResponse, expected: SearchRegion) -> ToolResult<()> {
-    if let Some(region) = response.header("x-exa-processing-region") {
-        if !region.eq_ignore_ascii_case(expected.as_str()) {
-            return Err(ToolError::SearchRegion);
-        }
+    match response.header("x-exa-processing-region") {
+        Some(region) if region.eq_ignore_ascii_case(expected.as_str()) => Ok(()),
+        // Error responses carry no data; a data-bearing response without an
+        // explicit region cannot be trusted to be in the configured region.
+        None if response.status != 200 => Ok(()),
+        _ => Err(ToolError::ClientRegionDenied),
     }
-    Ok(())
 }
 
 fn parse_success(
@@ -429,6 +439,67 @@ async fn sleep_backoff(policy: RetryPolicy, attempt: u8, retry_after_secs: u64) 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn test_endpoint_is_loopback_only_with_an_explicit_port() {
+        let transport: Arc<dyn crate::http::HttpTransport> =
+            Arc::new(crate::http::ReqwestTransport::new().unwrap());
+        let key = SecretString::from("test-key");
+        assert!(
+            ExaClient::with_endpoint(
+                SearchRegion::Us,
+                "http://127.0.0.1:8080",
+                key.clone(),
+                Arc::clone(&transport),
+                RetryPolicy::default()
+            )
+            .is_ok()
+        );
+        for endpoint in [
+            "https://127.0.0.1:8080",
+            "http://example.com:8080",
+            "http://127.0.0.1",
+            "http://127.0.0.1:8080/search",
+            "http://user@127.0.0.1:8080",
+        ] {
+            assert!(
+                ExaClient::with_endpoint(
+                    SearchRegion::Us,
+                    endpoint,
+                    key.clone(),
+                    Arc::clone(&transport),
+                    RetryPolicy::default()
+                )
+                .is_err(),
+                "{endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn region_verification_fails_closed_for_data_responses() {
+        let response = |status: u16, region: Option<&str>| crate::http::HttpResponse {
+            status,
+            headers: region
+                .map(|value| {
+                    let mut headers = std::collections::BTreeMap::new();
+                    headers.insert("x-exa-processing-region".into(), value.into());
+                    headers
+                })
+                .unwrap_or_default(),
+            body: Vec::new(),
+        };
+        assert!(verify_region(&response(200, Some("us")), SearchRegion::Us).is_ok());
+        for region in [None, Some("eu")] {
+            assert_eq!(
+                verify_region(&response(200, region), SearchRegion::Us)
+                    .unwrap_err()
+                    .code(),
+                "E_CLIENT_REGION_DENIED"
+            );
+        }
+        assert!(verify_region(&response(403, None), SearchRegion::Us).is_ok());
+    }
 
     #[test]
     fn lite_body_has_no_live_or_summary_fields() {

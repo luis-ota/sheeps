@@ -1,5 +1,6 @@
 //! Content-free audit events for `search.*` and `web.*`.
 
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ use sheeps_core::time::Timestamp;
 
 use crate::authorization::SearchRegion;
 use crate::class::{ApprovalClass, Family};
-use crate::error::ToolResult;
+use crate::error::{ToolError, ToolResult};
 use crate::protocol::CostSource;
 
 /// Gateway decision recorded for every invocation.
@@ -117,6 +118,171 @@ pub struct AuditEvent {
     pub grant_version: u64,
 }
 
+/// Durable backing store for unresolved pending effects.
+pub trait PendingStore: Send {
+    /// Persist one pending effect.
+    fn put(&mut self, key: &str, now: Timestamp) -> ToolResult<()>;
+    /// Remove a reconciled effect.
+    fn remove(&mut self, key: &str) -> ToolResult<()>;
+    /// Every unresolved effect.
+    fn all(&self) -> ToolResult<Vec<(String, Timestamp)>>;
+}
+
+#[derive(Debug, Default)]
+struct InMemoryPendingStore {
+    open: BTreeMap<String, Timestamp>,
+}
+
+impl PendingStore for InMemoryPendingStore {
+    fn put(&mut self, key: &str, now: Timestamp) -> ToolResult<()> {
+        self.open.insert(key.to_owned(), now);
+        Ok(())
+    }
+
+    fn remove(&mut self, key: &str) -> ToolResult<()> {
+        self.open.remove(key);
+        Ok(())
+    }
+
+    fn all(&self) -> ToolResult<Vec<(String, Timestamp)>> {
+        Ok(self
+            .open
+            .iter()
+            .map(|(key, begun)| (key.clone(), *begun))
+            .collect())
+    }
+}
+
+/// SQLite-backed store for the workspace pending-effect ledger.
+pub struct SqlitePendingStore {
+    connection: rusqlite::Connection,
+}
+
+impl SqlitePendingStore {
+    /// Open or create a persistent ledger.
+    pub fn open(path: impl AsRef<std::path::Path>) -> ToolResult<Self> {
+        let connection = rusqlite::Connection::open(path).map_err(|_| ToolError::Audit)?;
+        Self::from_connection(connection)
+    }
+
+    /// In-memory ledger for tests and single-run compositions.
+    pub fn in_memory() -> ToolResult<Self> {
+        let connection = rusqlite::Connection::open_in_memory().map_err(|_| ToolError::Audit)?;
+        Self::from_connection(connection)
+    }
+
+    fn from_connection(connection: rusqlite::Connection) -> ToolResult<Self> {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS pending_effects (
+                    effect_key TEXT PRIMARY KEY,
+                    begun_at INTEGER NOT NULL
+                );",
+            )
+            .map_err(|_| ToolError::Audit)?;
+        Ok(Self { connection })
+    }
+}
+
+impl PendingStore for SqlitePendingStore {
+    fn put(&mut self, key: &str, now: Timestamp) -> ToolResult<()> {
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO pending_effects (effect_key, begun_at) VALUES (?1, ?2)",
+                rusqlite::params![key, now.as_millis() as i64],
+            )
+            .map_err(|_| ToolError::Audit)?;
+        Ok(())
+    }
+
+    fn remove(&mut self, key: &str) -> ToolResult<()> {
+        self.connection
+            .execute(
+                "DELETE FROM pending_effects WHERE effect_key = ?1",
+                rusqlite::params![key],
+            )
+            .map_err(|_| ToolError::Audit)?;
+        Ok(())
+    }
+
+    fn all(&self) -> ToolResult<Vec<(String, Timestamp)>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT effect_key, begun_at FROM pending_effects")
+            .map_err(|_| ToolError::Audit)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|_| ToolError::Audit)?;
+        rows.map(|row| {
+            let (key, begun) = row.map_err(|_| ToolError::Audit)?;
+            Ok((key, Timestamp::from_millis(begun.max(0) as u64)))
+        })
+        .collect()
+    }
+}
+
+/// Registry of effects whose `Pending` intent was durably recorded but has not
+/// yet been reconciled by a final event.
+pub struct PendingLedger {
+    store: Box<dyn PendingStore>,
+}
+
+impl Default for PendingLedger {
+    fn default() -> Self {
+        Self {
+            store: Box::new(InMemoryPendingStore::default()),
+        }
+    }
+}
+
+impl std::fmt::Debug for PendingLedger {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingLedger")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingLedger {
+    /// Use an operator-provided durable ledger (e.g. `SqlitePendingStore`).
+    pub fn with_store(store: Box<dyn PendingStore>) -> Self {
+        Self { store }
+    }
+
+    /// Register a durable pending effect.
+    pub fn begin(&mut self, key: String, now: Timestamp) -> ToolResult<()> {
+        self.store.put(&key, now)
+    }
+
+    /// Reconcile a pending effect with its final event.
+    pub fn reconcile(&mut self, key: &str) -> ToolResult<()> {
+        self.store.remove(key)
+    }
+
+    /// Number of effects still awaiting reconciliation.
+    pub fn open_count(&self) -> ToolResult<usize> {
+        Ok(self.store.all()?.len())
+    }
+
+    /// Drop entries older than the fixed ceiling so a crashed dispatch does
+    /// not block the gateway forever.
+    pub fn prune(&mut self, ttl_ms: u64, now: Timestamp) -> ToolResult<usize> {
+        let stale = self
+            .store
+            .all()?
+            .into_iter()
+            .filter(|(_, begun)| now.as_millis().saturating_sub(begun.as_millis()) > ttl_ms)
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>();
+        for key in &stale {
+            self.store.remove(key)?;
+        }
+        Ok(stale.len())
+    }
+}
+
 /// Durable audit destination. Production writes the workspace chain.
 #[async_trait]
 pub trait AuditSink: Send + Sync {
@@ -161,6 +327,42 @@ impl AuditSink for RecordingAudit {
 mod tests {
     use super::*;
     use ulid::Ulid;
+
+    #[test]
+    fn sqlite_pending_ledger_survives_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pending.sqlite3");
+        {
+            let mut ledger =
+                PendingLedger::with_store(Box::new(SqlitePendingStore::open(&path).unwrap()));
+            ledger
+                .begin("run:1".into(), Timestamp::from_millis(10))
+                .unwrap();
+            assert_eq!(ledger.open_count().unwrap(), 1);
+        }
+        let mut ledger =
+            PendingLedger::with_store(Box::new(SqlitePendingStore::open(&path).unwrap()));
+        assert_eq!(ledger.open_count().unwrap(), 1);
+        ledger.reconcile("run:1").unwrap();
+        assert_eq!(ledger.open_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn pending_effects_are_reconciled_or_pruned() {
+        let mut ledger = PendingLedger::default();
+        ledger
+            .begin("run:1".into(), Timestamp::from_millis(10))
+            .unwrap();
+        ledger
+            .begin("run:2".into(), Timestamp::from_millis(10))
+            .unwrap();
+        assert_eq!(ledger.open_count().unwrap(), 2);
+        ledger.reconcile("run:1").unwrap();
+        ledger.reconcile("run:1").unwrap();
+        assert_eq!(ledger.open_count().unwrap(), 1);
+        assert_eq!(ledger.prune(5, Timestamp::from_millis(20)).unwrap(), 1);
+        assert_eq!(ledger.open_count().unwrap(), 0);
+    }
 
     #[tokio::test]
     async fn audit_has_no_content_fields() {

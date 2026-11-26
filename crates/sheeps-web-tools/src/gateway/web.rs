@@ -9,8 +9,7 @@ use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
 use super::{AuditDraft, Authorization, WebToolsGateway, WebToolsLimits};
-use crate::audit::AuditDecision;
-use crate::authorization::{ContentTaint, Principal, RequestMeta};
+use crate::authorization::{ContentTaint, Principal, RequestMeta, WebGrant};
 use crate::class::{ApprovalClass, WebTool};
 use crate::error::{ToolError, ToolResult};
 use crate::protocol::{
@@ -20,7 +19,7 @@ use crate::protocol::{
 };
 use crate::web::adapter::JobStatus;
 use crate::web::sanitize::{sanitize_text, truncate_utf8};
-use crate::web::url::{PublicUrl, canonicalize, validate_final_url, validate_public};
+use crate::web::url::{PublicUrl, origin_port, validate_final_url, validate_link, validate_public};
 
 #[derive(Debug, Clone)]
 enum WebKind {
@@ -59,6 +58,19 @@ struct PreparedWeb {
     class: ApprovalClass,
     pages_requested: u32,
     input_digest: Option<ContentHash>,
+}
+
+impl WebKind {
+    /// Every URL this dispatch will connect to, already validated and pinned.
+    fn urls(&self) -> Vec<&PublicUrl> {
+        match self {
+            Self::Read { url, .. } | Self::Links { url, .. } | Self::CrawlStart { url, .. } => {
+                vec![url]
+            }
+            Self::Batch { urls, .. } => urls.iter().collect(),
+            Self::CrawlStatus { .. } | Self::CrawlCancel { .. } => Vec::new(),
+        }
+    }
 }
 
 impl WebToolsGateway {
@@ -122,10 +134,9 @@ impl WebToolsGateway {
                 return Ok((ToolOutcome::NeedsApproval(approval), prepared.class, false));
             }
         };
-        // Both announced classes (`a1` and `a3`) write a durable intent and
-        // notify before any provider dispatch. `a3` binds the consumed human
-        // proof and the exact input into that record.
-        if matches!(prepared.class, ApprovalClass::A1 | ApprovalClass::A3) {
+        // Announced classes notify before any provider dispatch. `a3` binds
+        // the consumed human proof and the exact input into the pending event.
+        let announcement_key = if matches!(prepared.class, ApprovalClass::A1 | ApprovalClass::A3) {
             let key = notification_key
                 .filter(|key| !key.is_empty() && key.len() <= 128)
                 .ok_or(ToolError::InvalidRequest("notification_key"))?;
@@ -139,22 +150,29 @@ impl WebToolsGateway {
                         .digest(),
                 );
             }
-            // Durable intent first: a failed audit or notification must never
-            // leave an unannounced mutation behind. `settle` reconciles it.
-            let pending = self.audit_event(
-                principal,
-                draft,
-                prepared.class,
-                AuditDecision::Pending,
-                None,
-                0,
-            );
-            let audit = Arc::clone(&self.audit);
-            audit.record(pending).await?;
+            Some(key)
+        } else {
+            None
+        };
+        // Every class with an effect records a durable pending intent first;
+        // `settle` reconciles it with the final event.
+        self.begin_pending(principal, draft, prepared.class).await?;
+        if let Some(key) = announcement_key {
             self.notifier
                 .notify(&key, prepared.typed.name())
                 .await
                 .map_err(|_| ToolError::Notification)?;
+        }
+        // Re-resolve at connect time and require the exact pinned public set.
+        // A DNS change between validation and dispatch is a rebinding attempt.
+        for url in prepared.kind.urls() {
+            let observed = self
+                .resolver
+                .resolve(&url.host, origin_port(&url.origin))
+                .await?;
+            self.egress
+                .verify_connect(&url.addresses, &observed)
+                .await?;
         }
         self.quotas
             .record_web_request(principal, principal.web.max_requests_per_minute, now)?;
@@ -243,9 +261,17 @@ impl WebToolsGateway {
         now: Timestamp,
     ) -> ToolResult<ToolOutcome> {
         let response = self.firecrawl.scrape(&url.text).await?;
+        // A provider-reported redirect is validated against the grant and the
+        // pinned addresses before any of its content is used or stored.
         let final_url = match response.source_url.as_deref() {
             Some(source) => {
-                validate_final_url(source, &principal.web, self.resolver.as_ref()).await?
+                validate_final_url(
+                    source,
+                    &principal.web,
+                    self.resolver.as_ref(),
+                    &url.addresses,
+                )
+                .await?
             }
             None => url.clone(),
         };
@@ -284,9 +310,11 @@ impl WebToolsGateway {
         let links = normalize_links(
             response.links,
             None,
-            principal.web.allow_http,
+            &principal.web,
+            self.resolver.as_ref(),
             self.limits.max_links,
-        );
+        )
+        .await;
         Ok(ToolOutcome::WebRead(WebReadOutcome {
             url: url.text,
             origin: final_url.origin,
@@ -316,9 +344,11 @@ impl WebToolsGateway {
         let links = normalize_links(
             response.links,
             Some(&url.origin),
-            principal.web.allow_http,
+            &principal.web,
+            self.resolver.as_ref(),
             limit.min(self.limits.max_links),
-        );
+        )
+        .await;
         Ok(ToolOutcome::WebLinks(WebLinksOutcome {
             url: url.text,
             origin: url.origin,
@@ -365,7 +395,7 @@ impl WebToolsGateway {
         if status.status == "failed" {
             return Err(ToolError::WebUnavailable);
         }
-        let pages = batch_pages(&status, &raw_urls, principal.web.allow_http);
+        let pages = batch_pages(&status, &raw_urls, &principal.web, self.resolver.as_ref()).await;
         let bytes = serde_json::to_vec(&json!({"pages": pages}))
             .map_err(|_| ToolError::Internal("batch_json"))?;
         let artifact_cap = principal
@@ -457,7 +487,7 @@ impl WebToolsGateway {
         draft.job_handle = Some(handle.to_owned());
         let status = self.firecrawl.crawl_status(job.raw_id()).await?;
         let artifact = if terminal_status(&status.status) && job.artifact.is_none() {
-            let pages = batch_pages(&status, &[], principal.web.allow_http);
+            let pages = batch_pages(&status, &[], &principal.web, self.resolver.as_ref()).await;
             let bytes = serde_json::to_vec(&json!({"pages": pages}))
                 .map_err(|_| ToolError::Internal("crawl_json"))?;
             let artifact_cap = principal
@@ -751,10 +781,11 @@ fn validate_paths(paths: &[String]) -> ToolResult<()> {
     Ok(())
 }
 
-fn normalize_links(
+async fn normalize_links(
     links: Vec<WebLink>,
     same_origin: Option<&str>,
-    allow_http: bool,
+    grant: &WebGrant,
+    resolver: &dyn crate::web::url::AddressResolver,
     limit: u16,
 ) -> Vec<WebLink> {
     let mut seen = BTreeSet::new();
@@ -763,12 +794,11 @@ fn normalize_links(
         if output.len() >= limit as usize {
             break;
         }
-        let Ok(url) = canonicalize(&link.url, allow_http) else {
+        // Discovered URLs are untrusted. Re-run grant, syntax, and DNS checks
+        // before returning them to the caller.
+        let Ok(url) = validate_link(&link.url, grant, resolver, same_origin).await else {
             continue;
         };
-        if same_origin.is_some_and(|origin| url.origin != origin) {
-            continue;
-        }
         if seen.insert(url.text.clone()) {
             output.push(WebLink {
                 url: url.text,
@@ -786,26 +816,33 @@ fn terminal_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled" | "canceled")
 }
 
-fn batch_pages(status: &JobStatus, fallback_urls: &[String], allow_http: bool) -> Vec<Value> {
-    status
-        .pages
-        .iter()
-        .enumerate()
-        .map(|(index, page)| {
-            let url = page
-                .source_url
-                .clone()
-                .or_else(|| fallback_urls.get(index).cloned())
-                .unwrap_or_default();
-            json!({
-                "url": url,
-                "status_code": page.status_code,
-                "markdown": sanitize_text(&page.markdown),
-                "links": normalize_links(page.links.clone(), None, allow_http, 500),
-                "trust": "untrusted"
-            })
-        })
-        .collect()
+async fn batch_pages(
+    status: &JobStatus,
+    fallback_urls: &[String],
+    grant: &WebGrant,
+    resolver: &dyn crate::web::url::AddressResolver,
+) -> Vec<Value> {
+    let mut pages = Vec::new();
+    for (index, page) in status.pages.iter().enumerate() {
+        let url = page
+            .source_url
+            .clone()
+            .or_else(|| fallback_urls.get(index).cloned())
+            .unwrap_or_default();
+        // Provider-reported page URLs are untrusted input: validate the origin
+        // and DNS before including the page in an artifact.
+        if validate_link(&url, grant, resolver, None).await.is_err() {
+            continue;
+        }
+        pages.push(json!({
+            "url": url,
+            "status_code": page.status_code,
+            "markdown": sanitize_text(&page.markdown),
+            "links": normalize_links(page.links.clone(), None, grant, resolver, 500).await,
+            "trust": "untrusted"
+        }));
+    }
+    pages
 }
 
 fn crawl_errors(status: &JobStatus) -> Vec<CrawlErrorCount> {

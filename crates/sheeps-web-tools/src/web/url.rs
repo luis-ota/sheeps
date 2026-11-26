@@ -20,6 +20,8 @@ pub struct PublicUrl {
     pub host: String,
     /// Normalized path, without query or fragment.
     pub path: String,
+    /// Public addresses pinned by validation; never model-supplied.
+    pub addresses: Vec<IpAddr>,
     /// SHA-256 of the canonical URL.
     pub digest: ContentHash,
 }
@@ -101,7 +103,17 @@ pub fn canonicalize(raw: &str, allow_http: bool) -> ToolResult<PublicUrl> {
         origin,
         host,
         path,
+        addresses: Vec::new(),
     })
+}
+
+/// Port implied by a canonical origin. Explicit ports are rejected upstream.
+pub fn origin_port(origin: &str) -> u16 {
+    if origin.starts_with("https://") {
+        443
+    } else {
+        80
+    }
 }
 
 /// Check syntactic safety, exact origin scope, and every DNS answer.
@@ -110,29 +122,50 @@ pub async fn validate_public(
     grant: &WebGrant,
     resolver: &dyn AddressResolver,
 ) -> ToolResult<PublicUrl> {
-    let canonical = canonicalize(raw, grant.allow_http)?;
+    let mut canonical = canonicalize(raw, grant.allow_http)?;
     if !grant.origins.contains(&canonical.origin) {
         return Err(ToolError::EgressDenied);
     }
-    let port = if canonical.origin.starts_with("https://") {
-        443
-    } else {
-        80
-    };
-    let addresses = resolver.resolve(&canonical.host, port).await?;
+    let addresses = resolver
+        .resolve(&canonical.host, origin_port(&canonical.origin))
+        .await?;
     if addresses.is_empty() || addresses.iter().any(|address| !is_public(*address)) {
         return Err(ToolError::DnsDenied);
     }
+    let mut addresses = addresses;
+    addresses.sort_unstable();
+    canonical.addresses = addresses;
     Ok(canonical)
 }
 
-/// Revalidate a provider-reported final URL after redirect handling.
+/// Revalidate a provider-reported final URL before its content is used. The
+/// redirect target must stay inside the grant and keep the pinned addresses;
+/// a changed answer means the target was resolved differently from the entry.
 pub async fn validate_final_url(
     raw: &str,
     grant: &WebGrant,
     resolver: &dyn AddressResolver,
+    pinned: &[IpAddr],
 ) -> ToolResult<PublicUrl> {
-    validate_public(raw, grant, resolver).await
+    let final_url = validate_public(raw, grant, resolver).await?;
+    if pinned.is_empty() || final_url.addresses != pinned {
+        return Err(ToolError::SubresourceDenied);
+    }
+    Ok(final_url)
+}
+
+/// Revalidate a URL discovered in provider content before returning it.
+pub async fn validate_link(
+    raw: &str,
+    grant: &WebGrant,
+    resolver: &dyn AddressResolver,
+    same_origin: Option<&str>,
+) -> ToolResult<PublicUrl> {
+    let url = validate_public(raw, grant, resolver).await?;
+    if same_origin.is_some_and(|origin| url.origin != origin) {
+        return Err(ToolError::SubresourceDenied);
+    }
+    Ok(url)
 }
 
 /// Classify an IP address as globally public for this gateway.
