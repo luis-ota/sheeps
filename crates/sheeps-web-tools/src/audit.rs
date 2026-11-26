@@ -175,26 +175,6 @@ pub trait AuditLedger: Send + Sync {
     fn invalidate_recovery(&self);
 }
 
-/// The pending-intent half of the durable ledger.
-///
-/// It must be served by the same store as the audit chain: a `Pending` event
-/// and its intent, or a final event and the intent removal, commit in one
-/// transaction. A composition that supplied two independent stores would break
-/// that guarantee, so production injects one durable ledger behind both roles.
-/// This trait is implemented by the composition wrapper, not by the raw
-/// [`SqliteAuditLedger`], to keep the existing `AuditLedger` method calls
-/// unambiguous.
-pub trait PendingStore: Send + Sync {
-    /// Atomically append a `Pending` event and persist its effect intent.
-    fn begin(&self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()>;
-    /// Atomically append a final event and remove its effect intent.
-    fn finish(&self, key: &str, event: &AuditEvent) -> ToolResult<()>;
-    /// Close intents left open by a previous process, once per process.
-    fn recover(&self, now: Timestamp) -> ToolResult<usize>;
-    /// Require another recovery pass after a failed final event.
-    fn invalidate_recovery(&self);
-}
-
 /// Simpler write-only sink still used by in-process test recorders.
 #[async_trait]
 pub trait AuditSink: Send + Sync {
@@ -242,11 +222,13 @@ pub struct SqliteAuditLedger {
 impl SqliteAuditLedger {
     /// Open or create the persistent ledger.
     pub fn open(path: impl AsRef<std::path::Path>) -> ToolResult<Self> {
+        let path = crate::sqlite_path::private_file(path.as_ref()).map_err(|_| ToolError::Audit)?;
         let connection = rusqlite::Connection::open(path).map_err(|_| ToolError::Audit)?;
         Self::from_connection(connection)
     }
 
     /// In-memory ledger for tests only.
+    #[cfg(test)]
     pub fn in_memory() -> ToolResult<Self> {
         let connection = rusqlite::Connection::open_in_memory().map_err(|_| ToolError::Audit)?;
         Self::from_connection(connection)
@@ -516,6 +498,14 @@ mod tests {
     use super::*;
     use ulid::Ulid;
 
+    fn private_tempdir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
     fn sample_event(decision: AuditDecision, at: u64) -> AuditEvent {
         AuditEvent {
             occurred_at: Timestamp::from_millis(at),
@@ -557,7 +547,7 @@ mod tests {
 
     #[test]
     fn sqlite_pending_ledger_survives_reopen() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let path = directory.path().join("ledger.sqlite3");
         {
             let ledger = SqliteAuditLedger::open(&path).unwrap();
@@ -617,7 +607,7 @@ mod tests {
 
     #[test]
     fn reopen_reconciles_orphaned_intents_as_interrupted() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let path = directory.path().join("ledger.sqlite3");
         {
             let ledger = SqliteAuditLedger::open(&path).unwrap();
@@ -643,7 +633,7 @@ mod tests {
 
     #[test]
     fn chain_detects_edits_and_tail_truncation_only_with_an_anchor() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let path = directory.path().join("ledger.sqlite3");
         {
             let ledger = SqliteAuditLedger::open(&path).unwrap();

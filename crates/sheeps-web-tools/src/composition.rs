@@ -31,8 +31,8 @@ use sheeps_core::ports::Clock;
 use sheeps_core::time::Timestamp;
 
 use crate::artifact::LocalArtifactStore;
-use crate::audit::{AuditEvent, AuditLedger, AuditSink, PendingStore, SqliteAuditLedger};
-use crate::authorization::{SearchRegion, WebGrant};
+use crate::audit::{AuditEvent, AuditLedger, AuditSink, SqliteAuditLedger};
+use crate::authorization::{Principal, SearchRegion, WebGrant};
 use crate::egress::{Dialer, EgressProxy, OriginAllowlist, TcpDialer};
 use crate::error::{ToolError, ToolResult};
 use crate::gateway::{WebToolsGateway, WebToolsLimits};
@@ -107,7 +107,8 @@ impl fmt::Debug for WebToolsSecrets {
 ///
 /// Splitting these roles into two stores would allow an orphan `Pending` event
 /// or a final event without its intent removal, so composition accepts one
-/// object that implements [`AuditLedger`], [`AuditSink`], and [`PendingStore`].
+/// object that implements [`AuditLedger`] and [`AuditSink`]. The ledger itself
+/// stores pending intents transactionally; no second pending-store port exists.
 #[derive(Clone)]
 pub struct DurableAudit {
     ledger: Arc<SqliteAuditLedger>,
@@ -117,6 +118,7 @@ impl DurableAudit {
     /// Open or create the durable ledger at `path`. There is no in-memory
     /// constructor here: production audit must survive a process restart.
     pub fn open(path: impl AsRef<Path>) -> ToolResult<Self> {
+        let path = crate::sqlite_path::private_file(path.as_ref()).map_err(|_| ToolError::Audit)?;
         Ok(Self {
             ledger: Arc::new(SqliteAuditLedger::open(path)?),
         })
@@ -154,24 +156,6 @@ impl AuditLedger for DurableAudit {
 impl AuditSink for DurableAudit {
     async fn record(&self, event: AuditEvent) -> ToolResult<()> {
         AuditLedger::record(self.ledger.as_ref(), event)
-    }
-}
-
-impl PendingStore for DurableAudit {
-    fn begin(&self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()> {
-        AuditLedger::begin(self.ledger.as_ref(), key, event, now)
-    }
-
-    fn finish(&self, key: &str, event: &AuditEvent) -> ToolResult<()> {
-        AuditLedger::finish(self.ledger.as_ref(), key, event)
-    }
-
-    fn recover(&self, now: Timestamp) -> ToolResult<usize> {
-        AuditLedger::recover(self.ledger.as_ref(), now)
-    }
-
-    fn invalidate_recovery(&self) {
-        AuditLedger::invalidate_recovery(self.ledger.as_ref());
     }
 }
 
@@ -230,9 +214,13 @@ impl fmt::Debug for GrantBoundProxy {
 pub struct WebToolsComposition {
     gateway: WebToolsGateway,
     grant_proxy: GrantBoundProxy,
-    cell_digest: ContentHash,
-    resolver: Arc<dyn AddressResolver>,
     proof: EgressProof,
+    execution: ExecutionBinding,
+}
+
+#[derive(Clone)]
+struct ExecutionBinding {
+    principal: Principal,
 }
 
 impl WebToolsComposition {
@@ -271,9 +259,10 @@ impl WebToolsComposition {
         Ok(Self {
             gateway,
             grant_proxy,
-            cell_digest: deps.cell_digest,
-            resolver: deps.resolver,
             proof: deps.proof,
+            execution: ExecutionBinding {
+                principal: deps.principal,
+            },
         })
     }
 
@@ -282,9 +271,51 @@ impl WebToolsComposition {
         &self.gateway
     }
 
-    /// Mutable gateway for approval confirmation and invocation.
-    pub fn gateway_mut(&mut self) -> &mut WebToolsGateway {
-        &mut self.gateway
+    /// Invoke only for the exact bot/run/workspace and web grant bound at
+    /// composition time. Divergent identities or grants are refused before
+    /// the gateway can verify or dispatch any request.
+    pub async fn invoke(
+        &mut self,
+        principal: &Principal,
+        call: crate::authorization::ToolCall,
+        meta: crate::authorization::RequestMeta,
+    ) -> ToolResult<crate::protocol::ToolOutcome> {
+        self.ensure_execution(principal)?;
+        crate::gateway::ToolGateway::invoke(&mut self.gateway, principal, call, meta).await
+    }
+
+    /// Record a trusted human confirmation for an approval issued by this
+    /// execution. Divergent principals cannot confirm another run's request.
+    pub fn confirm(
+        &mut self,
+        principal: &Principal,
+        request: &crate::authorization::ApprovalRequest,
+        confirmation: &crate::authorization::Confirmation,
+    ) -> ToolResult<Option<crate::authorization::ApprovalProof>> {
+        self.ensure_execution(principal)?;
+        self.gateway.confirm(principal, request, confirmation)
+    }
+
+    /// Single-confirmation shorthand for `a2` approval gates.
+    pub fn approve(
+        &mut self,
+        principal: &Principal,
+        request: &crate::authorization::ApprovalRequest,
+        step_up: bool,
+    ) -> ToolResult<crate::authorization::ApprovalProof> {
+        self.ensure_execution(principal)?;
+        self.gateway.approve(principal, request, step_up)
+    }
+
+    fn ensure_execution(&self, principal: &Principal) -> ToolResult<()> {
+        if principal.bot_id != self.execution.principal.bot_id
+            || principal.run_id != self.execution.principal.run_id
+            || principal.workspace_id != self.execution.principal.workspace_id
+            || !same_web_grant(&principal.web, &self.execution.principal.web)
+        {
+            return Err(ToolError::Scope);
+        }
+        Ok(())
     }
 
     /// Proxy bound to the grant supplied at composition time.
@@ -301,24 +332,11 @@ impl WebToolsComposition {
     pub fn egress_proof(&self) -> &EgressProof {
         &self.proof
     }
-
-    /// Bind a proxy for another effective grant, using this cell's identity,
-    /// resolver, and dialer. The returned proxy never shares allowlist state
-    /// with the composition's own grant.
-    pub fn proxy_for_grant(&self, grant: &WebGrant) -> ToolResult<GrantBoundProxy> {
-        GrantBoundProxy::from_grant(
-            grant,
-            self.cell_digest,
-            Arc::clone(&self.resolver),
-            Arc::new(TcpDialer),
-        )
-    }
 }
 
 impl fmt::Debug for WebToolsComposition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebToolsComposition")
-            .field("cell_digest", &self.cell_digest)
             .field("egress_proof", &"<redacted>")
             .field("gateway", &"<configured>")
             .finish()
@@ -342,6 +360,7 @@ pub struct CompositionBuilder {
     egress: Option<Arc<dyn EgressVerifier>>,
     proof: Option<EgressProof>,
     grant: Option<WebGrant>,
+    principal: Option<Principal>,
     cell_digest: Option<ContentHash>,
     exa_region: Option<SearchRegion>,
     firecrawl_endpoint: Option<String>,
@@ -415,6 +434,13 @@ impl CompositionBuilder {
         self
     }
 
+    /// Bind the exact execution identity and its effective grants. Its web
+    /// grant must match `grant(...)` exactly.
+    pub fn principal(mut self, principal: Principal) -> Self {
+        self.principal = Some(principal);
+        self
+    }
+
     /// Inject the cell identity digest advertised by the proxy.
     pub fn cell_digest(mut self, cell_digest: ContentHash) -> Self {
         self.cell_digest = Some(cell_digest);
@@ -454,6 +480,9 @@ impl CompositionBuilder {
         let secrets = self.secrets.ok_or(ToolError::SecretUnavailable)?;
         let ledger = self.ledger.ok_or(ToolError::Audit)?;
         let cache = self.cache.ok_or(ToolError::Cache)?;
+        if !cache.is_durable() {
+            return Err(ToolError::Cache);
+        }
         let artifacts = self
             .artifacts
             .ok_or(ToolError::Artifact("composition.artifacts"))?;
@@ -464,6 +493,10 @@ impl CompositionBuilder {
         let egress = self.egress.ok_or(ToolError::EgressCellUnverified)?;
         let proof = self.proof.ok_or(ToolError::EgressCellUnverified)?;
         let grant = self.grant.ok_or(ToolError::EgressDenied)?;
+        let principal = self.principal.ok_or(ToolError::Scope)?;
+        if !same_web_grant(&principal.web, &grant) {
+            return Err(ToolError::Scope);
+        }
         let cell_digest = self.cell_digest.ok_or(ToolError::EgressCellUnverified)?;
         let exa_region = self
             .exa_region
@@ -482,6 +515,7 @@ impl CompositionBuilder {
             egress,
             proof,
             grant,
+            principal,
             cell_digest,
             exa_region,
             firecrawl_endpoint,
@@ -489,6 +523,21 @@ impl CompositionBuilder {
             limits: self.limits.unwrap_or_default(),
         })
     }
+}
+
+fn same_web_grant(left: &WebGrant, right: &WebGrant) -> bool {
+    left.tools == right.tools
+        && left.max_class == right.max_class
+        && left.origins == right.origins
+        && left.allow_http == right.allow_http
+        && left.max_pages_per_run == right.max_pages_per_run
+        && left.max_batch_urls == right.max_batch_urls
+        && left.max_crawl_pages == right.max_crawl_pages
+        && left.max_crawl_depth == right.max_crawl_depth
+        && left.max_inline_bytes == right.max_inline_bytes
+        && left.max_artifact_bytes == right.max_artifact_bytes
+        && left.max_requests_per_minute == right.max_requests_per_minute
+        && left.version == right.version
 }
 
 struct Sealed {
@@ -502,6 +551,7 @@ struct Sealed {
     egress: Arc<dyn EgressVerifier>,
     proof: EgressProof,
     grant: WebGrant,
+    principal: Principal,
     cell_digest: ContentHash,
     exa_region: SearchRegion,
     firecrawl_endpoint: String,
@@ -520,14 +570,31 @@ mod tests {
     use super::*;
     use crate::authorization::{Principal, RequestMeta, ToolCall};
     use crate::clock::SystemClock;
-    use crate::gateway::ToolGateway;
     use crate::web::SystemResolver;
 
     const EXA_KEY: &str = "exa-composition-test-key";
     const FIRECRAWL_TOKEN: &str = "firecrawl-composition-test-token";
 
+    fn private_tempdir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
+
     fn cell() -> ContentHash {
         ContentHash::compute_bytes(b"composition-cell")
+    }
+
+    fn execution_principal(web: WebGrant) -> Principal {
+        Principal::new(
+            BotId::from_ulid(Ulid::from(1_u128)),
+            RunId::from_ulid(Ulid::from(2_u128)),
+            "workspace",
+        )
+        .unwrap()
+        .with_web_grant(web)
     }
 
     fn secrets() -> WebToolsSecrets {
@@ -565,6 +632,7 @@ mod tests {
     }
 
     fn full_builder(dir: &Path) -> CompositionBuilder {
+        let grant = WebGrant::empty().allow_origin("https://example.com");
         CompositionBuilder::new()
             .clock(Arc::new(SystemClock))
             .secrets(secrets())
@@ -575,7 +643,8 @@ mod tests {
             .notifier(Arc::new(TestNotifier))
             .egress_verifier(Arc::new(TestVerifier))
             .egress_proof(EgressProof::new("web-cell", "http://127.0.0.1:3128", cell()).unwrap())
-            .grant(WebGrant::empty().allow_origin("https://example.com"))
+            .grant(grant.clone())
+            .principal(execution_principal(grant))
             .cell_digest(cell())
             .exa_region(SearchRegion::Us)
             .firecrawl_endpoint("http://127.0.0.1:3002")
@@ -583,7 +652,7 @@ mod tests {
 
     #[test]
     fn every_mandatory_dependency_is_required() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let dir = directory.path();
         // Each prefix stops at the next missing dependency; none falls back to
         // an in-memory or accepting implementation.
@@ -637,13 +706,103 @@ mod tests {
             WebToolsComposition::new(b7()).unwrap_err(),
             ToolError::EgressDenied
         );
+        let grant = WebGrant::empty().allow_origin("https://example.com");
         let b8 = || {
-            b7().grant(WebGrant::empty().allow_origin("https://example.com"))
+            b7().grant(grant.clone())
+                .principal(execution_principal(grant.clone()))
                 .cell_digest(cell())
         };
         assert_eq!(
             WebToolsComposition::new(b8()).unwrap_err(),
             ToolError::InvalidRequest("composition.exa_region")
+        );
+        assert_eq!(
+            WebToolsComposition::new(b8().exa_region(SearchRegion::Us)).unwrap_err(),
+            ToolError::InvalidRequest("composition.firecrawl_endpoint")
+        );
+    }
+
+    #[test]
+    fn each_missing_dependency_and_volatile_store_fails_closed() {
+        let directory = private_tempdir();
+        let dir = directory.path();
+        let mut b = full_builder(dir);
+        b.clock = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::InvalidRequest("composition.clock")
+        );
+        let mut b = full_builder(dir);
+        b.secrets = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::SecretUnavailable
+        );
+        let mut b = full_builder(dir);
+        b.ledger = None;
+        assert_eq!(WebToolsComposition::new(b).unwrap_err(), ToolError::Audit);
+        let mut b = full_builder(dir);
+        b.cache = None;
+        assert_eq!(WebToolsComposition::new(b).unwrap_err(), ToolError::Cache);
+        let mut b = full_builder(dir);
+        b.cache = Some(SqliteSearchCacheStore::in_memory().unwrap());
+        assert_eq!(WebToolsComposition::new(b).unwrap_err(), ToolError::Cache);
+        let mut b = full_builder(dir);
+        b.artifacts = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::Artifact("composition.artifacts")
+        );
+        let mut b = full_builder(dir);
+        b.resolver = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::InvalidRequest("composition.resolver")
+        );
+        let mut b = full_builder(dir);
+        b.notifier = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::Notification
+        );
+        let mut b = full_builder(dir);
+        b.egress = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+        let mut b = full_builder(dir);
+        b.proof = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+        let mut b = full_builder(dir);
+        b.grant = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::EgressDenied
+        );
+        let mut b = full_builder(dir);
+        b.principal = None;
+        assert_eq!(WebToolsComposition::new(b).unwrap_err(), ToolError::Scope);
+        let mut b = full_builder(dir);
+        b.cell_digest = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+        let mut b = full_builder(dir);
+        b.exa_region = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::InvalidRequest("composition.exa_region")
+        );
+        let mut b = full_builder(dir);
+        b.firecrawl_endpoint = None;
+        assert_eq!(
+            WebToolsComposition::new(b).unwrap_err(),
+            ToolError::InvalidRequest("composition.firecrawl_endpoint")
         );
     }
 
@@ -661,7 +820,7 @@ mod tests {
 
     #[test]
     fn proof_cell_must_match_the_proxy_cell() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let builder = full_builder(directory.path()).egress_proof(
             EgressProof::new(
                 "web-cell",
@@ -678,25 +837,26 @@ mod tests {
 
     #[test]
     fn grant_feeds_the_proxy_allowlist_and_empty_grants_fail_closed() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let composition = WebToolsComposition::new(full_builder(directory.path())).unwrap();
         let allowlist = composition.grant_proxy().allowlist();
         assert!(allowlist.contains("https://example.com"));
         assert!(!allowlist.contains("https://other.example"));
         assert_eq!(
-            composition.proxy_for_grant(&WebGrant::empty()).unwrap_err(),
+            GrantBoundProxy::from_grant(
+                &WebGrant::empty(),
+                cell(),
+                Arc::new(SystemResolver),
+                Arc::new(TcpDialer),
+            )
+            .unwrap_err(),
             ToolError::EgressDenied
         );
-        let other = composition
-            .proxy_for_grant(&WebGrant::empty().allow_origin("https://other.example"))
-            .unwrap();
-        assert!(other.allowlist().contains("https://other.example"));
-        assert!(!other.allowlist().contains("https://example.com"));
     }
 
     #[test]
     fn secrets_never_appear_in_debug_output() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let rendered_secrets = format!("{:?}", secrets());
         assert!(!rendered_secrets.contains(EXA_KEY));
         assert!(!rendered_secrets.contains(FIRECRAWL_TOKEN));
@@ -706,22 +866,71 @@ mod tests {
         assert!(!rendered.contains(FIRECRAWL_TOKEN));
     }
 
+    #[test]
+    fn durable_audit_rejects_sqlite_memory_and_uri_paths() {
+        let directory = private_tempdir();
+        for path in [
+            Path::new(":memory:").to_path_buf(),
+            Path::new("").to_path_buf(),
+            Path::new("file::memory:").to_path_buf(),
+            Path::new("file:ledger.sqlite?mode=memory&cache=shared").to_path_buf(),
+            directory.path().join("file:ledger.sqlite?mode=memory"),
+        ] {
+            assert!(DurableAudit::open(path).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn reduced_principal_grant_is_rejected_before_redirect_dispatch() {
+        let directory = private_tempdir();
+        let wider = WebGrant::empty()
+            .allow_origin("https://example.com")
+            .allow_origin("https://redirected.example");
+        let builder = full_builder(directory.path())
+            .grant(wider.clone())
+            .principal(execution_principal(wider));
+        let mut composition = WebToolsComposition::new(builder).unwrap();
+        let mut reduced = composition.execution.principal.clone();
+        reduced.web = WebGrant::empty().allow_origin("https://example.com");
+        assert!(
+            composition
+                .grant_proxy()
+                .allowlist()
+                .contains("https://redirected.example")
+        );
+        assert!(!reduced.web.origins.contains("https://redirected.example"));
+        let error = composition
+            .invoke(
+                &reduced,
+                ToolCall {
+                    name: "web.read".into(),
+                    arguments: json!({"url": "https://example.com/"}),
+                },
+                RequestMeta::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, ToolError::Scope);
+        // The request never reached gateway URL resolution or the wider proxy,
+        // so a redirect to the still-proxy-allowed origin cannot be fetched.
+        assert!(
+            composition
+                .grant_proxy()
+                .allowlist()
+                .contains("https://redirected.example")
+        );
+    }
+
     #[tokio::test]
     async fn composed_gateway_denies_ungranted_calls_without_network() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = private_tempdir();
         let mut composition = WebToolsComposition::new(full_builder(directory.path())).unwrap();
-        let principal = Principal::new(
-            BotId::from_ulid(Ulid::new()),
-            RunId::from_ulid(Ulid::new()),
-            "workspace",
-        )
-        .unwrap();
+        let principal = composition.execution.principal.clone();
         let call = ToolCall {
             name: "search.query".into(),
             arguments: json!({"query": "public research"}),
         };
         let error = composition
-            .gateway_mut()
             .invoke(&principal, call, RequestMeta::default())
             .await
             .unwrap_err();

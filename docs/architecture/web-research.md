@@ -505,21 +505,26 @@ The composition root opens durable resources, loads credentials, and calls
 ### Mandatory dependencies
 
 `CompositionBuilder::new()` starts empty. Every field below is required; there
-is no in-memory fallback, no accepting verifier, and no no-op sink. `new()` is
-the only gate that assembles `WebToolsGateway` in this crate.
+is no in-memory fallback, no accepting verifier, and no no-op sink.
+`WebToolsComposition::new()` is the explicit production composition path, but
+`WebToolsGateway::new()` remains a public lower-level constructor for tests and
+specialized callers; it is not itself a guarantee of durable production
+dependencies. Production composition must use the builder contract described
+here.
 
 | Field | Production value | Refusal when absent |
 |---|---|---|
 | `clock` | `SystemClock` | `E_INVALID_REQUEST` |
 | `secrets` | `WebToolsSecrets::load/from_environment` | `E_SECRET_UNAVAILABLE` |
 | `ledger` | `DurableAudit::open(path)` | `E_AUDIT` |
-| `cache` | `SqliteSearchCacheStore::open(path)` | `E_CACHE` |
+| `cache` | `SqliteSearchCacheStore::open(absolute_path_in_private_dir)` | `E_CACHE` |
 | `artifacts` | `LocalArtifactStore` on a private root | `E_ARTIFACT` |
 | `resolver` | `SystemResolver` | `E_INVALID_REQUEST` |
 | `notifier` | operator's durable idempotent sink | `E_NOTIFICATION` |
 | `egress_verifier` | `ProxyEgressVerifier` (or operator verifier) | `E_WEB_CELL` |
 | `proof` | `EgressProof` with a loopback proxy and cell digest | `E_WEB_CELL` |
 | `grant` | effective run `WebGrant` | `E_EGRESS_DENIED` |
+| `principal` | exact bot/run/workspace and effective grants for this execution | `E_SCOPE` |
 | `cell_digest` | digest advertised by the proxy | `E_WEB_CELL` |
 | `exa_region` | `SearchRegion::Us` / `::Eu` | `E_INVALID_REQUEST` |
 | `firecrawl_endpoint` | loopback Firecrawl Local endpoint | `E_INVALID_REQUEST` |
@@ -530,14 +535,20 @@ hard caps, not in-memory stores, and default to version `1` and
 
 ### Fail-closed invariants at construction
 
-- `DurableAudit` is **one** `SqliteAuditLedger` serving both `AuditSink` and
-  `PendingStore`. A `Pending` event and its effect intent, or a final event and
+- `DurableAudit` wraps **one** `SqliteAuditLedger`. A `Pending` event and its effect intent, or a final event and
   the intent removal, commit in one transaction. Two independent stores would
-  break §9 and §8.7 atomicity; the type makes that composition impossible.
+  break §9 and §8.7 atomicity; the wrapper exposes only the ledger-backed audit
+  interface. It rejects `:memory:`, SQLite URI paths, relative paths, symlinks,
+  and database files outside an existing private directory.
+- The production cache must be opened as a SQLite file in an absolute private
+  directory. Its in-memory constructor is test-only, and the builder rejects a
+  volatile cache even if supplied through an internal test path.
 - `WebToolsSecrets` requires both credentials and an explicit
   `FIRECRAWL_CLOUD=off`; a missing switch is refused, never defaulted. It is
-  not serializable, and its `Debug` redacts both values. No key, token, netns,
-  proxy URL, or cell digest is written to logs, audit rows, or the database.
+  not serializable, and its `Debug` redacts both values. Composition `Debug`
+  redacts the cell digest and proof. Audit stores only the proof digest, not its
+  netns, proxy URL, or cell digest; no key or token is written to logs, audit
+  rows, or the database.
 - The proof's `cell_digest` must equal the digest the proxy advertises. A
   mismatch is `E_WEB_CELL`.
 - `ExaClient::new` pins `api.exa.ai` or `api.eu.exa.ai` from `exa_region`;
@@ -561,13 +572,18 @@ effective WebGrant
   → proxy rechecks the origin at CONNECT and pins validated public IPs
 ```
 
-A proxy instance belongs to one grant. `WebToolsComposition::proxy_for_grant`
-creates a separate instance for another grant; instances are never shared,
-because sharing would widen egress. A cell serving concurrent runs needs one
-grant-bound proxy and one matching proof per run. The gateway verifies the
-live cell identity on each dispatch and the pinned public addresses at connect
-time (§5.4 of [web-crawl.md](web-crawl.md)), so a redirect, a discovered link,
-or a DNS rebinding cannot escape the grant.
+A proxy instance belongs to one grant and one execution binding. Composition
+also binds the expected bot, run, workspace, and complete effective `WebGrant`
+from its `Principal`, and exposes no API for substituting a proxy grant. Its
+`invoke` rejects any identity or grant divergence
+before gateway invocation, DNS resolution, audit-side effect, or provider
+dispatch. In particular, reducing a principal's grant cannot leave a wider
+proxy usable through the composed invocation path. A cell serving concurrent
+runs needs one composition, grant-bound proxy, and matching proof per run. The
+gateway verifies the live cell identity on each dispatch and the proxy checks
+the origin at CONNECT and pins validated public IPs (§5.4 of
+[web-crawl.md](web-crawl.md)); a redirect or DNS rebinding cannot escape the
+grant.
 
 ### Still outside this crate
 

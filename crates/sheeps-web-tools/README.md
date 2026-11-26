@@ -71,8 +71,8 @@ conventions:
 - `WebToolsSecrets::load/from_environment`: both credentials loaded once from
   an env var or a `0600` file, with `FIRECRAWL_CLOUD=off` required. Values are
   never serialized, logged, or written to the audit database.
-- `DurableAudit`: one `SqliteAuditLedger` behind both `AuditSink` and
-  `PendingStore`, so a `Pending` event and its intent commit atomically. There
+- `DurableAudit`: one `SqliteAuditLedger` behind the audit interface; the
+  ledger itself atomically stores a `Pending` event and its intent. There
   is no in-memory constructor on this path.
 - `CompositionBuilder` → `WebToolsComposition::new`: every production
   dependency (clock, secrets, durable ledger, durable L2/L3 cache, durable
@@ -83,8 +83,8 @@ conventions:
 - `GrantBoundProxy::from_grant`: the production caller of
   `OriginAllowlist::from_grant`. The effective run's `WebGrant` becomes the
   CONNECT proxy's exact origin allowlist, so redirects cannot widen egress.
-  `WebToolsComposition::proxy_for_grant` binds a proxy for later grants; proxy
-  instances are never shared across grants.
+  Each composition owns one execution identity and grant-bound proxy; create a
+  separate composition rather than substituting grants or sharing proxies.
 
 Other available building blocks:
 

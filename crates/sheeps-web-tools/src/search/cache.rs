@@ -163,22 +163,29 @@ impl L1SearchCache {
 /// SQLite-backed L2 cache with an explicit L3 stale window.
 pub struct SqliteSearchCacheStore {
     connection: Connection,
+    durable: bool,
 }
 
 impl SqliteSearchCacheStore {
     /// Open or create a cache database.
     pub fn open(path: impl AsRef<Path>) -> ToolResult<Self> {
+        let path = crate::sqlite_path::private_file(path.as_ref()).map_err(|_| ToolError::Cache)?;
         let connection = Connection::open(path).map_err(|_| ToolError::Cache)?;
-        Self::from_connection(connection)
+        Self::from_connection(connection, true)
     }
 
     /// Create an in-memory cache, primarily for tests.
+    #[cfg(test)]
     pub fn in_memory() -> ToolResult<Self> {
         let connection = Connection::open_in_memory().map_err(|_| ToolError::Cache)?;
-        Self::from_connection(connection)
+        Self::from_connection(connection, false)
     }
 
-    fn from_connection(connection: Connection) -> ToolResult<Self> {
+    pub(crate) fn is_durable(&self) -> bool {
+        self.durable
+    }
+
+    fn from_connection(connection: Connection, durable: bool) -> ToolResult<Self> {
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS search_cache (
@@ -194,7 +201,10 @@ impl SqliteSearchCacheStore {
                     ON search_cache(workspace_id);",
             )
             .map_err(|_| ToolError::Cache)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            durable,
+        })
     }
 
     fn read(

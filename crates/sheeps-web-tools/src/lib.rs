@@ -41,12 +41,13 @@ pub mod ports;
 pub mod protocol;
 pub mod search;
 pub mod secrets;
+mod sqlite_path;
 pub mod web;
 
 pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
 pub use audit::{
     AuditDecision, AuditEvent, AuditLedger, AuditSink, CacheLayer, INTERRUPTED_CODE, PendingRecord,
-    PendingStore, Provider, SqliteAuditLedger,
+    Provider, SqliteAuditLedger,
 };
 pub use authorization::{
     ApprovalProof, ApprovalRequest, Confirmation, ContentTaint, Principal, RequestMeta,
