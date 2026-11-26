@@ -109,12 +109,12 @@ mod tests {
 
     #[test]
     fn legacy_audit_validation_rejects_tamper_deletion_and_reordering() {
-        for corruption in ["tamper", "delete", "reorder"] {
+        for corruption in ["tamper", "delete", "reorder", "tail", "all"] {
             let connection = Connection::open_in_memory().unwrap();
             connection
                 .execute_batch(
                     "CREATE TABLE automation_audit (
-                    seq INTEGER PRIMARY KEY, event_id TEXT, occurred_at_ms INTEGER,
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, occurred_at_ms INTEGER,
                     workspace_id TEXT, actor TEXT, action TEXT, decision TEXT,
                     object_kind TEXT, object_id TEXT, reason_code TEXT,
                     detail_json TEXT, prev_hash TEXT, hash TEXT
@@ -168,6 +168,16 @@ mod tests {
                         .unwrap();
                     connection
                         .execute("UPDATE automation_audit SET seq = 14 - seq", [])
+                        .unwrap();
+                }
+                "tail" => {
+                    connection
+                        .execute("DELETE FROM automation_audit WHERE seq = 3", [])
+                        .unwrap();
+                }
+                "all" => {
+                    connection
+                        .execute("DELETE FROM automation_audit", [])
                         .unwrap();
                 }
                 _ => unreachable!(),

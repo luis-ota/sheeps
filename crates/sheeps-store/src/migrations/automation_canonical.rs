@@ -120,28 +120,30 @@ fn rebuild_approvals(tx: &Transaction<'_>, legacy: bool) -> rusqlite::Result<()>
             "INSERT INTO approvals_next (
                  approval_id, run_id, action, payload_json, payload_hash, policy_version,
                  requested_by, state, requested_at_ms, expires_at_ms, decided_by,
-                 decision_reason, decided_at_ms, consumed_at_ms
+                 decision_reason, decided_at_ms, consumed_at_ms, workspace_id,
+                 work_item_id, sequence, summary, approval_json, legacy_id
              )
              SELECT approval_id, run_id, action, payload_json, payload_hash, policy_version,
                     requested_by, state, requested_at_ms, expires_at_ms, decided_by,
-                    decision_reason, decided_at_ms, consumed_at_ms
+                     decision_reason, decided_at_ms, consumed_at_ms, workspace_id,
+                     work_item_id, sequence, summary, approval_json, NULL
              FROM approvals;
 
              INSERT INTO approvals_next (
-                 approval_id, action, payload_json, payload_hash, policy_version,
+                 approval_id, run_id, action, payload_json, payload_hash, policy_version,
                  requested_by, state, requested_at_ms, expires_at_ms, decided_by,
                  decision_reason, decided_at_ms, consumed_at_ms, workspace_id,
                  work_item_id, sequence, summary, approval_json, legacy_id
              )
-             SELECT m.new_id, 'sheep.invoke',
+             SELECT m.new_id, NULL, 'sheep.invoke',
                     json_object('work_item_id', a.work_item_id, 'summary', a.summary,
                                 'sequence', a.sequence),
                     a.action_digest, 'automation-edge-1', a.requester, a.state,
                     a.requested_at_ms, a.expires_at_ms, a.decided_by, a.decision_reason,
                     a.decided_at_ms, a.consumed_at_ms, a.workspace_id, a.work_item_id,
                     a.sequence, a.summary,
-                    (SELECT value_json FROM settings
-                     WHERE key = 'automation.domain.approval.' || a.approval_id),
+                     (SELECT value_json FROM settings
+                      WHERE key = 'automation.domain.approval.' || a.approval_id),
                     a.approval_id
              FROM automation_approvals AS a
              JOIN legacy_id_map AS m ON m.old_id = a.approval_id;",
@@ -336,7 +338,18 @@ pub(super) fn validate_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<(i
         previous = stored_hash;
         expected_seq += 1;
     }
-    Ok((expected_seq - 1, previous))
+    let count = expected_seq - 1;
+    // AUTOINCREMENT preserves the table's pre-migration high-water mark after
+    // tail deletion; require the validated chain to reach that trusted mark.
+    if let Ok(high_water) = tx.query_row(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'automation_audit'",
+        [],
+        |row| row.get::<_, i64>(0),
+    ) && count != high_water
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok((count, previous))
 }
 
 fn table_exists(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {

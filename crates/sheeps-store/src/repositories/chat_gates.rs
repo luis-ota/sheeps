@@ -565,9 +565,10 @@ impl Store {
              AND used_at_ms IS NULL AND expires_at_ms > ?2
              AND (session_id = ?3 OR scope = 'flock')
              AND (scope = 'flock' OR turn_id = ?4)
-             AND EXISTS (
-                 SELECT 1 FROM turns WHERE id = ?4
-                 AND state IN ('pending', 'running', 'waiting_human')
+              AND EXISTS (
+                  SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
+                  WHERE t.id = ?4 AND t.session_id = ?3 AND s.flock_id = ?1
+                  AND t.state IN ('pending', 'running', 'waiting_human')
              )
              ORDER BY issued_at_ms"
         );
@@ -640,17 +641,19 @@ impl Store {
                  AND revoked_at_ms IS NULL AND used_at_ms IS NULL AND expires_at_ms > ?3
                  AND (session_id = ?4 OR scope = 'flock')
                  AND (scope = 'flock' OR turn_id = ?5)
-                 AND EXISTS (
-                     SELECT 1 FROM turns WHERE id = ?5
-                     AND state IN ('pending', 'running', 'waiting_human')
+                  AND EXISTS (
+                      SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
+                      WHERE t.id = ?5 AND t.session_id = ?4 AND s.flock_id = ?1
+                      AND t.state IN ('pending', 'running', 'waiting_human')
                  )
                  ORDER BY issued_at_ms LIMIT 1
              )
              AND used_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ?3
              AND (scope = 'flock' OR turn_id = ?5)
-             AND EXISTS (
-                 SELECT 1 FROM turns WHERE id = ?5
-                 AND state IN ('pending', 'running', 'waiting_human')
+              AND EXISTS (
+                  SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
+                  WHERE t.id = ?5 AND t.session_id = ?4 AND s.flock_id = ?1
+                  AND t.state IN ('pending', 'running', 'waiting_human')
              )
              RETURNING {GRANT_COLUMNS}"
         );
