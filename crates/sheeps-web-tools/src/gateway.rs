@@ -1,0 +1,508 @@
+//! Coordinator-side gateway for Exa `search.*` and Firecrawl Local `web.*`.
+
+mod search;
+mod web;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use sheeps_core::hash::ContentHash;
+use sheeps_core::ports::Clock;
+use sheeps_core::time::Timestamp;
+
+use crate::artifact::ArtifactSink;
+use crate::audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer};
+use crate::authorization::{
+    ApprovalLedger, ApprovalProof, ApprovalRequest, Principal, RequestMeta, ToolCall,
+};
+use crate::budget::{BudgetLedger, QuotaLedger};
+use crate::class::{ApprovalClass, Family, SearchTool, ToolDescriptor, WebTool};
+use crate::error::{ToolError, ToolResult};
+use crate::protocol::{CostSource, ToolOutcome, ToolRequest};
+use crate::search::adapter::ExaClient;
+use crate::search::cache::{L1SearchCache, SearchCacheStore};
+use crate::web::adapter::FirecrawlClient;
+use crate::web::jobs::JobRegistry;
+use crate::web::url::AddressResolver;
+
+/// Gateway limits. Grants may lower these values but never raise them.
+#[derive(Debug, Clone)]
+pub struct WebToolsLimits {
+    /// Approval lifetime.
+    pub approval_ttl_ms: u64,
+    /// Gateway crawl handle lifetime, below Firecrawl's one hour.
+    pub job_ttl_ms: u64,
+    /// Short idempotency replay window for reads and maps.
+    pub idempotency_ttl_ms: u64,
+    /// Hard inline read cap.
+    pub max_inline_bytes: usize,
+    /// Hard artifact cap.
+    pub max_artifact_bytes: usize,
+    /// Hard link cap.
+    pub max_links: u16,
+    /// Hard batch URL cap.
+    pub max_batch_urls: u8,
+    /// Hard crawl page cap.
+    pub max_crawl_pages: u16,
+    /// Hard crawl depth cap.
+    pub max_crawl_depth: u8,
+    /// Hard query count per run.
+    pub max_queries_per_run: u32,
+    /// Hard deep count per run.
+    pub max_deep_calls_per_run: u32,
+    /// Maximum top-level properties in a deep output schema.
+    pub max_schema_properties: usize,
+    /// Maximum JSON Schema nesting depth.
+    pub max_schema_depth: usize,
+    /// Batch status poll attempts.
+    pub batch_poll_attempts: u32,
+    /// Delay between batch status polls.
+    pub batch_poll_delay_ms: u64,
+    /// Total batch wait budget.
+    pub batch_timeout_ms: u64,
+}
+
+impl Default for WebToolsLimits {
+    fn default() -> Self {
+        Self {
+            approval_ttl_ms: 5 * 60 * 1_000,
+            job_ttl_ms: 55 * 60 * 1_000,
+            idempotency_ttl_ms: 5 * 60 * 1_000,
+            max_inline_bytes: 100 * 1024,
+            max_artifact_bytes: 50 * 1024 * 1024,
+            max_links: 500,
+            max_batch_urls: 50,
+            max_crawl_pages: 200,
+            max_crawl_depth: 4,
+            max_queries_per_run: 20,
+            max_deep_calls_per_run: 1,
+            max_schema_properties: 10,
+            max_schema_depth: 2,
+            batch_poll_attempts: 120,
+            batch_poll_delay_ms: 250,
+            batch_timeout_ms: 30_000,
+        }
+    }
+}
+
+/// The public-web slice of the Sheeps `ToolGateway`.
+#[async_trait]
+pub trait ToolGateway {
+    /// Authorize, budget, audit, and dispatch one model-facing call.
+    async fn invoke(
+        &mut self,
+        principal: &Principal,
+        call: ToolCall,
+        meta: RequestMeta,
+    ) -> ToolResult<ToolOutcome>;
+
+    /// Tools visible to this principal after grant and class filtering.
+    fn catalog(&self, principal: &Principal) -> Vec<ToolDescriptor>;
+}
+
+/// Gateway implementation. Provider clients and keys stay behind this boundary.
+pub struct WebToolsGateway {
+    exa: ExaClient,
+    firecrawl: FirecrawlClient,
+    clock: Arc<dyn Clock>,
+    audit: Arc<dyn AuditSink>,
+    l1: L1SearchCache,
+    l2: Box<dyn SearchCacheStore>,
+    artifacts: Arc<dyn ArtifactSink>,
+    resolver: Arc<dyn AddressResolver>,
+    approvals: ApprovalLedger,
+    budgets: BudgetLedger,
+    quotas: QuotaLedger,
+    jobs: JobRegistry,
+    idempotency: BTreeMap<String, IdempotentEntry>,
+    policy_version: u64,
+    limits: WebToolsLimits,
+}
+
+impl WebToolsGateway {
+    /// Construct a gateway. Every production dependency is injected explicitly.
+    pub fn new(
+        exa: ExaClient,
+        firecrawl: FirecrawlClient,
+        clock: Arc<dyn Clock>,
+        audit: Arc<dyn AuditSink>,
+        cache: Box<dyn SearchCacheStore>,
+        artifacts: Arc<dyn ArtifactSink>,
+        resolver: Arc<dyn AddressResolver>,
+    ) -> Self {
+        Self {
+            exa,
+            firecrawl,
+            clock,
+            audit,
+            l1: L1SearchCache::new(),
+            l2: cache,
+            artifacts,
+            resolver,
+            approvals: ApprovalLedger::default(),
+            budgets: BudgetLedger::default(),
+            quotas: QuotaLedger::default(),
+            jobs: JobRegistry::default(),
+            idempotency: BTreeMap::new(),
+            policy_version: 1,
+            limits: WebToolsLimits::default(),
+        }
+    }
+
+    /// Replace hard limits.
+    pub fn with_limits(mut self, limits: WebToolsLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Set the policy version bound into approvals and audit.
+    pub const fn with_policy_version(mut self, version: u64) -> Self {
+        self.policy_version = version;
+        self
+    }
+
+    /// Record a trusted human decision for a previously issued gate.
+    pub fn approve(
+        &mut self,
+        principal: &Principal,
+        request: &ApprovalRequest,
+        step_up: bool,
+    ) -> ToolResult<ApprovalProof> {
+        self.approvals
+            .approve(principal, request, step_up, self.clock.now())
+    }
+
+    async fn authorize(
+        &mut self,
+        principal: &Principal,
+        request: &ToolRequest,
+        class: ApprovalClass,
+        grant_version: u64,
+        details: Vec<(String, String)>,
+        meta: RequestMeta,
+        now: Timestamp,
+    ) -> ToolResult<Authorization> {
+        if !class.needs_human() {
+            if meta.approval.is_some() {
+                return Err(ToolError::InvalidRequest("approval"));
+            }
+            return Ok(Authorization::Proceed(false));
+        }
+        let op_hash = ContentHash::compute_json(&(
+            request.name(),
+            request,
+            &principal.workspace_id,
+            principal.bot_id,
+            principal.run_id,
+            self.policy_version,
+            grant_version,
+        ))
+        .map_err(|_| ToolError::Internal("approval_hash"))?;
+        let expires_at = meta
+            .approval
+            .as_ref()
+            .map(|proof| proof.expires_at)
+            .unwrap_or_else(|| {
+                Timestamp::from_millis(now.as_millis().saturating_add(self.limits.approval_ttl_ms))
+            });
+        let approval = ApprovalRequest {
+            tool: request.name().to_owned(),
+            class,
+            op_hash,
+            workspace_id: principal.workspace_id.clone(),
+            bot_id: principal.bot_id,
+            run_id: principal.run_id,
+            policy_version: self.policy_version,
+            grant_version,
+            expires_at,
+            headline: format!(
+                "Approve {} for workspace {}",
+                request.name(),
+                principal.workspace_id
+            ),
+            details,
+        };
+        if let Some(proof) = meta.approval {
+            self.approvals.consume(principal, &approval, &proof, now)?;
+            Ok(Authorization::Proceed(true))
+        } else {
+            self.approvals.issue(approval.clone());
+            Ok(Authorization::NeedsApproval(approval))
+        }
+    }
+
+    fn idempotent_get(&mut self, key: &str, now: Timestamp) -> Option<ToolOutcome> {
+        let expired = self.idempotency.get(key).is_some_and(|entry| {
+            age_secs(now, entry.created_at) * 1_000 > self.limits.idempotency_ttl_ms
+        });
+        if expired {
+            self.idempotency.remove(key);
+        }
+        self.idempotency.get(key).map(|entry| entry.outcome.clone())
+    }
+
+    fn idempotent_put(&mut self, key: String, outcome: ToolOutcome, now: Timestamp) {
+        self.idempotency.retain(|_, entry| {
+            age_secs(now, entry.created_at) * 1_000 <= self.limits.idempotency_ttl_ms
+        });
+        self.idempotency.insert(
+            key,
+            IdempotentEntry {
+                outcome,
+                created_at: now,
+            },
+        );
+    }
+}
+
+#[derive(Debug)]
+enum Authorization {
+    Proceed(bool),
+    NeedsApproval(ApprovalRequest),
+}
+
+#[derive(Debug, Clone)]
+struct IdempotentEntry {
+    outcome: ToolOutcome,
+    created_at: Timestamp,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AuditDraft {
+    pub(crate) tool: String,
+    pub(crate) family: Option<Family>,
+    pub(crate) provider: Option<&'static str>,
+    pub(crate) region: Option<crate::authorization::SearchRegion>,
+    pub(crate) query_hash: Option<ContentHash>,
+    pub(crate) query_length: Option<u32>,
+    pub(crate) query_redactions: Vec<String>,
+    pub(crate) url_digests: Vec<ContentHash>,
+    pub(crate) origins: Vec<String>,
+    pub(crate) request_id: Option<String>,
+    pub(crate) cost_estimated_usd_micros: u64,
+    pub(crate) cost_actual_usd_micros: u64,
+    pub(crate) cost_source: CostSource,
+    pub(crate) cache_hit: Option<CacheLayer>,
+    pub(crate) stale: bool,
+    pub(crate) degraded: bool,
+    pub(crate) pages_requested: u32,
+    pub(crate) pages_done: u32,
+    pub(crate) job_handle: Option<String>,
+    pub(crate) artifact_id: Option<String>,
+    pub(crate) grant_version: u64,
+    pub(crate) error_code: Option<String>,
+}
+
+impl AuditDraft {
+    fn for_call(call: &ToolCall) -> Self {
+        let family = if call.name.starts_with("search.") {
+            Some(Family::Search)
+        } else if call.name.starts_with("web.") {
+            Some(Family::Web)
+        } else {
+            None
+        };
+        Self {
+            tool: call.name.clone(),
+            family,
+            cost_source: CostSource::NotBilled,
+            ..Self::default()
+        }
+    }
+}
+
+#[async_trait]
+impl ToolGateway for WebToolsGateway {
+    async fn invoke(
+        &mut self,
+        principal: &Principal,
+        call: ToolCall,
+        meta: RequestMeta,
+    ) -> ToolResult<ToolOutcome> {
+        let now = self.clock.now();
+        let mut draft = AuditDraft::for_call(&call);
+        let request = match ToolRequest::parse(&call) {
+            Ok(request) => request,
+            Err(error) => {
+                draft.error_code = Some(error.code().to_owned());
+                return self
+                    .settle(principal, draft, ApprovalClass::A0, Err(error))
+                    .await;
+            }
+        };
+        draft.tool = request.name().to_owned();
+        let (family, grant_version, base_class, granted) = match &request {
+            ToolRequest::SearchQuery(_)
+            | ToolRequest::SearchDeep(_)
+            | ToolRequest::SearchStatus(_)
+            | ToolRequest::SearchCachePurge(_) => {
+                let tool = SearchTool::parse(request.name())?;
+                let class = tool.class_for(principal.search.data_class);
+                (
+                    Family::Search,
+                    principal.search.version,
+                    class,
+                    principal.search.tools.contains(&tool),
+                )
+            }
+            _ => {
+                let tool = WebTool::parse(request.name())?;
+                (
+                    Family::Web,
+                    principal.web.version,
+                    tool.base_class(),
+                    principal.web.tools.contains(&tool),
+                )
+            }
+        };
+        draft.family = Some(family);
+        draft.grant_version = grant_version;
+        if !granted {
+            let error = ToolError::Scope;
+            draft.error_code = Some(error.code().to_owned());
+            return self.settle(principal, draft, base_class, Err(error)).await;
+        }
+        let ceiling = match family {
+            Family::Search => principal.search.max_class,
+            Family::Web => principal.web.max_class,
+        };
+        if !base_class.fits(ceiling) {
+            let error = ToolError::Scope;
+            draft.error_code = Some(error.code().to_owned());
+            return self.settle(principal, draft, base_class, Err(error)).await;
+        }
+        let result = match family {
+            Family::Search => {
+                self.invoke_search(principal, request, meta, &mut draft, now)
+                    .await
+            }
+            Family::Web => {
+                self.invoke_web(principal, request, meta, &mut draft, now)
+                    .await
+            }
+        };
+        let class = match &result {
+            Ok((_, class, _)) => *class,
+            Err(_) => base_class,
+        };
+        let result = result.map(|(outcome, _, approved)| (outcome, approved));
+        self.settle(principal, draft, class, result).await
+    }
+
+    fn catalog(&self, principal: &Principal) -> Vec<ToolDescriptor> {
+        let mut tools = Vec::new();
+        for tool in SearchTool::ALL {
+            if !principal.search.tools.contains(&tool) {
+                continue;
+            }
+            let class = tool.class_for(principal.search.data_class);
+            if class.fits(principal.search.max_class) {
+                tools.push(ToolDescriptor::search(tool, class));
+            }
+        }
+        for tool in WebTool::ALL {
+            if principal.web.tools.contains(&tool)
+                && tool.base_class().fits(principal.web.max_class)
+            {
+                tools.push(ToolDescriptor::web(tool));
+            }
+        }
+        tools
+    }
+}
+
+impl WebToolsGateway {
+    async fn settle(
+        &self,
+        principal: &Principal,
+        mut draft: AuditDraft,
+        class: ApprovalClass,
+        result: ToolResult<(ToolOutcome, bool)>,
+    ) -> ToolResult<ToolOutcome> {
+        let (decision, error_code, result_bytes) = match &result {
+            Ok((ToolOutcome::NeedsApproval(_), _)) => (
+                AuditDecision::NeedsApproval,
+                draft.error_code.clone(),
+                outcome_bytes(&result),
+            ),
+            Ok((outcome, approved)) => {
+                let decision = if *approved {
+                    AuditDecision::Approved
+                } else if class == ApprovalClass::A1 {
+                    AuditDecision::Notified
+                } else {
+                    AuditDecision::Allowed
+                };
+                (decision, draft.error_code.clone(), outcome_bytes(&result))
+            }
+            Err(error) => {
+                draft.error_code = Some(error.code().to_owned());
+                (AuditDecision::Denied, draft.error_code.clone(), 0)
+            }
+        };
+        let event = AuditEvent {
+            occurred_at: self.clock.now(),
+            tool: draft.tool,
+            family: draft.family.unwrap_or(Family::Search),
+            class,
+            decision,
+            error_code,
+            bot_id: principal.bot_id,
+            run_id: principal.run_id,
+            workspace_id: principal.workspace_id.clone(),
+            provider: draft.provider,
+            region: draft.region,
+            query_hash: draft.query_hash,
+            query_length: draft.query_length,
+            query_redactions: draft.query_redactions,
+            url_digests: draft.url_digests,
+            origins: draft.origins,
+            request_id: draft.request_id,
+            cost_estimated_usd_micros: draft.cost_estimated_usd_micros,
+            cost_actual_usd_micros: draft.cost_actual_usd_micros,
+            cost_source: draft.cost_source,
+            cache_hit: draft.cache_hit,
+            stale: draft.stale,
+            degraded: draft.degraded,
+            pages_requested: draft.pages_requested,
+            pages_done: draft.pages_done,
+            job_handle: draft.job_handle,
+            artifact_id: draft.artifact_id,
+            result_bytes,
+            policy_version: self.policy_version,
+            grant_version: draft.grant_version,
+        };
+        let audit_result = self.audit.record(event).await;
+        match result {
+            Ok((outcome, _)) => {
+                audit_result?;
+                Ok(outcome)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn outcome_bytes(result: &ToolResult<(ToolOutcome, bool)>) -> u64 {
+    result
+        .as_ref()
+        .ok()
+        .and_then(|(outcome, _)| serde_json::to_vec(outcome).ok())
+        .map_or(0, |bytes| bytes.len() as u64)
+}
+
+pub(crate) fn age_secs(now: Timestamp, then: Timestamp) -> u64 {
+    now.duration_since(then).unwrap_or(0) / 1_000
+}
+
+pub(crate) fn search_timeout(lite: bool, deep: bool) -> Duration {
+    if deep {
+        Duration::from_secs(30)
+    } else if lite {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(12)
+    }
+}

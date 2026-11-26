@@ -1,0 +1,515 @@
+//! Firecrawl Local v2 HTTP adapter. Cloud fallback is rejected fail-closed.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use secrecy::SecretString;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::error::{ToolError, ToolResult};
+use crate::http::{HttpMethod, HttpRequest, HttpTransport, ReqwestTransport};
+use crate::protocol::WebLink;
+
+/// One parsed local scrape result.
+#[derive(Debug, Clone)]
+pub struct ScrapeResponse {
+    /// Sanitized markdown from the local engine.
+    pub markdown: String,
+    /// Links from the local engine.
+    pub links: Vec<WebLink>,
+    /// Target status code; target 4xx/5xx are results, not tool failures.
+    pub status_code: Option<u16>,
+    /// Final URL reported by the engine, when present.
+    pub source_url: Option<String>,
+}
+
+/// Map response.
+#[derive(Debug, Clone)]
+pub struct MapResponse {
+    /// Links discovered from the entry page and sitemap.
+    pub links: Vec<WebLink>,
+}
+
+/// Crawl/batch start response. The raw id stays at the adapter boundary.
+#[derive(Debug, Clone)]
+pub struct JobStart {
+    /// Raw Firecrawl job id; never returned to a sheep.
+    pub id: String,
+    /// Initial status.
+    pub status: String,
+}
+
+/// Crawl/batch status response.
+#[derive(Debug, Clone)]
+pub struct JobStatus {
+    /// Engine status.
+    pub status: String,
+    /// Completed page count.
+    pub completed: u16,
+    /// Total page count.
+    pub total: u16,
+    /// Completed page payloads.
+    pub pages: Vec<ScrapeResponse>,
+}
+
+/// Firecrawl Local client with a private local token.
+pub struct FirecrawlClient {
+    endpoint: String,
+    token: SecretString,
+    transport: Arc<dyn HttpTransport>,
+    timeout: Duration,
+}
+
+impl FirecrawlClient {
+    /// Build a production client for a loopback Firecrawl Local endpoint.
+    pub fn new(endpoint: impl Into<String>, token: SecretString) -> ToolResult<Self> {
+        Self::with_transport(
+            endpoint,
+            token,
+            Arc::new(ReqwestTransport::new()?),
+            Duration::from_secs(30),
+        )
+    }
+
+    /// Build a client with an injected transport and deadline.
+    pub fn with_transport(
+        endpoint: impl Into<String>,
+        token: SecretString,
+        transport: Arc<dyn HttpTransport>,
+        timeout: Duration,
+    ) -> ToolResult<Self> {
+        let endpoint = endpoint.into().trim_end_matches('/').to_owned();
+        let parsed =
+            Url::parse(&endpoint).map_err(|_| ToolError::InvalidRequest("web_endpoint"))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !parsed.path().is_empty() && parsed.path() != "/"
+            || !loopback_host(
+                parsed
+                    .host_str()
+                    .ok_or(ToolError::InvalidRequest("web_endpoint"))?,
+            )
+        {
+            return Err(ToolError::InvalidRequest("web_endpoint"));
+        }
+        Ok(Self {
+            endpoint,
+            token,
+            transport,
+            timeout,
+        })
+    }
+
+    /// Scrape one public URL as fixed local formats.
+    pub async fn scrape(&self, url: &str) -> ToolResult<ScrapeResponse> {
+        let response = self
+            .send(
+                HttpMethod::Post,
+                "/v2/scrape",
+                Some(json!({
+                    "url": url,
+                    "formats": ["markdown", "links"],
+                    "onlyMainContent": true,
+                    "timeout": self.timeout.as_secs() * 1_000
+                })),
+            )
+            .await?;
+        let raw: RawScrape = parse_response(response)?;
+        let data = raw.data.unwrap_or(RawScrapeData {
+            markdown: raw.markdown.unwrap_or_default(),
+            links: raw.links.unwrap_or_default(),
+            metadata: raw.metadata.unwrap_or_default(),
+        });
+        Ok(ScrapeResponse {
+            markdown: data.markdown,
+            links: data.links.into_iter().map(Into::into).collect(),
+            status_code: data.metadata.status_code,
+            source_url: data.metadata.source_url,
+        })
+    }
+
+    /// Map one public site.
+    pub async fn map(&self, url: &str, limit: u16) -> ToolResult<MapResponse> {
+        let response = self
+            .send(
+                HttpMethod::Post,
+                "/v2/map",
+                Some(json!({"url": url, "limit": limit})),
+            )
+            .await?;
+        let raw: RawMap = parse_response(response)?;
+        let links = raw
+            .data
+            .map(|data| data.links)
+            .or(raw.links)
+            .unwrap_or_default();
+        Ok(MapResponse {
+            links: links.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    /// Start an explicit batch scrape.
+    pub async fn batch_start(&self, urls: &[String]) -> ToolResult<JobStart> {
+        let response = self
+            .send(
+                HttpMethod::Post,
+                "/v2/batch/scrape",
+                Some(json!({
+                    "urls": urls,
+                    "formats": ["markdown", "links"],
+                    "onlyMainContent": true
+                })),
+            )
+            .await?;
+        let raw: RawJobStart = parse_response(response)?;
+        Ok(JobStart {
+            id: raw
+                .data
+                .unwrap_or(RawJobId {
+                    id: raw.id.unwrap_or_default(),
+                })
+                .id,
+            status: raw.status.unwrap_or_else(|| "queued".into()),
+        })
+    }
+
+    /// Read batch status.
+    pub async fn batch_status(&self, id: &str) -> ToolResult<JobStatus> {
+        self.job_status(HttpMethod::Get, &format!("/v2/batch/scrape/{id}"), None)
+            .await
+    }
+
+    /// Start a bounded crawl.
+    pub async fn crawl_start(
+        &self,
+        url: &str,
+        limit: u16,
+        max_depth: u8,
+        include_paths: &[String],
+        exclude_paths: &[String],
+    ) -> ToolResult<JobStart> {
+        let mut body = serde_json::Map::new();
+        body.insert("url".into(), json!(url));
+        body.insert("limit".into(), json!(limit));
+        body.insert("maxDepth".into(), json!(max_depth));
+        body.insert("formats".into(), json!(["markdown", "links"]));
+        body.insert("onlyMainContent".into(), json!(true));
+        if !include_paths.is_empty() {
+            body.insert("includePaths".into(), json!(include_paths));
+        }
+        if !exclude_paths.is_empty() {
+            body.insert("excludePaths".into(), json!(exclude_paths));
+        }
+        let response = self
+            .send(HttpMethod::Post, "/v2/crawl", Some(Value::Object(body)))
+            .await?;
+        let raw: RawJobStart = parse_response(response)?;
+        Ok(JobStart {
+            id: raw
+                .data
+                .unwrap_or(RawJobId {
+                    id: raw.id.unwrap_or_default(),
+                })
+                .id,
+            status: raw.status.unwrap_or_else(|| "queued".into()),
+        })
+    }
+
+    /// Read crawl status.
+    pub async fn crawl_status(&self, id: &str) -> ToolResult<JobStatus> {
+        self.job_status(HttpMethod::Get, &format!("/v2/crawl/{id}"), None)
+            .await
+    }
+
+    /// Idempotently cancel a crawl.
+    pub async fn crawl_cancel(&self, id: &str) -> ToolResult<()> {
+        let response = self
+            .send(HttpMethod::Delete, &format!("/v2/crawl/{id}"), None)
+            .await?;
+        let _: RawCancel = parse_response(response)?;
+        Ok(())
+    }
+
+    /// Check local health without calling any cloud route.
+    pub async fn health(&self) -> ToolResult<()> {
+        let response = self.send(HttpMethod::Get, "/health", None).await?;
+        if response.status == 200 {
+            Ok(())
+        } else {
+            Err(ToolError::WebUnavailable)
+        }
+    }
+
+    async fn job_status(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> ToolResult<JobStatus> {
+        let response = self.send(method, path, body).await?;
+        let raw: RawJobStatus = parse_response(response)?;
+        let data = raw.data.unwrap_or_default();
+        let status = raw
+            .status
+            .or(data.status)
+            .unwrap_or_else(|| "unknown".into());
+        let completed = data.completed.or(raw.completed).unwrap_or(0);
+        let total = data.total.or(raw.total).unwrap_or(completed);
+        let pages = data
+            .pages
+            .unwrap_or_default()
+            .into_iter()
+            .map(parse_scrape_data)
+            .collect();
+        Ok(JobStatus {
+            status,
+            completed,
+            total,
+            pages,
+        })
+    }
+
+    async fn send(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+    ) -> ToolResult<crate::http::HttpResponse> {
+        let url = format!("{}{path}", self.endpoint);
+        let mut request = match method {
+            HttpMethod::Get => HttpRequest::get(url),
+            HttpMethod::Post => {
+                let body = body.ok_or(ToolError::Internal("missing_body"))?;
+                HttpRequest::post_json(url, &body)?
+            }
+            HttpMethod::Delete => HttpRequest::delete(url),
+        }
+        .header(
+            "Authorization",
+            format!("Bearer {}", self.token.expose_secret()),
+        )
+        .timeout(self.timeout);
+        let response = self
+            .transport
+            .send(request)
+            .await
+            .map_err(|error| match error {
+                ToolError::HttpTimeout => ToolError::WebUnavailable,
+                other => other,
+            })?;
+        ensure_local(&response)?;
+        if response.status == 401 || response.status == 403 {
+            return Err(ToolError::WebUnavailable);
+        }
+        if response.status == 404 {
+            return Err(ToolError::WebUnknown);
+        }
+        if !(200..300).contains(&response.status) {
+            return Err(ToolError::WebUnavailable);
+        }
+        Ok(response)
+    }
+}
+
+fn parse_response<T: serde::de::DeserializeOwned>(
+    response: crate::http::HttpResponse,
+) -> ToolResult<T> {
+    if response.body.is_empty() {
+        return Err(ToolError::Http);
+    }
+    response.json()
+}
+
+fn ensure_local(response: &crate::http::HttpResponse) -> ToolResult<()> {
+    if response.body.is_empty() {
+        return Ok(());
+    }
+    let value: Value = serde_json::from_slice(&response.body).map_err(|_| ToolError::Http)?;
+    if contains_cloud_source(&value) {
+        return Err(ToolError::CloudFallback);
+    }
+    Ok(())
+}
+
+fn contains_cloud_source(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            (key == "source" && value.as_str() == Some("firecrawl-cloud"))
+                || contains_cloud_source(value)
+        }),
+        Value::Array(values) => values.iter().any(contains_cloud_source),
+        _ => false,
+    }
+}
+
+fn loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(address)) => address.is_loopback(),
+        Ok(IpAddr::V6(address)) => {
+            address.is_loopback()
+                || address == Ipv6Addr::LOCALHOST
+                || address.to_ipv4().is_some_and(Ipv4Addr::is_loopback)
+        }
+        Err(_) => false,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawScrape {
+    #[serde(default)]
+    data: Option<RawScrapeData>,
+    #[serde(default)]
+    markdown: Option<String>,
+    #[serde(default)]
+    links: Option<Vec<RawLink>>,
+    #[serde(default)]
+    metadata: Option<RawMetadata>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawScrapeData {
+    #[serde(default)]
+    markdown: String,
+    #[serde(default)]
+    links: Vec<RawLink>,
+    #[serde(default)]
+    metadata: RawMetadata,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawMetadata {
+    #[serde(default, alias = "statusCode")]
+    status_code: Option<u16>,
+    #[serde(default, alias = "sourceURL")]
+    source_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawLink {
+    Text(String),
+    Object {
+        url: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+}
+
+impl From<RawLink> for WebLink {
+    fn from(value: RawLink) -> Self {
+        match value {
+            RawLink::Text(url) => Self { url, title: None },
+            RawLink::Object { url, title } => Self { url, title },
+        }
+    }
+}
+
+fn parse_scrape_data(data: RawScrapeData) -> ScrapeResponse {
+    ScrapeResponse {
+        markdown: data.markdown,
+        links: data.links.into_iter().map(Into::into).collect(),
+        status_code: data.metadata.status_code,
+        source_url: data.metadata.source_url,
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawMap {
+    #[serde(default)]
+    data: Option<RawMapData>,
+    #[serde(default)]
+    links: Option<Vec<RawLink>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawMapData {
+    #[serde(default)]
+    links: Vec<RawLink>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawJobStart {
+    #[serde(default)]
+    data: Option<RawJobId>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawJobId {
+    #[serde(default)]
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawJobStatus {
+    #[serde(default)]
+    data: Option<RawJobData>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    completed: Option<u16>,
+    #[serde(default)]
+    total: Option<u16>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawJobData {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    completed: Option<u16>,
+    #[serde(default)]
+    total: Option<u16>,
+    #[serde(default)]
+    pages: Option<Vec<RawScrapeData>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawCancel {
+    #[serde(default, alias = "success")]
+    _success: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_source_is_detected_recursively() {
+        let response = crate::http::HttpResponse {
+            status: 200,
+            headers: Default::default(),
+            body: br#"{"data":{"metadata":{"source":"firecrawl-cloud"}}}"#.to_vec(),
+        };
+        assert_eq!(
+            ensure_local(&response).unwrap_err().code(),
+            "E_CLOUD_FALLBACK"
+        );
+    }
+
+    #[test]
+    fn endpoint_must_be_loopback() {
+        assert!(
+            FirecrawlClient::with_transport(
+                "https://example.com",
+                SecretString::from("token"),
+                Arc::new(ReqwestTransport::new().unwrap()),
+                Duration::from_secs(1),
+            )
+            .is_err()
+        );
+    }
+}

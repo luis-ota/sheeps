@@ -7,6 +7,7 @@ members = [
     "crates/sheeps-herdr",
     "crates/sheeps-server",
     "crates/sheeps-store",
+    "crates/sheeps-web-tools",
 ]
 
 [workspace.package]
@@ -25,10 +26,13 @@ unsafe_code = "forbid"
 sheeps-core = { path = "crates/sheeps-core" }
 sheeps-herdr = { path = "crates/sheeps-herdr" }
 sheeps-store = { path = "crates/sheeps-store" }
+sheeps-web-tools = { path = "crates/sheeps-web-tools" }
 
 # CLI e runtime
+async-trait = "0.1"
 clap = { version = "4.6", features = ["derive"] }
-tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 
 # TUI — pinadas conforme ADR 013 (ratatui 0.30.2 + crossterm 0.29.0)
 ratatui = { version = "=0.30.2", features = ["crossterm"] }
@@ -53,4 +57,8 @@ ulid = { version = "1.1", features = ["serde"] }
 directories = "6.0"
 secrecy = { version = "0.10.3", features = ["serde"] }
 tracing = "0.1"
-time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
+time = { version = "0.3", default-features = false, features = ["std", "local-offset", "parsing", "formatting"] }
+url = "2.5"
+regex = "1.12"
+unicode-normalization = "0.1"
+rand = "0.9"
