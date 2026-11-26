@@ -1,0 +1,108 @@
+//! Audit events for `browser.*`.
+//!
+//! Events carry ids, classes, origins, and digests; never page text, cookies,
+//! credentials, artifact bytes, or raw adapter messages.
+
+use sheeps_core::hash::ContentHash;
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_core::time::Timestamp;
+
+use crate::class::{ApprovalClass, BrowserTool};
+use crate::origin::Origin;
+use crate::profile::ProfileId;
+use crate::session::TabHandle;
+
+/// Gateway decision recorded on every call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditDecision {
+    /// Allowed without notification.
+    Allowed,
+    /// Allowed and notified (`a1`).
+    Notified,
+    /// A human approval was consumed for this call.
+    Approved,
+    /// Returned a gate to the caller.
+    NeedsApproval,
+    /// Refused before dispatch.
+    Denied,
+}
+
+/// One audit record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEvent {
+    /// Event time.
+    pub occurred_at: Timestamp,
+    /// Tool name.
+    pub tool: BrowserTool,
+    /// Effective class.
+    pub class: ApprovalClass,
+    /// Gateway decision.
+    pub decision: AuditDecision,
+    /// Bot.
+    pub bot_id: BotId,
+    /// Run.
+    pub run_id: RunId,
+    /// Workspace.
+    pub workspace_id: String,
+    /// Bound profile, when known.
+    pub profile_id: Option<ProfileId>,
+    /// Opaque tab handle, when known.
+    pub tab_handle: Option<TabHandle>,
+    /// Origin of the operation.
+    pub origin: Option<Origin>,
+    /// Page digest at decision time.
+    pub page_digest: Option<ContentHash>,
+    /// HMAC of the exact operation, when an approval was consumed.
+    pub op_hash: Option<ContentHash>,
+    /// Effect or input action, when the tool has one.
+    pub action: Option<String>,
+    /// Stable error code for a denial.
+    pub error_code: Option<&'static str>,
+    /// Bytes returned to the caller.
+    pub bytes_out: u64,
+}
+
+/// Destination of audit records. Production writes the workspace chain.
+pub trait AuditSink: Send {
+    /// Record one event. Audit failure never rolls back the browser effect.
+    fn record(&mut self, event: AuditEvent);
+}
+
+/// Audit sink used when no coordinator store is wired in.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopAudit;
+
+impl AuditSink for NoopAudit {
+    fn record(&mut self, _event: AuditEvent) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ulid::Ulid;
+
+    #[test]
+    fn event_renders_without_content_fields() {
+        let event = AuditEvent {
+            occurred_at: Timestamp::from_millis(1),
+            tool: BrowserTool::Read,
+            class: ApprovalClass::A0,
+            decision: AuditDecision::Allowed,
+            bot_id: BotId::from_ulid(Ulid::new()),
+            run_id: RunId::from_ulid(Ulid::new()),
+            workspace_id: "ws".into(),
+            profile_id: None,
+            tab_handle: None,
+            origin: Some(Origin::parse("https://example.com").unwrap()),
+            page_digest: Some(ContentHash::compute_bytes(b"page")),
+            op_hash: None,
+            action: None,
+            error_code: None,
+            bytes_out: 42,
+        };
+        let rendered = format!("{event:?}");
+        assert!(rendered.contains("example.com"));
+        assert!(!rendered.contains("cookie"));
+        assert!(!rendered.contains("token"));
+    }
+}

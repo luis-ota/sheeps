@@ -1709,6 +1709,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheeps-browser"
+version = "0.1.0"
+dependencies = [
+ "semver",
+ "serde_json",
+ "sha2",
+ "sheeps-core",
+ "thiserror 2.0.21",
+ "ulid",
+]
+
+[[package]]
 name = "sheeps-core"
 version = "0.1.0"
 dependencies = [
