@@ -4,8 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -358,7 +357,9 @@ fn loopback_host(host: &str) -> bool {
         Ok(IpAddr::V6(address)) => {
             address.is_loopback()
                 || address == Ipv6Addr::LOCALHOST
-                || address.to_ipv4().is_some_and(Ipv4Addr::is_loopback)
+                || address
+                    .to_ipv4()
+                    .is_some_and(|address| address.is_loopback())
         }
         Err(_) => false,
     }

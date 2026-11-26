@@ -23,7 +23,7 @@ struct BudgetEntry {
     spent: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct RunBudgetKey {
     workspace: String,
     bot: BotId,
@@ -31,7 +31,7 @@ struct RunBudgetKey {
     scope: BudgetScope,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct DayBudgetKey {
     workspace: String,
     bot: BotId,
@@ -175,14 +175,14 @@ impl BudgetLedger {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct RunKey {
     workspace: String,
     bot: BotId,
     run: RunId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct BotKey {
     workspace: String,
     bot: BotId,

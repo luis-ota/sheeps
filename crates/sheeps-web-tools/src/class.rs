@@ -5,7 +5,8 @@ use std::fmt;
 
 use crate::error::{ToolError, ToolResult};
 /// Capataz approval class, ordered from least to most restrictive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ApprovalClass {
     /// Read or reversible internal effect; no notification.
     A0,
@@ -110,7 +111,7 @@ impl SearchTool {
     }
 
     /// Effective class for a workspace data class.
-    pub const fn class_for(self, data_class: DataClass) -> ApprovalClass {
+    pub fn class_for(self, data_class: DataClass) -> ApprovalClass {
         match self {
             Self::Query | Self::Deep if data_class == DataClass::Confidential => ApprovalClass::A2,
             _ => self.base_class(),

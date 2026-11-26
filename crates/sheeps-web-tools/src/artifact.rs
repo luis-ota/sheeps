@@ -1,6 +1,7 @@
 //! Artifact storage for oversized web content. Audit records only receipts.
 
 use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -86,7 +87,6 @@ impl ArtifactSink for LocalArtifactStore {
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
         let mut file = options

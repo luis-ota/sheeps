@@ -154,7 +154,7 @@ fn public_v6(address: Ipv6Addr) -> bool {
     if address.is_loopback()
         || address.is_unspecified()
         || address.is_multicast()
-        || address.is_link_local()
+        || address.is_unicast_link_local()
         || (segments[0] & 0xfe00) == 0xfc00
         || address.to_ipv4_mapped().is_some()
         || (segments[0] == 0x64 && segments[1] == 0xff9b)

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use secrecy::SecretString;
-use serde::{Deserialize, Serialize};
+use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::authorization::SearchRegion;
@@ -132,6 +132,8 @@ impl std::fmt::Debug for ExaRequest {
 pub struct ExaResponse {
     /// Provider request id.
     pub request_id: Option<String>,
+    /// Requested mode.
+    pub search_type: String,
     /// Provider search time.
     pub search_time_ms: Option<f64>,
     /// Results.

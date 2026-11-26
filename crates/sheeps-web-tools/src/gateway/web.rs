@@ -17,7 +17,6 @@ use crate::protocol::{
     WebLinksOutcome, WebReadOutcome,
 };
 use crate::web::adapter::JobStatus;
-use crate::web::jobs::CrawlJob;
 use crate::web::sanitize::{sanitize_text, truncate_utf8};
 use crate::web::url::{PublicUrl, canonicalize, validate_final_url, validate_public};
 
@@ -91,15 +90,18 @@ impl WebToolsGateway {
         for origin in &draft.origins {
             details.push(("origin".into(), origin.clone()));
         }
-        let approved = match self.authorize(
-            principal,
-            &prepared.typed,
-            prepared.class,
-            principal.web.version,
-            details,
-            meta,
-            now,
-        )? {
+        let approved = match self
+            .authorize(
+                principal,
+                &prepared.typed,
+                prepared.class,
+                principal.web.version,
+                details,
+                meta,
+                now,
+            )
+            .await?
+        {
             Authorization::Proceed(approved) => approved,
             Authorization::NeedsApproval(approval) => {
                 return Ok((ToolOutcome::NeedsApproval(approval), prepared.class, false));

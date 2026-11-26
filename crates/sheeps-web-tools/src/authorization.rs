@@ -390,13 +390,13 @@ pub struct ApprovalProof {
 
 impl ApprovalProof {
     /// Whether the proof is still live.
-    pub const fn is_live(&self, now: Timestamp) -> bool {
+    pub fn is_live(&self, now: Timestamp) -> bool {
         now <= self.expires_at
     }
 }
 
 /// Sanitized gate returned to the coordinator; contains no query or page body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApprovalRequest {
     /// Tool that needs a decision.
     pub tool: String,

@@ -9,9 +9,9 @@ use url::Url;
 
 use super::{AuditDraft, Authorization, WebToolsGateway, age_secs, search_timeout};
 use crate::audit::CacheLayer;
-use crate::authorization::{ApprovalClass, ContentTaint, Principal, RequestMeta, SearchRegion};
+use crate::authorization::{ContentTaint, Principal, RequestMeta, SearchRegion};
 use crate::budget::BudgetScope;
-use crate::class::{DataClass, SearchTool};
+use crate::class::{ApprovalClass, DataClass, SearchTool};
 use crate::error::{ToolError, ToolResult};
 use crate::protocol::{
     CacheInfo, CachePurgeOutcome, CostInfo, CostSource, DeepOutput, EmptyArgs, Provenance,
@@ -57,15 +57,18 @@ impl WebToolsGateway {
             }
             ToolRequest::SearchStatus(_) => {
                 let class = SearchTool::Status.class_for(principal.search.data_class);
-                match self.authorize(
-                    principal,
-                    &ToolRequest::SearchStatus(EmptyArgs::default()),
-                    class,
-                    principal.search.version,
-                    vec![],
-                    meta,
-                    now,
-                )? {
+                match self
+                    .authorize(
+                        principal,
+                        &ToolRequest::SearchStatus(EmptyArgs::default()),
+                        class,
+                        principal.search.version,
+                        vec![],
+                        meta,
+                        now,
+                    )
+                    .await?
+                {
                     Authorization::Proceed(approved) => {
                         draft.provider = Some("exa");
                         draft.region = Some(principal.search.region);
@@ -97,15 +100,18 @@ impl WebToolsGateway {
             ToolRequest::SearchCachePurge(_) => {
                 let class = SearchTool::CachePurge.class_for(principal.search.data_class);
                 let details = vec![("workspace".into(), principal.workspace_id.clone())];
-                match self.authorize(
-                    principal,
-                    &ToolRequest::SearchCachePurge(EmptyArgs::default()),
-                    class,
-                    principal.search.version,
-                    details,
-                    meta,
-                    now,
-                )? {
+                match self
+                    .authorize(
+                        principal,
+                        &ToolRequest::SearchCachePurge(EmptyArgs::default()),
+                        class,
+                        principal.search.version,
+                        details,
+                        meta,
+                        now,
+                    )
+                    .await?
+                {
                     Authorization::Proceed(approved) => {
                         let l1 = self.l1.purge_workspace(&principal.workspace_id);
                         let l2 = self.l2.purge_workspace(&principal.workspace_id)?;
@@ -153,15 +159,18 @@ impl WebToolsGateway {
             ("results".into(), prepared.provider.num_results.to_string()),
             ("region".into(), principal.search.region.as_str().into()),
         ];
-        let approved = match self.authorize(
-            principal,
-            &prepared.typed,
-            class,
-            principal.search.version,
-            details,
-            meta,
-            now,
-        )? {
+        let approved = match self
+            .authorize(
+                principal,
+                &prepared.typed,
+                class,
+                principal.search.version,
+                details,
+                meta,
+                now,
+            )
+            .await?
+        {
             Authorization::Proceed(approved) => approved,
             Authorization::NeedsApproval(approval) => {
                 return Ok((ToolOutcome::NeedsApproval(approval), class, false));
@@ -249,11 +258,11 @@ impl WebToolsGateway {
                                     ToolError::SearchUnavailable | ToolError::SearchTimeout
                                 )
                             {
-                                if let Some(entry) = self.l2.get_stale(
-                                    &principal.workspace_id,
-                                    &prepared.cache_key,
-                                    now,
-                                )? {
+                                if let Some(entry) = self
+                                    .l2
+                                    .get_stale(&principal.workspace_id, &prepared.cache_key, now)
+                                    .await?
+                                {
                                     draft.cache_hit = Some(CacheLayer::L3);
                                     draft.request_id = entry.payload.request_id.clone();
                                     draft.stale = true;
@@ -661,7 +670,8 @@ fn parse_date(raw: &str) -> ToolResult<OffsetDateTime> {
     if raw.len() > 64 {
         return Err(ToolError::SearchBadRequest);
     }
-    OffsetDateTime::parse(raw).map_err(|_| ToolError::SearchBadRequest)
+    OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| ToolError::SearchBadRequest)
 }
 
 fn normalize_domains(values: &[String], allow_wildcard: bool) -> ToolResult<Vec<String>> {

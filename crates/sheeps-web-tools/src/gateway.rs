@@ -428,7 +428,7 @@ impl WebToolsGateway {
                 draft.error_code.clone(),
                 outcome_bytes(&result),
             ),
-            Ok((outcome, approved)) => {
+            Ok((_outcome, approved)) => {
                 let decision = if *approved {
                     AuditDecision::Approved
                 } else if class == ApprovalClass::A1 {

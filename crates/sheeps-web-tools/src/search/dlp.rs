@@ -19,16 +19,19 @@ pub struct DlpReport {
 impl DlpReport {
     /// Whether screening found a secret.
     pub fn has_secret(&self) -> bool {
-        self.categories
-            .iter()
-            .any(|category| matches!(category, "secret" | "jwt" | "bearer" | "pem" | "secret_uri"))
+        self.categories.iter().any(|category| {
+            matches!(
+                *category,
+                "secret" | "jwt" | "bearer" | "pem" | "secret_uri"
+            )
+        })
     }
 
     /// Whether screening found personal data.
     pub fn has_pii(&self) -> bool {
         self.categories.iter().any(|category| {
             matches!(
-                category,
+                *category,
                 "email" | "phone" | "cpf_cnpj" | "card" | "internal_host" | "workspace_path"
             )
         })
@@ -37,7 +40,8 @@ impl DlpReport {
 
 /// NFC-normalize and collapse whitespace without changing the query's meaning.
 pub fn normalize_query(raw: &str) -> ToolResult<String> {
-    let normalized = raw.nfc().split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = raw.nfc().collect::<String>();
+    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
         return Err(ToolError::InvalidRequest("query"));
     }
@@ -52,7 +56,8 @@ pub fn normalize_objective(raw: Option<&str>) -> ToolResult<Option<String>> {
     let Some(raw) = raw else {
         return Ok(None);
     };
-    let normalized = raw.nfc().split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = raw.nfc().collect::<String>();
+    let normalized = normalized.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() || normalized.chars().count() > 512 {
         return Err(ToolError::InvalidRequest("objective"));
     }

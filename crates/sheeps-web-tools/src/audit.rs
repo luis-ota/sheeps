@@ -1,5 +1,6 @@
 //! Content-free audit events for `search.*` and `web.*`.
 
+#[cfg(test)]
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -187,7 +188,8 @@ mod tests {
             grant_version: 1,
         };
         audit.record(event).await.unwrap();
-        let rendered = format!("{audit.events.lock().await[0]:?}");
+        let event = audit.events.lock().await.remove(0);
+        let rendered = format!("{event:?}");
         assert!(!rendered.contains("query text"));
         assert!(!rendered.contains("Authorization"));
         assert!(!rendered.contains("page body"));

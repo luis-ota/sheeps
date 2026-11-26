@@ -9,6 +9,7 @@ use sheeps_core::time::Timestamp;
 
 use crate::artifact::ArtifactReceipt;
 use crate::authorization::{ApprovalRequest, ContentTaint, SearchRegion, ToolCall};
+use crate::class::DataClass;
 use crate::class::{ApprovalClass, SearchTool, WebTool};
 use crate::error::{ToolError, ToolResult};
 
@@ -385,7 +386,7 @@ pub struct CacheInfo {
 }
 
 /// One untrusted search result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchResult {
     /// Result title.
     pub title: Option<String>,
@@ -400,7 +401,7 @@ pub struct SearchResult {
 }
 
 /// Deep-search synthesis output.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeepOutput {
     /// Synthesized content.
     pub content: Value,

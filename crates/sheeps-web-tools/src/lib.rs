@@ -37,7 +37,7 @@ pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
 pub use audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer};
 pub use authorization::{
     ApprovalProof, ApprovalRequest, ContentTaint, Principal, RequestMeta, SearchGrant,
-    SearchRegion, WebGrant,
+    SearchRegion, ToolCall, WebGrant,
 };
 pub use budget::{BudgetLedger, BudgetScope, QuotaLedger};
 pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
@@ -47,7 +47,7 @@ pub use gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
 pub use http::{HttpRequest, HttpResponse, HttpTransport, ReqwestTransport};
 pub use protocol::{
     CacheInfo, CostInfo, CostSource, DeepOutput, Provenance, SearchOutcome, SearchResult,
-    SearchStatusOutcome, ToolCall, ToolOutcome, ToolRequest,
+    SearchStatusOutcome, ToolOutcome, ToolRequest,
 };
 pub use search::{ExaClient, RetryPolicy, SqliteSearchCacheStore};
 pub use web::{FirecrawlClient, SystemResolver};

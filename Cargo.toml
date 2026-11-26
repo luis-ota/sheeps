@@ -26,7 +26,6 @@ unsafe_code = "forbid"
 sheeps-core = { path = "crates/sheeps-core" }
 sheeps-herdr = { path = "crates/sheeps-herdr" }
 sheeps-store = { path = "crates/sheeps-store" }
-sheeps-web-tools = { path = "crates/sheeps-web-tools" }
 
 # CLI e runtime
 async-trait = "0.1"
