@@ -11,9 +11,12 @@ use async_trait::async_trait;
 use sheeps_core::hash::ContentHash;
 use sheeps_core::ports::Clock;
 use sheeps_core::time::Timestamp;
+use ulid::Ulid;
 
 use crate::artifact::ArtifactSink;
-use crate::audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer, PendingLedger, PendingStore};
+use crate::audit::{
+    AuditDecision, AuditEvent, AuditSink, CacheLayer, PendingLedger, PendingStore, Provider,
+};
 use crate::authorization::{
     ApprovalLedger, ApprovalProof, ApprovalRequest, Confirmation, Principal, RequestMeta, ToolCall,
 };
@@ -121,7 +124,8 @@ pub struct WebToolsGateway {
     egress_proof: EgressProof,
     approvals: ApprovalLedger,
     pending: PendingLedger,
-    pending_seq: u64,
+    /// Set once open intents from a previous process have been reconciled.
+    pending_recovered: bool,
     budgets: BudgetLedger,
     quotas: QuotaLedger,
     jobs: JobRegistry,
@@ -131,7 +135,8 @@ pub struct WebToolsGateway {
 }
 
 impl WebToolsGateway {
-    /// Construct a gateway. Every production dependency is injected explicitly.
+    /// Construct a gateway. Every production dependency is injected explicitly,
+    /// including the durable pending-effect store (no in-memory default).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         exa: ExaClient,
@@ -144,6 +149,7 @@ impl WebToolsGateway {
         notifier: Arc<dyn NotificationSink>,
         egress: Arc<dyn EgressVerifier>,
         egress_proof: EgressProof,
+        pending: Box<dyn PendingStore>,
     ) -> Self {
         Self {
             exa,
@@ -158,8 +164,8 @@ impl WebToolsGateway {
             egress,
             egress_proof,
             approvals: ApprovalLedger::default(),
-            pending: PendingLedger::default(),
-            pending_seq: 0,
+            pending: PendingLedger::with_store(pending),
+            pending_recovered: false,
             budgets: BudgetLedger::default(),
             quotas: QuotaLedger::default(),
             jobs: JobRegistry::default(),
@@ -167,12 +173,6 @@ impl WebToolsGateway {
             policy_version: 1,
             limits: WebToolsLimits::default(),
         }
-    }
-
-    /// Use a durable pending-effect ledger (production injects SQLite).
-    pub fn with_pending_store(mut self, store: Box<dyn PendingStore>) -> Self {
-        self.pending = PendingLedger::with_store(store);
-        self
     }
 
     /// Replace hard limits.
@@ -364,6 +364,12 @@ impl ToolGateway for WebToolsGateway {
         meta: RequestMeta,
     ) -> ToolResult<ToolOutcome> {
         let now = self.clock.now();
+        // Intents left open by a previous process are closed as interrupted
+        // before anything new is dispatched, so the chain stays accountable.
+        if !self.pending_recovered {
+            self.pending.recover(self.audit.as_ref(), now).await?;
+            self.pending_recovered = true;
+        }
         // The name is validated before any audit event is emitted. An unknown
         // name never reaches the audit sink with an attacker-controlled tool
         // string.
@@ -475,12 +481,13 @@ impl WebToolsGateway {
         draft: &mut AuditDraft,
         class: ApprovalClass,
     ) -> ToolResult<()> {
-        self.pending_seq = self.pending_seq.wrapping_add(1);
-        let key = format!("{}:{}", principal.run_id, self.pending_seq);
+        // A random ULID is persisted with the intent, so keys never collide
+        // across restarts or across runs sharing one ledger.
+        let key = format!("pend_{}", Ulid::new());
         let pending = self.audit_event(principal, draft, class, AuditDecision::Pending, None, 0);
         let audit = Arc::clone(&self.audit);
-        audit.record(pending).await?;
-        self.pending.begin(key.clone(), self.clock.now())?;
+        audit.record(pending.clone()).await?;
+        self.pending.begin(&key, &pending, self.clock.now())?;
         draft.pending_key = Some(key);
         Ok(())
     }
@@ -504,7 +511,7 @@ impl WebToolsGateway {
             bot_id: principal.bot_id,
             run_id: principal.run_id,
             workspace_id: principal.workspace_id.clone(),
-            provider: draft.provider,
+            provider: draft.provider.map(Provider),
             region: draft.region,
             query_hash: draft.query_hash,
             query_length: draft.query_length,

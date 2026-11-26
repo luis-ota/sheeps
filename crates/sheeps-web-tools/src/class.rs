@@ -1,11 +1,11 @@
 //! Permission classes and the fixed `search.*` / `web.*` catalog.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::error::{ToolError, ToolResult};
 /// Capataz approval class, ordered from least to most restrictive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalClass {
     /// Read or reversible internal effect; no notification.
@@ -217,7 +217,7 @@ impl fmt::Display for WebTool {
 }
 
 /// Family recorded in audit and catalog output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Family {
     /// Exa-backed discovery.

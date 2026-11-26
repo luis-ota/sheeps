@@ -9,7 +9,7 @@ use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::ports::Clock;
 use sheeps_core::time::Timestamp;
 use sheeps_web_tools::artifact::{ArtifactReceipt, ArtifactSink};
-use sheeps_web_tools::audit::{AuditDecision, AuditEvent, AuditSink};
+use sheeps_web_tools::audit::{AuditDecision, AuditEvent, AuditSink, SqlitePendingStore};
 use sheeps_web_tools::authorization::{
     Confirmation, ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
 };
@@ -210,6 +210,7 @@ fn build_gateway_with(
         notifier,
         verifier,
         egress_proof(),
+        Box::new(SqlitePendingStore::in_memory().unwrap()),
     )
     .with_limits(WebToolsLimits {
         batch_poll_attempts: 3,
@@ -471,6 +472,7 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
+        Box::new(SqlitePendingStore::in_memory().unwrap()),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     invoke(
@@ -1291,6 +1293,7 @@ async fn cache_hit_keeps_original_retrieval_time_and_avoided_estimate() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
+        Box::new(SqlitePendingStore::in_memory().unwrap()),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     let first = invoke(

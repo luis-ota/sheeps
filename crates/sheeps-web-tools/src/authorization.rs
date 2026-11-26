@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sheeps_core::hash::ContentHash;
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
@@ -12,7 +12,7 @@ use crate::class::{ApprovalClass, DataClass, SearchTool, WebTool};
 use crate::error::{ToolError, ToolResult};
 
 /// Search processing region. The endpoint is fixed by this value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchRegion {
     /// `api.exa.ai`.

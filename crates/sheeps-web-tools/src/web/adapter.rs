@@ -83,6 +83,17 @@ impl FirecrawlClient {
         )
     }
 
+    /// Production constructor. The operator's `FIRECRAWL_CLOUD` value must be
+    /// exactly `off`; any other value, or none, refuses construction.
+    pub fn from_cloud_setting(
+        endpoint: impl Into<String>,
+        token: SecretString,
+        cloud_setting: Option<&str>,
+    ) -> ToolResult<Self> {
+        crate::secrets::require_firecrawl_cloud_off(cloud_setting)?;
+        Self::new(endpoint, token)
+    }
+
     /// Build a client with an injected transport and deadline.
     pub fn with_transport(
         endpoint: impl Into<String>,
@@ -353,12 +364,21 @@ fn ensure_local(response: &crate::http::HttpResponse) -> ToolResult<()> {
 fn contains_cloud_source(value: &Value) -> bool {
     match value {
         Value::Object(object) => object.iter().any(|(key, value)| {
-            (key == "source" && value.as_str() == Some("firecrawl-cloud"))
-                || contains_cloud_source(value)
+            let flagged = match key.as_str() {
+                "source" => value.as_str().is_some_and(is_cloud_label),
+                "cloud" | "isCloud" | "cloudFallback" => value.as_bool() == Some(true),
+                _ => false,
+            };
+            flagged || contains_cloud_source(value)
         }),
         Value::Array(values) => values.iter().any(contains_cloud_source),
         _ => false,
     }
+}
+
+fn is_cloud_label(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    label == "cloud" || label.starts_with("firecrawl-cloud")
 }
 
 fn loopback_host(host: &str) -> bool {
@@ -518,6 +538,51 @@ mod tests {
         assert_eq!(
             ensure_local(&response).unwrap_err().code(),
             "E_CLOUD_FALLBACK"
+        );
+    }
+
+    #[test]
+    fn cloud_markers_in_any_shape_fail_closed() {
+        for body in [
+            r#"{"source":"cloud"}"#,
+            r#"{"data":{"metadata":{"source":"firecrawl-cloud-v2"}}}"#,
+            r#"{"data":{"cloud":true}}"#,
+            r#"{"pages":[{"isCloud":true}]}"#,
+            r#"{"data":{"cloudFallback":true}}"#,
+        ] {
+            let response = crate::http::HttpResponse {
+                status: 200,
+                headers: Default::default(),
+                body: body.as_bytes().to_vec(),
+            };
+            assert_eq!(
+                ensure_local(&response).unwrap_err().code(),
+                "E_CLOUD_FALLBACK",
+                "{body}"
+            );
+        }
+        let local = crate::http::HttpResponse {
+            status: 200,
+            headers: Default::default(),
+            body: br#"{"data":{"cloud":false,"source":"local"}}"#.to_vec(),
+        };
+        assert!(ensure_local(&local).is_ok());
+    }
+
+    #[test]
+    fn construction_requires_cloud_off() {
+        let token = || SecretString::from("token");
+        for setting in [None, Some("on")] {
+            assert_eq!(
+                FirecrawlClient::from_cloud_setting("http://127.0.0.1:3002", token(), setting)
+                    .err()
+                    .map(|error| error.code()),
+                Some("E_CLOUD_FALLBACK")
+            );
+        }
+        assert!(
+            FirecrawlClient::from_cloud_setting("http://127.0.0.1:3002", token(), Some("off"))
+                .is_ok()
         );
     }
 

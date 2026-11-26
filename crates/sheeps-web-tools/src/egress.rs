@@ -1,0 +1,589 @@
+//! Production egress for the public-web cell.
+//!
+//! Firecrawl Local dials public targets itself, so the gateway cannot pin a
+//! connection it does not own. The cell routes that engine through this
+//! loopback CONNECT proxy instead. For each tunnel the proxy:
+//!
+//! - accepts only `CONNECT <hostname>:443` (no plain HTTP, no IP literals);
+//! - resolves the host exactly once and refuses any answer that is empty or
+//!   contains a non-public address;
+//! - dials only those validated addresses, by IP, in ascending order;
+//! - forwards bytes without parsing them, so the TLS SNI and the inner
+//!   `Host` header still name the original origin.
+//!
+//! A second lookup never happens, so a DNS rebinding between validation and
+//! connect cannot change the target.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use sheeps_core::hash::ContentHash;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::error::{ToolError, ToolResult};
+use crate::ports::{EgressProof, EgressVerifier};
+use crate::web::url::{AddressResolver, canonicalize, is_public};
+
+/// The only path the proxy answers without a tunnel. It returns the cell digest.
+pub const HEALTH_PATH: &str = "/sheeps-egress/v1/health";
+
+const HTTPS_PORT: u16 = 443;
+const MAX_HEAD_BYTES: usize = 8 * 1024;
+const MAX_HEALTH_BYTES: u64 = 4 * 1024;
+const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
+const TUNNEL_LIFETIME: Duration = Duration::from_secs(300);
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// An upstream connection. Production is TCP; tests use in-memory streams.
+pub trait UpstreamStream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> UpstreamStream for T {}
+
+/// Opens an upstream connection to one already-validated address.
+#[async_trait]
+pub trait Dialer: Send + Sync {
+    /// Connect to exactly `address`. Implementations must not resolve names.
+    async fn dial(&self, address: SocketAddr) -> ToolResult<Box<dyn UpstreamStream>>;
+}
+
+/// Production dialer: plain TCP to the pinned IP with a connect deadline.
+#[derive(Debug, Default)]
+pub struct TcpDialer;
+
+#[async_trait]
+impl Dialer for TcpDialer {
+    async fn dial(&self, address: SocketAddr) -> ToolResult<Box<dyn UpstreamStream>> {
+        let stream = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(address))
+            .await
+            .map_err(|_| ToolError::HttpTimeout)?
+            .map_err(|_| ToolError::Http)?;
+        let boxed: Box<dyn UpstreamStream> = Box::new(stream);
+        Ok(boxed)
+    }
+}
+
+/// Loopback CONNECT proxy that pins every tunnel to validated public addresses.
+pub struct EgressProxy {
+    cell_digest: ContentHash,
+    resolver: Arc<dyn AddressResolver>,
+    dialer: Arc<dyn Dialer>,
+}
+
+impl EgressProxy {
+    /// Build a proxy for one web cell identity.
+    pub fn new(
+        cell_digest: ContentHash,
+        resolver: Arc<dyn AddressResolver>,
+        dialer: Arc<dyn Dialer>,
+    ) -> Self {
+        Self {
+            cell_digest,
+            resolver,
+            dialer,
+        }
+    }
+
+    /// Accept connections until the listener fails. Each client runs on its own task.
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
+        loop {
+            let (socket, _) = listener.accept().await?;
+            let proxy = Arc::clone(&self);
+            tokio::spawn(async move {
+                let _ = proxy.handle(socket).await;
+            });
+        }
+    }
+
+    /// Serve one client connection. Every refusal writes a bodiless status and closes.
+    pub async fn handle<S>(&self, mut client: S) -> ToolResult<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send,
+    {
+        let (head, leftover) = match read_head(&mut client).await {
+            Ok(parts) => parts,
+            Err(error) => {
+                respond(&mut client, "400 Bad Request", "").await;
+                return Err(error);
+            }
+        };
+        let request_line = head.lines().next().unwrap_or_default();
+        let mut parts = request_line.split(' ');
+        let method = parts.next().unwrap_or_default();
+        let target = parts.next().unwrap_or_default();
+        let version = parts.next().unwrap_or_default();
+        if parts.next().is_some() || version != "HTTP/1.1" {
+            respond(&mut client, "400 Bad Request", "").await;
+            return Err(ToolError::EgressDenied);
+        }
+        match method {
+            "GET" if target == HEALTH_PATH => {
+                let body = serde_json::json!({"cell": self.cell_digest.to_string()}).to_string();
+                respond(&mut client, "200 OK", &body).await;
+                Ok(())
+            }
+            "CONNECT" => self.tunnel(client, target, leftover).await,
+            _ => {
+                respond(&mut client, "405 Method Not Allowed", "").await;
+                Err(ToolError::EgressDenied)
+            }
+        }
+    }
+
+    async fn tunnel<S>(&self, mut client: S, target: &str, leftover: Vec<u8>) -> ToolResult<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send,
+    {
+        let Some((host, port)) = target.rsplit_once(':') else {
+            respond(&mut client, "400 Bad Request", "").await;
+            return Err(ToolError::EgressDenied);
+        };
+        if port.parse::<u16>().ok() != Some(HTTPS_PORT) {
+            respond(&mut client, "403 Forbidden", "").await;
+            return Err(ToolError::EgressDenied);
+        }
+        // Same canonical rules as `web.*` targets: hostnames only, no IP
+        // literals, no credentials, no local or internal suffixes.
+        let canonical = match canonicalize(&format!("https://{host}/"), false) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                respond(&mut client, "403 Forbidden", "").await;
+                return Err(error);
+            }
+        };
+        let answers = match self.resolver.resolve(&canonical.host, HTTPS_PORT).await {
+            Ok(answers) => answers,
+            Err(error) => {
+                respond(&mut client, "403 Forbidden", "").await;
+                return Err(error);
+            }
+        };
+        if answers.is_empty() || answers.iter().any(|address| !is_public(*address)) {
+            respond(&mut client, "403 Forbidden", "").await;
+            return Err(ToolError::DnsDenied);
+        }
+        let mut validated: Vec<IpAddr> = answers;
+        validated.sort_unstable();
+        validated.dedup();
+        let Some(mut upstream) = self.dial_pinned(&validated).await else {
+            respond(&mut client, "502 Bad Gateway", "").await;
+            return Err(ToolError::Http);
+        };
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .map_err(|_| ToolError::Http)?;
+        if !leftover.is_empty() {
+            upstream
+                .write_all(&leftover)
+                .await
+                .map_err(|_| ToolError::Http)?;
+        }
+        let copied = tokio::time::timeout(
+            TUNNEL_LIFETIME,
+            tokio::io::copy_bidirectional(&mut client, &mut upstream),
+        )
+        .await;
+        match copied {
+            Ok(Ok(_)) => Ok(()),
+            _ => Err(ToolError::Http),
+        }
+    }
+
+    /// Try the validated set in order. Only addresses from that set are dialed.
+    async fn dial_pinned(&self, validated: &[IpAddr]) -> Option<Box<dyn UpstreamStream>> {
+        for address in validated {
+            if let Ok(stream) = self
+                .dialer
+                .dial(SocketAddr::new(*address, HTTPS_PORT))
+                .await
+            {
+                return Some(stream);
+            }
+        }
+        None
+    }
+}
+
+async fn read_head<S>(client: &mut S) -> ToolResult<(String, Vec<u8>)>
+where
+    S: AsyncRead + Unpin,
+{
+    let mut buffer = Vec::with_capacity(1024);
+    let mut chunk = [0_u8; 1024];
+    loop {
+        if let Some(end) = find_head_end(&buffer) {
+            if end > MAX_HEAD_BYTES {
+                return Err(ToolError::EgressDenied);
+            }
+            let leftover = buffer.split_off(end);
+            let head = String::from_utf8(buffer).map_err(|_| ToolError::EgressDenied)?;
+            return Ok((head, leftover));
+        }
+        if buffer.len() >= MAX_HEAD_BYTES {
+            return Err(ToolError::EgressDenied);
+        }
+        let read = client.read(&mut chunk).await.map_err(|_| ToolError::Http)?;
+        if read == 0 {
+            return Err(ToolError::EgressDenied);
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+fn find_head_end(buffer: &[u8]) -> Option<usize> {
+    buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|index| index + 4)
+}
+
+async fn respond<S>(client: &mut S, status: &str, body: &str)
+where
+    S: AsyncWrite + Unpin,
+{
+    let response = format!(
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    // The client may already be gone; there is nothing useful to do on failure.
+    let _ = client.write_all(response.as_bytes()).await;
+}
+
+/// Production verifier. It proves the proxy named by the proof is alive on
+/// loopback and reports the same cell identity. Netns membership is an
+/// operator-asserted property and cannot be checked from inside this process.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProxyEgressVerifier;
+
+#[async_trait]
+impl EgressVerifier for ProxyEgressVerifier {
+    async fn verify(&self, proof: &EgressProof) -> ToolResult<()> {
+        let address = loopback_address(&proof.proxy).ok_or(ToolError::EgressCellUnverified)?;
+        let expected = proof.cell_digest.to_string();
+        match tokio::time::timeout(VERIFY_TIMEOUT, probe_cell(address)).await {
+            Ok(Some(cell)) if cell == expected => Ok(()),
+            _ => Err(ToolError::EgressCellUnverified),
+        }
+    }
+}
+
+fn loopback_address(proxy: &str) -> Option<SocketAddr> {
+    let url = url::Url::parse(proxy).ok()?;
+    let port = url.port()?;
+    let host = match url.host_str()? {
+        "localhost" => "127.0.0.1",
+        host => host,
+    };
+    let address: SocketAddr = format!("{host}:{port}").parse().ok()?;
+    address.ip().is_loopback().then_some(address)
+}
+
+async fn probe_cell(address: SocketAddr) -> Option<String> {
+    let mut stream = TcpStream::connect(address).await.ok()?;
+    let request =
+        format!("GET {HEALTH_PATH} HTTP/1.1\r\nHost: egress.invalid\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.ok()?;
+    let mut response = Vec::new();
+    (&mut stream)
+        .take(MAX_HEALTH_BYTES)
+        .read_to_end(&mut response)
+        .await
+        .ok()?;
+    let text = String::from_utf8(response).ok()?;
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value.get("cell")?.as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use tokio::io::{DuplexStream, duplex};
+
+    const INNER_REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+
+    fn public() -> IpAddr {
+        "93.184.216.34".parse().unwrap()
+    }
+
+    fn public_b() -> IpAddr {
+        "93.184.216.35".parse().unwrap()
+    }
+
+    fn private() -> IpAddr {
+        "10.0.0.7".parse().unwrap()
+    }
+
+    fn cell() -> ContentHash {
+        ContentHash::compute_bytes(b"cell-one")
+    }
+
+    /// DNS fake: answers in order, then answers private for every later lookup,
+    /// which is what a rebinding attacker would publish.
+    struct SequenceResolver {
+        answers: Mutex<VecDeque<Vec<IpAddr>>>,
+        calls: AtomicUsize,
+    }
+
+    impl SequenceResolver {
+        fn new(answers: Vec<Vec<IpAddr>>) -> Arc<Self> {
+            Arc::new(Self {
+                answers: Mutex::new(answers.into()),
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl AddressResolver for SequenceResolver {
+        async fn resolve(&self, _host: &str, _port: u16) -> ToolResult<Vec<IpAddr>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let next = self.answers.lock().unwrap().pop_front();
+            Ok(next.unwrap_or_else(|| vec![private()]))
+        }
+    }
+
+    /// Dialer fake: records every dial, refuses one address, and hands out one
+    /// in-memory upstream.
+    struct FakeDialer {
+        refuse: Option<IpAddr>,
+        dialed: Mutex<Vec<SocketAddr>>,
+        upstream: Mutex<Option<DuplexStream>>,
+    }
+
+    impl FakeDialer {
+        fn new(refuse: Option<IpAddr>, upstream: Option<DuplexStream>) -> Arc<Self> {
+            Arc::new(Self {
+                refuse,
+                dialed: Mutex::new(Vec::new()),
+                upstream: Mutex::new(upstream),
+            })
+        }
+
+        fn dialed(&self) -> Vec<SocketAddr> {
+            self.dialed.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Dialer for FakeDialer {
+        async fn dial(&self, address: SocketAddr) -> ToolResult<Box<dyn UpstreamStream>> {
+            self.dialed.lock().unwrap().push(address);
+            if self.refuse == Some(address.ip()) {
+                return Err(ToolError::Http);
+            }
+            let stream = self
+                .upstream
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or(ToolError::Http)?;
+            let boxed: Box<dyn UpstreamStream> = Box::new(stream);
+            Ok(boxed)
+        }
+    }
+
+    async fn read_head_text(stream: &mut DuplexStream) -> String {
+        let mut bytes = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).await.unwrap() == 0 {
+                break;
+            }
+            bytes.push(byte[0]);
+        }
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// Sends one request through a fresh proxy session and returns the status head.
+    async fn status_of(proxy: Arc<EgressProxy>, request: &[u8]) -> String {
+        let (mut client, server) = duplex(16 * 1024);
+        tokio::spawn(async move {
+            let _ = proxy.handle(server).await;
+        });
+        client.write_all(request).await.unwrap();
+        read_head_text(&mut client).await
+    }
+
+    #[tokio::test]
+    async fn tunnel_dials_only_the_validated_public_address() {
+        let resolver = SequenceResolver::new(vec![vec![public()], vec![private()]]);
+        let (mut upstream_client, upstream_server) = duplex(16 * 1024);
+        let dialer = FakeDialer::new(None, Some(upstream_server));
+        let proxy = Arc::new(EgressProxy::new(cell(), resolver.clone(), dialer.clone()));
+        let (mut client, server) = duplex(16 * 1024);
+        let session = tokio::spawn(async move { proxy.handle(server).await });
+
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .await
+            .unwrap();
+        let status = read_head_text(&mut client).await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+
+        // Tunnel bytes, including the inner Host header, arrive unchanged.
+        client.write_all(INNER_REQUEST).await.unwrap();
+        let mut seen = vec![0_u8; INNER_REQUEST.len()];
+        upstream_client.read_exact(&mut seen).await.unwrap();
+        assert_eq!(seen, INNER_REQUEST);
+
+        assert_eq!(dialer.dialed(), vec![SocketAddr::new(public(), 443)]);
+        assert_eq!(
+            resolver.calls(),
+            1,
+            "the host must be resolved exactly once"
+        );
+        drop(client);
+        drop(upstream_client);
+        let _ = session.await;
+    }
+
+    #[tokio::test]
+    async fn rebinding_to_private_after_validation_is_never_dialed() {
+        // First lookup is public; every later lookup (the rebinding answer) is private.
+        let resolver = SequenceResolver::new(vec![vec![public()]]);
+        let dialer = FakeDialer::new(Some(public()), None);
+        let proxy = Arc::new(EgressProxy::new(cell(), resolver.clone(), dialer.clone()));
+        let first = status_of(
+            Arc::clone(&proxy),
+            b"CONNECT example.com:443 HTTP/1.1\r\n\r\n",
+        )
+        .await;
+        assert!(first.starts_with("HTTP/1.1 502"), "{first}");
+        let second = status_of(proxy, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await;
+        assert!(second.starts_with("HTTP/1.1 403"), "{second}");
+        assert_eq!(
+            dialer.dialed(),
+            vec![SocketAddr::new(public(), 443)],
+            "only the validated public address may be dialed"
+        );
+        assert_eq!(resolver.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn dial_failover_stays_inside_the_validated_public_set() {
+        let resolver = SequenceResolver::new(vec![vec![public_b(), public()]]);
+        let (_upstream_client, upstream_server) = duplex(1024);
+        let dialer = FakeDialer::new(Some(public()), Some(upstream_server));
+        let proxy = EgressProxy::new(cell(), resolver, dialer.clone());
+        let status = status_of(Arc::new(proxy), b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status}");
+        assert_eq!(
+            dialer.dialed(),
+            vec![
+                SocketAddr::new(public(), 443),
+                SocketAddr::new(public_b(), 443),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn private_empty_or_mixed_answers_are_refused_before_any_dial() {
+        for answers in [vec![private()], vec![public(), private()], vec![]] {
+            let resolver = SequenceResolver::new(vec![answers]);
+            let dialer = FakeDialer::new(None, None);
+            let proxy = Arc::new(EgressProxy::new(cell(), resolver, dialer.clone()));
+            let status = status_of(proxy, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await;
+            assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+            assert!(dialer.dialed().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn only_https_hostnames_and_the_health_probe_are_served() {
+        let cases = [
+            ("CONNECT example.com:80 HTTP/1.1\r\n\r\n", "HTTP/1.1 403"),
+            ("CONNECT 93.184.216.34:443 HTTP/1.1\r\n\r\n", "HTTP/1.1 403"),
+            ("CONNECT localhost:443 HTTP/1.1\r\n\r\n", "HTTP/1.1 403"),
+            ("CONNECT [::1]:443 HTTP/1.1\r\n\r\n", "HTTP/1.1 403"),
+            ("GET http://example.com/ HTTP/1.1\r\n\r\n", "HTTP/1.1 405"),
+            ("CONNECT example.com:443 HTTP/1.0\r\n\r\n", "HTTP/1.1 400"),
+        ];
+        for (request, expected) in cases {
+            let resolver = SequenceResolver::new(vec![vec![public()]]);
+            let dialer = FakeDialer::new(None, None);
+            let proxy = Arc::new(EgressProxy::new(cell(), resolver.clone(), dialer.clone()));
+            let status = status_of(proxy, request.as_bytes()).await;
+            assert!(status.starts_with(expected), "{request:?} -> {status}");
+            assert!(dialer.dialed().is_empty(), "{request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_cell_identity_only() {
+        let proxy = Arc::new(EgressProxy::new(
+            cell(),
+            SequenceResolver::new(vec![]),
+            FakeDialer::new(None, None),
+        ));
+        let (mut client, server) = duplex(16 * 1024);
+        tokio::spawn(async move {
+            let _ = proxy.handle(server).await;
+        });
+        let request = format!("GET {HEALTH_PATH} HTTP/1.1\r\nHost: x\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains(&cell().to_string()));
+    }
+
+    #[tokio::test]
+    async fn production_verifier_accepts_only_the_live_cell_identity() {
+        let proxy = Arc::new(EgressProxy::new(
+            cell(),
+            SequenceResolver::new(vec![]),
+            FakeDialer::new(None, None),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(Arc::clone(&proxy).serve(listener));
+
+        let proof =
+            EgressProof::new("web-cell", format!("http://127.0.0.1:{port}"), cell()).unwrap();
+        assert!(ProxyEgressVerifier.verify(&proof).await.is_ok());
+
+        let localhost =
+            EgressProof::new("web-cell", format!("http://localhost:{port}"), cell()).unwrap();
+        assert!(ProxyEgressVerifier.verify(&localhost).await.is_ok());
+
+        let foreign = EgressProof::new(
+            "web-cell",
+            format!("http://127.0.0.1:{port}"),
+            ContentHash::compute_bytes(b"another-cell"),
+        )
+        .unwrap();
+        assert_eq!(
+            ProxyEgressVerifier.verify(&foreign).await.unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn production_verifier_fails_closed_when_the_proxy_is_down() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let proof =
+            EgressProof::new("web-cell", format!("http://127.0.0.1:{port}"), cell()).unwrap();
+        assert_eq!(
+            ProxyEgressVerifier.verify(&proof).await.unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+    }
+}

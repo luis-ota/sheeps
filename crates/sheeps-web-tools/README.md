@@ -64,8 +64,23 @@ approval classes, and opaque handle ownership.
 
 ## Composition status
 
-The crate is implemented but not yet wired into the `sheeps` binary. Production
-composition must provide isolated cells, egress policy, a durable workspace
-audit chain, persisted budget/quota records, and secret injection. The
-in-memory run ledgers are the current implementation boundary; they are not a
-claim of durable multi-process accounting.
+The crate is implemented but not yet wired into the `sheeps` binary. Available
+building blocks:
+
+- `SqliteAuditSink`: append-only, hash-chained audit log; `verify_chain` detects
+  any edited, deleted, or reordered row.
+- `SqlitePendingStore`: durable intent ledger keyed by a persisted ULID. On
+  reopen, `PendingLedger::recover` records each open intent as a final
+  `E_INTERRUPTED` denial before any new dispatch. The in-memory variants exist
+  for tests only.
+- `EgressProxy` and `ProxyEgressVerifier`: a loopback CONNECT proxy that resolves
+  each host once, refuses non-public answers, and dials only the validated IPs.
+  The verifier checks the live cell identity. Firecrawl Local must be pointed at
+  this proxy by the cell; that wiring is still composition work.
+- `secrets`: Exa and Firecrawl credentials from one env var or one `0600` file,
+  never logged or serialized; `FIRECRAWL_CLOUD` must be exactly `off`.
+
+Still open for production: the isolated web cell and its netns (operator-asserted,
+not provable in-process), persisted budget/quota records, and multi-process
+accounting. The in-memory run ledgers are not a claim of durable multi-process
+accounting.
