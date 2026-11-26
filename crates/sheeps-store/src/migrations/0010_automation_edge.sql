@@ -1,4 +1,4 @@
--- 0008: automation edge on the canonical store.
+-- 0009: automation edge on the canonical store.
 --
 -- Single source of truth: the edge keeps only its own intake state (webhook
 -- deliveries, work items, schedules, wakes, automation events). Approval gates

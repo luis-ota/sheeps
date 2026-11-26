@@ -6,7 +6,7 @@
 //! its payload, so [`intact`] detects an edited payload. The row stores only
 //! metadata and digests: never a body, prompt, token or secret.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::crypto::sha256_hex;
 use crate::error::ServerResult;
@@ -92,6 +92,63 @@ pub(crate) fn append(tx: &Tx<'_>, entry: AuditEntry<'_>) -> ServerResult<String>
 /// Domain rows written by `sheeps-store` use the same digest, so the check
 /// covers the whole canonical trail, not only the edge rows.
 pub(crate) fn intact(connection: &Connection) -> ServerResult<bool> {
+    let anchor = connection
+        .query_row(
+            "SELECT event_count, head_hash FROM legacy_audit_anchor WHERE singleton = 1",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    if let Some((anchored_count, anchored_head)) = anchor {
+        let mut previous = "0".repeat(64);
+        let mut expected_seq = 1_i64;
+        let mut statement = connection.prepare(
+            "SELECT legacy_seq, legacy_id, occurred_at_ms, legacy_workspace_id,
+                    actor, action, legacy_decision, resource_type, legacy_object_id,
+                    legacy_reason_code, legacy_detail_json, legacy_prev_hash, legacy_hash
+             FROM audit_events WHERE legacy_seq IS NOT NULL ORDER BY legacy_seq",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let seq: i64 = row.get(0)?;
+            let event_id: String = row.get(1)?;
+            let occurred: i64 = row.get(2)?;
+            let workspace: String = row.get(3)?;
+            let actor: String = row.get(4)?;
+            let action: String = row.get(5)?;
+            let decision: String = row.get(6)?;
+            let kind: String = row.get(7)?;
+            let object_id: String = row.get(8)?;
+            let reason: Option<String> = row.get(9)?;
+            let detail: String = row.get(10)?;
+            let stored_previous: String = row.get(11)?;
+            let stored_hash: String = row.get(12)?;
+            let canonical = format!(
+                "{previous}\n{event_id}\n{occurred}\n{workspace}\n{actor}\n{action}\n{decision}\n{kind}\n{object_id}\n{}\n{detail}",
+                reason.as_deref().unwrap_or("")
+            );
+            if seq != expected_seq
+                || stored_previous != previous
+                || sha256_hex(canonical.as_bytes()) != stored_hash
+            {
+                return Ok(false);
+            }
+            previous = stored_hash;
+            expected_seq += 1;
+        }
+        if expected_seq - 1 != anchored_count || previous != anchored_head {
+            return Ok(false);
+        }
+    } else {
+        let legacy_rows: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM audit_events WHERE legacy_seq IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        if legacy_rows != 0 {
+            return Ok(false);
+        }
+    }
     let mut statement = connection
         .prepare("SELECT payload_json, payload_hash FROM audit_events ORDER BY seq ASC")?;
     let rows = statement.query_map([], |row| {

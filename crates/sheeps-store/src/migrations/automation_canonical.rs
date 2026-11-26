@@ -1,10 +1,9 @@
-//! Reparo do edge legado do v8, executado dentro da transação da migration 0009.
+//! Legacy automation conversion run atomically by migration 0011.
 //!
-//! A migration 0008 foi publicada em dois formatos: bancos antigos guardavam
-//! `automation_approvals`/`automation_audit` e agregados de domínio em
-//! `settings`; bancos novos já gravam nas colunas canônicas. Este hook detecta
-//! o formato e aplica somente o que falta. Cópias, tradução de IDs e remoção das
-//! tabelas legadas acontecem na mesma transação da migration.
+//! The old edge stored approvals and audit events in legacy tables and domain
+//! aggregates in `settings`. This hook validates and converts those records;
+//! copies, ID translation, and legacy table removal share the migration
+//! transaction.
 
 use rusqlite::{Transaction, params};
 use sha2::{Digest, Sha256};
@@ -56,6 +55,15 @@ CREATE INDEX approvals_edge_pending
 pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let legacy_approvals = table_exists(tx, "automation_approvals")?;
     let legacy_audit = table_exists(tx, "automation_audit")?;
+
+    if legacy_audit {
+        let (event_count, head_hash) = validate_legacy_audit(tx)?;
+        tx.execute(
+            "INSERT INTO legacy_audit_anchor(singleton, event_count, head_hash)
+             VALUES (1, ?1, ?2)",
+            params![event_count, head_hash],
+        )?;
+    }
 
     tx.execute_batch(
         "CREATE TEMP TABLE legacy_id_map (
@@ -162,47 +170,72 @@ fn rebuild_approvals(tx: &Transaction<'_>, legacy: bool) -> rusqlite::Result<()>
 }
 
 fn copy_settings_aggregates(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let unmatched: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM settings s WHERE
+           (s.key GLOB 'automation.domain.run.*' AND NOT EXISTS
+             (SELECT 1 FROM runs r WHERE s.key = 'automation.domain.run.' || r.run_id)) OR
+           (s.key GLOB 'automation.domain.attempt.*' AND NOT EXISTS
+             (SELECT 1 FROM run_attempts a WHERE s.key = 'automation.domain.attempt.' || a.attempt_id)) OR
+           (s.key GLOB 'automation.domain.approval.*' AND NOT EXISTS
+             (SELECT 1 FROM approvals a WHERE s.key = 'automation.domain.approval.' ||
+               COALESCE(a.legacy_id, a.approval_id)))",
+        [],
+        |row| row.get(0),
+    )?;
+    if unmatched != 0 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     tx.execute_batch(
         "UPDATE runs
-         SET outcome_json = json_object('domain_run', json((
-             SELECT value_json FROM settings
-             WHERE key = 'automation.domain.run.' || runs.run_id
-         )))
+         SET outcome_json = json_patch(COALESCE(json(outcome_json), '{}'),
+             json_object('domain_run', json_patch(
+                 json((SELECT value_json FROM settings
+                       WHERE key = 'automation.domain.run.' || runs.run_id)),
+                 COALESCE(json(json_extract(outcome_json, '$.domain_run')), '{}'))))
          WHERE EXISTS (
              SELECT 1 FROM settings WHERE key = 'automation.domain.run.' || runs.run_id
          );
 
          UPDATE run_attempts
-         SET attempt_json = (
-             SELECT value_json FROM settings
-             WHERE key = 'automation.domain.attempt.' || run_attempts.attempt_id
-         )
+         SET attempt_json = json_patch(
+             json((SELECT value_json FROM settings
+                   WHERE key = 'automation.domain.attempt.' || run_attempts.attempt_id)),
+             COALESCE(json(attempt_json), '{}'))
          WHERE EXISTS (
              SELECT 1 FROM settings
              WHERE key = 'automation.domain.attempt.' || run_attempts.attempt_id
          );
 
          UPDATE approvals
-         SET approval_json = (
-             SELECT value_json FROM settings
-             WHERE key = 'automation.domain.approval.' || approvals.approval_id
-         )
+         SET approval_json = json_patch(
+             json((SELECT value_json FROM settings
+                   WHERE key = 'automation.domain.approval.' ||
+                     COALESCE(approvals.legacy_id, approvals.approval_id))),
+             COALESCE(json(approval_json), '{}'))
          WHERE EXISTS (
              SELECT 1 FROM settings
-             WHERE key = 'automation.domain.approval.' || approvals.approval_id
+             WHERE key = 'automation.domain.approval.' ||
+               COALESCE(approvals.legacy_id, approvals.approval_id)
          );
 
          DELETE FROM settings
-         WHERE key LIKE 'automation.domain.run.%'
-            OR key LIKE 'automation.domain.attempt.%'
-            OR key LIKE 'automation.domain.approval.%';",
+         WHERE (key GLOB 'automation.domain.run.*' AND EXISTS
+             (SELECT 1 FROM runs r WHERE key = 'automation.domain.run.' || r.run_id))
+            OR (key GLOB 'automation.domain.attempt.*' AND EXISTS
+             (SELECT 1 FROM run_attempts a WHERE key = 'automation.domain.attempt.' || a.attempt_id))
+            OR (key GLOB 'automation.domain.approval.*' AND EXISTS
+             (SELECT 1 FROM approvals a WHERE key = 'automation.domain.approval.' ||
+               COALESCE(a.legacy_id, a.approval_id)));",
     )
 }
 
 fn copy_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(&format!(
         "CREATE TEMP TABLE legacy_audit_staging AS
-         SELECT a.event_id AS legacy_id, a.occurred_at_ms, a.actor, a.action,
+         SELECT a.seq AS legacy_seq, a.event_id AS legacy_id, a.prev_hash AS legacy_prev_hash,
+                a.hash AS legacy_hash, a.decision AS legacy_decision,
+                a.object_id AS legacy_object_id, a.workspace_id, a.reason_code, a.detail_json,
+                a.occurred_at_ms, a.actor, a.action,
                 CASE a.decision WHEN 'accepted' THEN 'allowed' ELSE a.decision END AS decision,
                 a.object_kind, COALESCE(m.new_id, a.object_id) AS object_id,
                 json_object('workspace_id', a.workspace_id, 'reason_code', a.reason_code,
@@ -211,7 +244,7 @@ fn copy_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                     AS payload_json
          FROM automation_audit AS a
          LEFT JOIN legacy_id_map AS m ON m.old_id = a.object_id
-         ORDER BY a.occurred_at_ms, a.seq;
+         ORDER BY a.seq;
 
          DELETE FROM legacy_id_map;
          INSERT INTO legacy_id_map(old_id, new_id)
@@ -219,23 +252,28 @@ fn copy_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     ))?;
 
     let mut statement = tx.prepare(
-        "SELECT m.new_id, s.legacy_id, s.occurred_at_ms, s.actor, s.action,
-                s.decision, s.object_kind, s.object_id, s.payload_json
+        "SELECT m.new_id, s.legacy_id, s.legacy_seq, s.legacy_prev_hash, s.legacy_hash,
+                s.legacy_decision, s.legacy_object_id, s.workspace_id, s.reason_code,
+                s.detail_json, s.occurred_at_ms, s.actor, s.action, s.decision,
+                s.object_kind, s.object_id, s.payload_json
          FROM legacy_audit_staging AS s
          JOIN legacy_id_map AS m ON m.old_id = s.legacy_id
-         ORDER BY s.occurred_at_ms, s.rowid",
+         ORDER BY s.legacy_seq",
     )?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        let payload: String = row.get(8)?;
+        let payload: String = row.get(16)?;
         let hash = Sha256::digest(payload.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         tx.execute(
-            "INSERT INTO audit_events(event_id, legacy_id, occurred_at_ms, actor, action,
+            "INSERT INTO audit_events(event_id, legacy_id, legacy_seq, legacy_prev_hash,
+                 legacy_hash, legacy_decision, legacy_object_id, legacy_workspace_id,
+                 legacy_reason_code, legacy_detail_json, occurred_at_ms, actor, action,
                  decision, resource_type, resource_id, payload_json, payload_hash)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                     ?14, ?15, ?16, ?17, ?18)",
             params![
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -245,12 +283,60 @@ fn copy_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<()> {
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, String>(12)?,
+                row.get::<_, String>(13)?,
+                row.get::<_, String>(14)?,
+                row.get::<_, String>(15)?,
                 payload,
                 hash,
             ],
         )?;
     }
     Ok(())
+}
+
+pub(super) fn validate_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<(i64, String)> {
+    let mut statement = tx.prepare(
+        "SELECT seq, event_id, occurred_at_ms, workspace_id, actor, action, decision,
+                object_kind, object_id, reason_code, detail_json, prev_hash, hash
+         FROM automation_audit ORDER BY seq",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut expected_seq = 1_i64;
+    let mut previous = "0".repeat(64);
+    while let Some(row) = rows.next()? {
+        let seq: i64 = row.get(0)?;
+        let event_id: String = row.get(1)?;
+        let occurred_at_ms: i64 = row.get(2)?;
+        let workspace: String = row.get(3)?;
+        let actor: String = row.get(4)?;
+        let action: String = row.get(5)?;
+        let decision: String = row.get(6)?;
+        let kind: String = row.get(7)?;
+        let object_id: String = row.get(8)?;
+        let reason: Option<String> = row.get(9)?;
+        let detail_json: String = row.get(10)?;
+        let stored_previous: String = row.get(11)?;
+        let stored_hash: String = row.get(12)?;
+        let canonical = format!(
+            "{previous}\n{event_id}\n{occurred_at_ms}\n{workspace}\n{actor}\n{action}\n{decision}\n{kind}\n{object_id}\n{}\n{detail_json}",
+            reason.as_deref().unwrap_or("")
+        );
+        let computed = Sha256::digest(canonical.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        if seq != expected_seq || stored_previous != previous || stored_hash != computed {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        previous = stored_hash;
+        expected_seq += 1;
+    }
+    Ok((expected_seq - 1, previous))
 }
 
 fn table_exists(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {

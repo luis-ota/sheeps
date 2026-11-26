@@ -8,7 +8,7 @@ mod automation_canonical;
 use rusqlite_migration::{M, Migrations};
 
 /// Número de migrations suportadas por este binário.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Lista de migrations do banco de um rebanho.
 pub fn migrations() -> Migrations<'static> {
@@ -20,9 +20,11 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0005_chat_security.sql")),
         M::up(include_str!("migrations/0006_accounts.sql")),
         M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-        M::up(include_str!("migrations/0008_automation_edge.sql")),
+        M::up(include_str!("migrations/0008_gate_display.sql")),
+        M::up(include_str!("migrations/0009_automation_canonical.sql")),
+        M::up(include_str!("migrations/0010_automation_edge.sql")),
         M::up_with_hook(
-            include_str!("migrations/0009_automation_canonical.sql"),
+            include_str!("migrations/0011_automation_canonical.sql"),
             |tx: &rusqlite::Transaction<'_>| {
                 automation_canonical::migrate(tx)?;
                 Ok(())
@@ -38,7 +40,8 @@ mod tests {
     use rusqlite::{Connection, params};
     use sha2::{Digest, Sha256};
 
-    /// Schema do edge v8 publicado antes da correção canônica (0008 antigo).
+    /// Legacy tables created by the v8 edge schema; the base migrations below
+    /// are the exact immutable migrations from commit 085a28a.
     const LEGACY_V8_SQL: &str = "
     CREATE TABLE automation_approvals (
         approval_id      TEXT PRIMARY KEY CHECK(length(approval_id) > 0),
@@ -104,8 +107,81 @@ mod tests {
             .expect("migrations devem executar em ordem");
     }
 
-    /// Um banco v8 com dados legados abre no v9: agregados e IDs são traduzidos
-    /// e as tabelas legadas desaparecem na mesma transação.
+    #[test]
+    fn legacy_audit_validation_rejects_tamper_deletion_and_reordering() {
+        for corruption in ["tamper", "delete", "reorder"] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE automation_audit (
+                    seq INTEGER PRIMARY KEY, event_id TEXT, occurred_at_ms INTEGER,
+                    workspace_id TEXT, actor TEXT, action TEXT, decision TEXT,
+                    object_kind TEXT, object_id TEXT, reason_code TEXT,
+                    detail_json TEXT, prev_hash TEXT, hash TEXT
+                );",
+                )
+                .unwrap();
+            let mut previous = "0".repeat(64);
+            for seq in 1..=3_i64 {
+                let event_id = format!("event-{seq}");
+                let detail = format!("{{\"n\":{seq}}}");
+                let canonical = format!(
+                    "{previous}\n{event_id}\n{seq}\nws\nactor\naction\nobserved\nkind\nobject-{seq}\n\n{detail}"
+                );
+                let hash = Sha256::digest(canonical.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                connection
+                    .execute(
+                        "INSERT INTO automation_audit VALUES (?1, ?2, ?1, 'ws', 'actor',
+                     'action', 'observed', 'kind', ?3, NULL, ?4, ?5, ?6)",
+                        params![
+                            seq,
+                            event_id,
+                            format!("object-{seq}"),
+                            detail,
+                            previous,
+                            hash
+                        ],
+                    )
+                    .unwrap();
+                previous = hash;
+            }
+            match corruption {
+                "tamper" => {
+                    connection
+                        .execute(
+                            "UPDATE automation_audit SET action = 'forged' WHERE seq = 2",
+                            [],
+                        )
+                        .unwrap();
+                }
+                "delete" => {
+                    connection
+                        .execute("DELETE FROM automation_audit WHERE seq = 2", [])
+                        .unwrap();
+                }
+                "reorder" => {
+                    connection
+                        .execute("UPDATE automation_audit SET seq = seq + 10", [])
+                        .unwrap();
+                    connection
+                        .execute("UPDATE automation_audit SET seq = 14 - seq", [])
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            };
+            let tx = connection.unchecked_transaction().unwrap();
+            assert!(
+                automation_canonical::validate_legacy_audit(&tx).is_err(),
+                "corrupt legacy audit ({corruption}) must abort migration"
+            );
+        }
+    }
+
+    /// A real base v8 upgrades through v11: aggregates and IDs are translated
+    /// legacy tables are removed in the same transaction.
     #[test]
     fn legacy_v8_edge_migrates_to_canonical_tables() {
         let directory = tempfile::tempdir().unwrap();
@@ -119,13 +195,25 @@ mod tests {
             M::up(include_str!("migrations/0005_chat_security.sql")),
             M::up(include_str!("migrations/0006_accounts.sql")),
             M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-            M::up(include_str!("migrations/0008_automation_edge.sql")),
+            M::up(include_str!("migrations/0008_gate_display.sql")),
+        ])
+        .to_latest(&mut connection)
+        .unwrap();
+        Migrations::new(vec![
+            M::up(include_str!("migrations/0001_core.sql")),
+            M::up(include_str!("migrations/0002_controls.sql")),
+            M::up(include_str!("migrations/0003_memory.sql")),
+            M::up(include_str!("migrations/0004_chat.sql")),
+            M::up(include_str!("migrations/0005_chat_security.sql")),
+            M::up(include_str!("migrations/0006_accounts.sql")),
+            M::up(include_str!("migrations/0007_account_reconciliation.sql")),
+            M::up(include_str!("migrations/0008_gate_display.sql")),
+            M::up(include_str!("migrations/0009_automation_canonical.sql")),
+            M::up(include_str!("migrations/0010_automation_edge.sql")),
         ])
         .to_latest(&mut connection)
         .unwrap();
         connection.execute_batch(LEGACY_V8_SQL).unwrap();
-        connection.pragma_update(None, "user_version", 8).unwrap();
-
         let bot = ulid();
         let run = ulid();
         let attempt = ulid();
@@ -163,10 +251,22 @@ mod tests {
             .unwrap();
         connection
             .execute(
+                "UPDATE runs SET outcome_json = '{\"canonical_extra\":true,\"domain_run\":{\"canonical_field\":\"keep\"}}' WHERE run_id = ?1",
+                [&run],
+            )
+            .unwrap();
+        connection
+            .execute(
                 "INSERT INTO run_attempts(attempt_id, run_id, attempt_no, desired_state,
                      observed_state, started_at_ms, created_at_ms, updated_at_ms)
                  VALUES (?1, ?2, 1, 'succeeded', 'succeeded', ?3, ?3, ?3)",
                 params![&attempt, &run, now],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE run_attempts SET attempt_json = '{\"canonical_attempt\":\"keep\"}' WHERE attempt_id = ?1",
+                [&attempt],
             )
             .unwrap();
         connection
@@ -189,15 +289,23 @@ mod tests {
                 params![&hash, now],
             )
             .unwrap();
+        let legacy_prev = "0".repeat(64);
+        let detail_json = r#"{"ok":true}"#;
+        let legacy_canonical = format!(
+            "{legacy_prev}\nevent-1\n{now}\nws-1\nautomation:human\napproval.decided\naccepted\napproval\ngate-1\nhuman_gate\n{detail_json}"
+        );
+        let legacy_hash = Sha256::digest(legacy_canonical.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
         connection
             .execute(
                 "INSERT INTO automation_audit(event_id, occurred_at_ms, workspace_id, actor,
                      action, decision, object_kind, object_id, reason_code, detail_json,
                      prev_hash, hash)
                  VALUES ('event-1', ?1, 'ws-1', 'automation:human', 'approval.decided',
-                         'accepted', 'approval', 'gate-1', 'human_gate', '{\"ok\":true}',
-                         ?2, ?2)",
-                params![now, &hash],
+                         'accepted', 'approval', 'gate-1', 'human_gate', ?2, ?3, ?4)",
+                params![now, detail_json, legacy_prev, legacy_hash],
             )
             .unwrap();
         connection
@@ -216,10 +324,11 @@ mod tests {
                 ],
             )
             .unwrap();
+        migrations().to_latest(&mut connection).unwrap();
         drop(connection);
 
-        let store = Store::open(&path).expect("banco v8 legado abre no v9");
-        assert_eq!(SCHEMA_VERSION, 9);
+        let store = Store::open(&path).expect("base v8 database upgrades to v11");
+        assert_eq!(SCHEMA_VERSION, 11);
         let connection = store.connection();
         assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 1);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM audit_events"), 1);
@@ -283,13 +392,14 @@ mod tests {
         );
         assert!(outcome.contains("\"domain_run\""));
         assert!(outcome.contains(&run));
-        assert_eq!(
-            text(
-                connection,
-                &format!("SELECT attempt_json FROM run_attempts WHERE attempt_id = '{attempt}'")
-            ),
-            attempt_json
+        assert!(outcome.contains("canonical_extra"));
+        assert!(outcome.contains("canonical_field"));
+        let migrated_attempt = text(
+            connection,
+            &format!("SELECT attempt_json FROM run_attempts WHERE attempt_id = '{attempt}'"),
         );
+        assert!(migrated_attempt.contains("canonical_attempt"));
+        assert!(migrated_attempt.contains(&attempt));
 
         let event_id = text(
             connection,
@@ -314,8 +424,21 @@ mod tests {
             connection,
             "SELECT payload_json FROM audit_events WHERE legacy_id = 'event-1'",
         );
-        assert!(payload.contains("legacy_hash"));
-        assert!(payload.contains("legacy_prev_hash"));
+        assert!(payload.contains("workspace_id"));
+        assert_eq!(
+            text(
+                connection,
+                "SELECT legacy_hash FROM audit_events WHERE legacy_id = 'event-1'"
+            ),
+            legacy_hash
+        );
+        assert_eq!(
+            count(
+                connection,
+                "SELECT event_count FROM legacy_audit_anchor WHERE singleton = 1"
+            ),
+            1
+        );
         let expected_hash = Sha256::digest(payload.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -344,7 +467,7 @@ mod tests {
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            9
+            11
         );
     }
 }

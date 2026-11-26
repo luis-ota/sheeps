@@ -61,21 +61,6 @@ pub enum Command {
     Accounts(AccountsCommand),
     /// inspect account pools and coordinated capacity waits
     Pools(PoolsCommand),
-    /// run the embedded automation HTTP edge (disabled unless --enable is passed)
-    Server {
-        /// explicitly enable the listener; without it this command is a no-op
-        #[arg(long)]
-        enable: bool,
-        /// override the bind address (non-loopback requires an operator token)
-        #[arg(long, value_name = "ADDR")]
-        bind: Option<String>,
-        /// autonomy tick interval in milliseconds
-        #[arg(long, value_name = "MS")]
-        tick_ms: Option<u64>,
-        /// operator TOML file with [server], [[hooks]], [[sheep]] and [[automations]]
-        #[arg(long, value_name = "PATH")]
-        config: Option<std::path::PathBuf>,
-    },
     /// open the interactive TUI (the default when no subcommand is given)
     Tui {
         /// plain text: disables color, animation and unicode ornaments
