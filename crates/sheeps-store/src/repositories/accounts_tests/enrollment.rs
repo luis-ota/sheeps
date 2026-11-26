@@ -1,7 +1,14 @@
 //! Enrollment, subject duplication, login and enable transitions, and inventory.
 
 use super::*;
-use sheeps_core::accounts::{AccountState, AccountTransition};
+use crate::{
+    ChangeWaitState, ClaimTicketProbes, HeartbeatAccountLease, ReconcileAccountLease,
+    ReleaseAccountLease, RescheduleWaitAfterProbeFailure,
+};
+use sheeps_core::accounts::{
+    AccountState, AccountTransition, LeaseReconciliationAction, LeaseStatus, ReconciliationState,
+    WaitState,
+};
 
 #[test]
 fn duplicate_subject_is_flagged_and_not_counted_as_independent_capacity() {
@@ -634,13 +641,3 @@ fn account_schema_and_inventory_contain_no_auth_token_fields() {
     assert!(!inventory.contains(sentinel));
     assert!(!audit.contains(sentinel));
 }
-use std::path::PathBuf;
-
-use super::*;
-use crate::{
-    HeartbeatAccountLease, ReconcileAccountLease, ReleaseAccountLease,
-    RescheduleWaitAfterProbeFailure,
-};
-use sheeps_core::accounts::{
-    AccountState, LeaseReconciliationAction, LeaseStatus, ReconciliationState,
-};

@@ -1294,13 +1294,14 @@ fn session_turn_bound_grant_rejects_another_existing_session_turn_pair() {
     let grant_turn = turn_for(&mut store, grant_session, grant_item, 4);
     let (approval_id, command) = turn_approval(&mut store, grant_session, grant_turn, 5);
     let approval = store.chat_approval(approval_id).unwrap();
+    let evidence = render_evidence(&mut store, &approval);
     let grant = store
         .approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Turn,
                 decided_by: actor(),
-                evidence: render_evidence(&approval),
+                evidence,
                 note: None,
                 decided_at: ts(6),
             },
@@ -1361,13 +1362,14 @@ fn flock_grants_require_turn_session_and_flock_to_match_for_list_and_consume() {
     let owner_turn = turn_for(&mut store, owner_session, item, 4);
     let (approval_id, command) = turn_approval(&mut store, owner_session, owner_turn, 5);
     let approval = store.chat_approval(approval_id).unwrap();
+    let evidence = render_evidence(&mut store, &approval);
     let grant = store
         .approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Flock,
                 decided_by: actor(),
-                evidence: render_evidence(&approval),
+                evidence,
                 note: None,
                 decided_at: ts(6),
             },

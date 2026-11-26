@@ -36,21 +36,6 @@ pub fn migrations() -> Migrations<'static> {
                 Ok(())
             },
         ),
-        M::up(include_str!("migrations/0009_automation_canonical.sql")),
-        M::up_with_hook(
-            include_str!("migrations/0010_automation_edge.sql"),
-            |tx: &rusqlite::Transaction<'_>| {
-                automation_canonical::capture_legacy_audit_anchor(tx)?;
-                Ok(())
-            },
-        ),
-        M::up_with_hook(
-            include_str!("migrations/0011_automation_canonical.sql"),
-            |tx: &rusqlite::Transaction<'_>| {
-                automation_canonical::migrate(tx)?;
-                Ok(())
-            },
-        ),
     ])
 }
 

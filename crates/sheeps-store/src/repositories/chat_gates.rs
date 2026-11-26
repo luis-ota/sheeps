@@ -619,10 +619,6 @@ impl Store {
                  SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
                  WHERE t.id = ?4 AND t.session_id = ?3 AND s.flock_id = ?1
                  AND t.state IN ('pending', 'running', 'waiting_human')
-              AND EXISTS (
-                  SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
-                  WHERE t.id = ?4 AND t.session_id = ?3 AND s.flock_id = ?1
-                  AND t.state IN ('pending', 'running', 'waiting_human')
              )
              ORDER BY issued_at_ms"
         );
@@ -703,10 +699,6 @@ impl Store {
                      JOIN chat_sessions cs ON cs.id = t.session_id
                      WHERE t.id = ?5 AND t.session_id = ?4 AND cs.flock_id = ?1
                      AND t.state IN ('pending', 'running', 'waiting_human')
-                  AND EXISTS (
-                      SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
-                      WHERE t.id = ?5 AND t.session_id = ?4 AND s.flock_id = ?1
-                      AND t.state IN ('pending', 'running', 'waiting_human')
                  )
                  ORDER BY issued_at_ms LIMIT 1
              )
@@ -717,10 +709,6 @@ impl Store {
                  JOIN chat_sessions cs ON cs.id = t.session_id
                  WHERE t.id = ?5 AND t.session_id = ?4 AND cs.flock_id = ?1
                  AND t.state IN ('pending', 'running', 'waiting_human')
-              AND EXISTS (
-                  SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
-                  WHERE t.id = ?5 AND t.session_id = ?4 AND s.flock_id = ?1
-                  AND t.state IN ('pending', 'running', 'waiting_human')
              )
              RETURNING {GRANT_COLUMNS}"
         );
