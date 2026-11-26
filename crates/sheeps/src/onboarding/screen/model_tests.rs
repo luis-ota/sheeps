@@ -3,6 +3,7 @@
 use super::*;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sheeps_core::onboarding::{EngineEvidence, assess};
+use sheeps_core::project::{ProjectFacts, ProjectKind};
 
 use super::super::persist::{Draft, now};
 
@@ -231,6 +232,81 @@ fn denying_the_card_creates_no_team() {
     assert_eq!(screen.stage, Stage::Proposal);
     assert!(!screen.ctx.config_path.exists(), "denial creates no config");
     assert!(screen.ctx.draft_path.exists(), "the draft is kept");
+}
+
+/// Regression: the draft is saved before `config.toml` is written, and a draft
+/// that cannot be saved stops the confirmation with no config on disk.
+#[test]
+fn an_unsaved_draft_stops_the_confirmation_before_any_config_write() {
+    let mut screen = test_screen(Stage::Confirming);
+    let blocker = screen.ctx.workspace_path.join("blocker");
+    std::fs::write(&blocker, "a file where the draft directory should be").unwrap();
+    screen.ctx.draft_path = blocker.join("onboarding.toml");
+    screen.confirm_create();
+    assert_eq!(screen.stage, Stage::Failed);
+    assert!(
+        !screen.ctx.config_path.exists(),
+        "no config without a saved draft"
+    );
+    let problem = screen.problem.clone().unwrap_or_default();
+    assert!(problem.contains("could not save"), "{problem}");
+}
+
+/// Regression: the confirmation card re-reads the project facts, so a file
+/// added after the suggestion changes the facts the draft is saved with.
+#[test]
+fn rescan_refreshes_the_project_facts() {
+    let mut screen = test_screen(Stage::Proposal);
+    screen.facts = Some(ProjectFacts::plain("sheeps"));
+    std::fs::write(
+        screen.ctx.workspace_path.join("Cargo.toml"),
+        "[package]\nname = \"sheeps\"\n",
+    )
+    .unwrap();
+    screen.refresh_environment();
+    assert!(
+        screen
+            .facts
+            .as_ref()
+            .is_some_and(|facts| facts.kind == ProjectKind::Rust),
+        "facts were not rescanned"
+    );
+}
+
+#[test]
+fn the_suggestion_card_edits_the_sheep_model() {
+    let mut screen = test_screen(Stage::Proposal);
+    screen.handle_key(key(KeyCode::Char('m')));
+    assert_eq!(
+        screen.picker.as_ref().map(|picker| picker.kind.clone()),
+        Some(PickerKind::SheepModel(0))
+    );
+}
+
+#[test]
+fn explanations_name_config_files_without_absolute_paths() {
+    let mut screen = test_screen(Stage::Brain);
+    let mut models = EngineModels::new("opencode");
+    models.configure(Some("provider/model".to_owned()));
+    models
+        .sources
+        .push("/home/someone/.config/opencode/opencode.json".to_owned());
+    screen.catalogs.insert("opencode".to_owned(), models);
+    screen.explain_brain();
+    let detail = screen.detail.clone().expect("detail");
+    assert!(
+        detail
+            .lines
+            .iter()
+            .any(|line| line == "model config: opencode.json"),
+        "{:?}",
+        detail.lines
+    );
+    assert!(
+        detail.lines.iter().all(|line| !line.contains("/home/")),
+        "{:?}",
+        detail.lines
+    );
 }
 
 #[test]

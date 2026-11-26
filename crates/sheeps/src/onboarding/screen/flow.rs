@@ -36,11 +36,27 @@ impl Screen {
         self.needs_redraw = true;
     }
 
-    /// Rescans the local environment.
-    pub fn rescan(&mut self) {
+    /// Re-reads everything the screen and the confirmation card depend on: CLI
+    /// detection, authenticated CLIs, model catalogs, the project facts and the
+    /// degraded-model flag. The plan itself is kept and is validated against
+    /// these fresh catalogs by the confirmation.
+    pub(super) fn refresh_environment(&mut self) {
         self.report = super::super::detect::detect(&self.ctx.env, false);
         self.catalogs = super::super::catalog::discover(&self.ctx.env, &self.ctx.workspace_path);
         self.cli_ids = authenticated_ids(&self.report);
+        if let Ok(facts) = super::super::project::scan(&self.ctx.workspace_path) {
+            self.facts = Some(facts);
+        }
+        self.degraded_models = self
+            .engine
+            .as_deref()
+            .and_then(|engine| self.catalogs.get(engine))
+            .is_none_or(|models| !models.has_models());
+    }
+
+    /// Rescans the local environment.
+    pub fn rescan(&mut self) {
+        self.refresh_environment();
         if self.cli_selected >= self.cli_ids.len() {
             self.cli_selected = 0;
         }
@@ -551,6 +567,19 @@ impl Screen {
         }
     }
 
+    /// Opens the per-sheep model picker from the suggestion card (`m`). The
+    /// choices come from the sheep's own CLI catalog only.
+    pub fn edit_sheep_model(&mut self, index: usize) {
+        if self
+            .proposal()
+            .is_some_and(|proposal| index < proposal.sheep.len())
+        {
+            self.sheep_question = index;
+            self.picker = Some(Picker::new(PickerKind::SheepModel(index)));
+            self.needs_redraw = true;
+        }
+    }
+
     /// Creates the confirmed team. The config is written exactly once, here.
     pub fn confirm_create(&mut self) {
         let Some(proposal) = self.ctx.draft.proposal.clone() else {
@@ -561,11 +590,10 @@ impl Screen {
             return;
         }
         if !self.ctx.synthetic {
-            self.report = super::super::detect::detect(&self.ctx.env, false);
-            self.catalogs =
-                super::super::catalog::discover(&self.ctx.env, &self.ctx.workspace_path);
-            self.cli_ids = authenticated_ids(&self.report);
+            self.refresh_environment();
         }
+        // The facts are the fresh scan of the workspace, saved with the draft.
+        self.ctx.draft.facts = self.facts.clone();
         let Some(engine) = self.engine.clone() else {
             self.fail("no brain cli selected".to_owned());
             return;
@@ -689,9 +717,8 @@ impl Screen {
                     models.default_model().unwrap_or("cli default")
                 ));
                 for source in &models.sources {
-                    lines.push(format!("model config: {source}"));
+                    lines.push(format!("model config: {}", source_name(source)));
                 }
-                lines.extend(models.warnings.iter().cloned());
             }
         }
         self.open_detail(Detail {
@@ -785,4 +812,13 @@ impl Screen {
             lines,
         });
     }
+}
+
+/// The file name of a configuration source, so explanations never print an
+/// absolute home path.
+fn source_name(source: &str) -> &str {
+    std::path::Path::new(source)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("local config")
 }
