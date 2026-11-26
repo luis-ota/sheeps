@@ -3,13 +3,12 @@
 //!
 //! The draft lives in `onboarding.toml` and never creates a workspace,
 //! channel or sheep: it holds the single [`OnboardingState`], the brain choice,
-//! the one [`ModelPlan`], the project line and the one [`SetupProposal`]. The
-//! authoritative `config.toml` is written at activation (flock, workspace,
-//! pasture, engine, bento) and again, once, when the human accepts the
+//! the one [`ModelPlan`], the project facts and the one [`SetupProposal`]. The
+//! authoritative `config.toml` is written once, after the human accepts the
 //! confirmation card.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -23,10 +22,32 @@ use sheeps_core::onboarding::{
     DetectionReport, DetectionSource, EngineScore, OnboardingState, confidence_for, engine_spec,
     is_config_id, is_supported_engine, new_config_id, normalize_slug,
 };
-use sheeps_core::proposal::{GitState, SetupProposal};
+use sheeps_core::project::ProjectFacts;
+use sheeps_core::proposal::SetupProposal;
 
+use super::super::catalog::EngineModels;
 use super::super::detect::LocalEnvironment;
 use super::super::write;
+
+/// Everything revalidated and frozen by the confirmation card.
+pub(crate) struct Confirmation<'a> {
+    /// One-line project description.
+    pub project: &'a str,
+    /// The exact accepted draft.
+    pub proposal: &'a SetupProposal,
+    /// Bento's brain CLI.
+    pub engine: &'a str,
+    /// Optional concrete model tiers.
+    pub plan: Option<&'a ModelPlan>,
+    /// Optional authenticated fallback CLI.
+    pub fallback: Option<&'a str>,
+    /// Fresh local detection evidence.
+    pub report: &'a DetectionReport,
+    /// Where the brain choice came from.
+    pub source: DetectionSource,
+    /// Fresh local model configuration.
+    pub catalogs: &'a BTreeMap<String, EngineModels>,
+}
 
 /// Everything onboarding needs to resume after `esc`, a reboot or a crash.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +61,7 @@ pub(crate) struct Draft {
     pub models: Option<ModelPlan>,
     pub fallback_cli: Option<String>,
     pub project: Option<String>,
+    pub facts: Option<ProjectFacts>,
     pub proposal: Option<SetupProposal>,
     pub bots_asked: bool,
     pub adjust_rounds: u8,
@@ -66,9 +88,16 @@ impl Draft {
             }
         }
         if let Some(models) = &self.models {
-            validate_model(&models.simple)?;
-            validate_model(&models.medium)?;
-            validate_model(&models.complex)?;
+            for model in [
+                models.simple.as_deref(),
+                models.medium.as_deref(),
+                models.complex.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                validate_model(model)?;
+            }
         }
         if let Some(project) = &self.project {
             if project.chars().count() > 200 {
@@ -80,6 +109,9 @@ impl Draft {
         }
         if self.adjust_rounds > 3 {
             return Err("the draft has more adjustment rounds than allowed".to_owned());
+        }
+        if let Some(facts) = &self.facts {
+            facts.validate()?;
         }
         if let Some(proposal) = &self.proposal {
             proposal.validate()?;
@@ -113,17 +145,13 @@ fn validate_engine(engine: &str) -> Result<(), String> {
 }
 
 fn validate_model(model: &str) -> Result<(), String> {
-    if model.is_empty() || model.len() > 128 {
-        return Err("the draft has an empty or oversized model id".to_owned());
-    }
-    if !model.chars().all(|ch| {
-        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.' | ':')
-    }) {
-        return Err(format!(
+    if sheeps_core::models::is_valid_model_id(model) {
+        Ok(())
+    } else {
+        Err(format!(
             "the draft model `{model}` has an invalid character"
-        ));
+        ))
     }
-    Ok(())
 }
 
 /// Resolved paths and the environment snapshot used by the screen.
@@ -135,6 +163,8 @@ pub(crate) struct Context {
     pub hostname: String,
     pub existing: Option<SheepsConfig>,
     pub draft: Draft,
+    /// Test contexts never rescan the real process environment.
+    pub synthetic: bool,
 }
 
 impl Context {
@@ -167,6 +197,7 @@ impl Context {
             hostname,
             existing,
             draft,
+            synthetic: false,
         })
     }
 
@@ -196,15 +227,62 @@ impl Context {
             .map_err(|error| format!("could not save {}: {error}", self.draft_path.display()))
     }
 
-    /// Writes the authoritative config at the activation step.
+    /// Records activation in the local draft. No flock, workspace, pasture or
+    /// sheep exists until the human accepts the confirmation card.
     pub fn activate(
         &mut self,
         engine: &str,
         plan: Option<&ModelPlan>,
         fallback: Option<&str>,
-        report: &DetectionReport,
-        source: DetectionSource,
+        _report: &DetectionReport,
+        _source: DetectionSource,
     ) -> Result<(), String> {
+        let chosen = self
+            .existing
+            .as_ref()
+            .and_then(|config| config.flock.as_ref())
+            .map(|flock| flock.id.clone())
+            .or_else(|| self.draft.flock_id.clone())
+            .unwrap_or_else(new_config_id);
+        let workspace = self
+            .existing
+            .as_ref()
+            .and_then(|config| config.workspace.as_ref())
+            .map(|workspace| workspace.id.clone())
+            .or_else(|| self.draft.workspace_id.clone())
+            .unwrap_or_else(new_config_id);
+        self.draft.flock_id = Some(chosen);
+        self.draft.workspace_id = Some(workspace);
+        self.draft.engine = Some(engine.to_owned());
+        self.draft.models = plan.cloned();
+        self.draft.fallback_cli = fallback.map(str::to_owned);
+        self.draft.state = Some(OnboardingState::TeamChat);
+        self.save_draft()
+    }
+
+    /// Writes the confirmed team, only after the p1 card. This is the first
+    /// authoritative config write in the conversational path.
+    pub fn confirm(&mut self, confirmation: Confirmation<'_>) -> Result<(), String> {
+        let Confirmation {
+            project: project_text,
+            proposal,
+            engine,
+            plan,
+            fallback,
+            report,
+            source,
+            catalogs,
+        } = confirmation;
+        proposal.validate()?;
+        validate_against_environment(
+            engine,
+            plan,
+            fallback,
+            proposal,
+            report,
+            catalogs,
+            self.existing.as_ref(),
+        )?;
         let chosen = report
             .engine(engine)
             .ok_or_else(|| format!("engine `{engine}` disappeared from the scan"))?;
@@ -212,62 +290,132 @@ impl Context {
         let bento = config
             .bento
             .as_ref()
-            .ok_or_else(|| "activation produced no bento config".to_owned())?;
+            .ok_or_else(|| "confirmation produced no bento config".to_owned())?;
         if bento.grants_destructive_mutation() {
             return Err(
                 "refusing to write a bento config that grants destructive mutations".to_owned(),
             );
         }
-        let workspace = config.workspace.as_ref().map(|item| item.name.clone());
-        config.setup = Some(SetupConfig {
-            state: OnboardingState::TeamChat,
-            project: None,
-            workspace,
-            channels: Vec::new(),
-            sheep: Vec::new(),
-            bots_talk: false,
-            updated_at: Some(now()),
-        });
-        write::write_config(&self.config_path, &config, true)
-            .map_err(|error| format!("could not write {}: {error}", self.config_path.display()))?;
-        self.existing = Some(config);
-        if let Some(flock) = self.existing.as_ref().and_then(|cfg| cfg.flock.clone()) {
-            self.draft.flock_id = Some(flock.id);
-        }
-        if let Some(workspace) = self.existing.as_ref().and_then(|cfg| cfg.workspace.clone()) {
-            self.draft.workspace_id = Some(workspace.id);
-        }
-        self.draft.state = Some(OnboardingState::TeamChat);
-        self.save_draft()
-    }
-
-    /// Writes the confirmed team, only after the p1 card. This is the single
-    /// write of the final state: nothing calls a second "mark done" step.
-    pub fn confirm(&mut self, project: &str, proposal: &SetupProposal) -> Result<(), String> {
-        proposal.validate()?;
-        let mut config = self
-            .existing
-            .clone()
-            .ok_or_else(|| "no flock config to confirm; activate bento first".to_owned())?;
         if let Some(workspace) = config.workspace.as_mut() {
             workspace.name = proposal.workspace.clone();
         }
         config.setup = Some(SetupConfig {
             state: OnboardingState::Done,
-            project: Some(project.to_owned()),
+            project: Some(project_text.to_owned()),
             workspace: Some(proposal.workspace.clone()),
             channels: proposal.channels.clone(),
             sheep: proposal.sheep.clone(),
             bots_talk: proposal.bots_talk,
             updated_at: Some(now()),
         });
-        write::write_config(&self.config_path, &config, true)
-            .map_err(|error| format!("could not write {}: {error}", self.config_path.display()))?;
+        if self.existing.is_some() {
+            write::write_config(&self.config_path, &config, true)
+        } else {
+            write::write_new_config(&self.config_path, &config)
+        }
+        .map_err(|error| format!("could not write {}: {error}", self.config_path.display()))?;
         self.existing = Some(config);
         self.draft.state = Some(OnboardingState::Done);
         self.save_draft()
     }
+}
 
+fn validate_against_environment(
+    engine: &str,
+    plan: Option<&ModelPlan>,
+    fallback: Option<&str>,
+    proposal: &SetupProposal,
+    report: &DetectionReport,
+    catalogs: &BTreeMap<String, EngineModels>,
+    existing: Option<&SheepsConfig>,
+) -> Result<(), String> {
+    let require_authenticated = |id: &str| -> Result<(), String> {
+        let score = report
+            .engine(id)
+            .ok_or_else(|| format!("engine `{id}` disappeared from the scan"))?;
+        if !score.evidence.authenticated || !score.candidate {
+            return Err(format!("engine `{id}` is not authenticated and ready"));
+        }
+        Ok(())
+    };
+    require_authenticated(engine)?;
+    if let Some(fallback) = fallback {
+        require_authenticated(fallback)?;
+        if fallback == engine {
+            return Err("the fallback cli cannot be the brain cli".to_owned());
+        }
+        if !catalogs
+            .get(fallback)
+            .is_some_and(|models| models.has_models())
+        {
+            return Err(format!(
+                "fallback cli `{fallback}` has no locally verified model catalog"
+            ));
+        }
+    }
+    if let Some(plan) = plan {
+        for model in [
+            plan.simple.as_deref(),
+            plan.medium.as_deref(),
+            plan.complex.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !model_known(engine, model, catalogs, existing) {
+                return Err(format!(
+                    "model `{model}` is not in the local config for `{engine}`"
+                ));
+            }
+        }
+    }
+    for sheep in &proposal.sheep {
+        require_authenticated(&sheep.cli)?;
+        if let Some(model) = &sheep.model {
+            if !model_known(&sheep.cli, model, catalogs, existing) {
+                return Err(format!(
+                    "model `{model}` is not in the local config for `{}`",
+                    sheep.cli
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn model_known(
+    engine: &str,
+    model: &str,
+    catalogs: &BTreeMap<String, EngineModels>,
+    existing: Option<&SheepsConfig>,
+) -> bool {
+    catalogs
+        .get(engine)
+        .is_some_and(|models| models.models.iter().any(|item| item == model))
+        || existing
+            .and_then(|config| config.bento.as_ref())
+            .and_then(|bento| bento.models.as_ref())
+            .is_some_and(|plan| {
+                [
+                    plan.simple.as_deref(),
+                    plan.medium.as_deref(),
+                    plan.complex.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|item| item == model)
+            })
+        || existing
+            .and_then(|config| config.setup.as_ref())
+            .is_some_and(|setup| {
+                setup
+                    .sheep
+                    .iter()
+                    .any(|sheep| sheep.cli == engine && sheep.model.as_deref() == Some(model))
+            })
+}
+
+impl Context {
     fn base_config(
         &self,
         engine: &str,
@@ -351,6 +499,7 @@ impl Context {
             cwd: workspace.clone(),
             path_dirs: Vec::new(),
             variables: std::collections::BTreeMap::new(),
+            credentials: std::collections::BTreeSet::new(),
             hostname: "laptop".to_owned(),
         };
         Self {
@@ -361,6 +510,7 @@ impl Context {
             hostname: "laptop".to_owned(),
             existing,
             draft,
+            synthetic: true,
         }
     }
 }
@@ -379,53 +529,6 @@ fn read_draft(path: &Path) -> Result<Draft, String> {
         Err(_) => return Ok(Draft::default()),
     };
     Ok(Draft::try_from(&parsed).unwrap_or_default())
-}
-
-/// A git command with the system config, hooks and prompts disabled and a
-/// clean environment. Only the working tree status is read, never the network.
-fn git_command(path: &Path) -> Command {
-    let mut command = Command::new("git");
-    command
-        .arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("-c")
-        .arg("core.pager=cat")
-        .arg("-C")
-        .arg(path)
-        .env_clear()
-        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    command
-}
-
-/// Local Git state of the pasture. Reads only the working tree status with no
-/// network access; a missing `git` or a non-repository is `None`.
-pub(crate) fn git_state(path: &Path) -> Option<GitState> {
-    let inside = git_command(path)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .output()
-        .ok()?;
-    if !inside.status.success() || String::from_utf8_lossy(&inside.stdout).trim() != "true" {
-        return None;
-    }
-    let status = git_command(path)
-        .args(["status", "--porcelain"])
-        .output()
-        .ok()?;
-    if !status.status.success() {
-        return None;
-    }
-    if status.stdout.iter().any(|byte| !byte.is_ascii_whitespace()) {
-        Some(GitState::Dirty)
-    } else {
-        Some(GitState::Clean)
-    }
 }
 
 /// Install lines for engines that are not on `PATH`.
@@ -461,15 +564,13 @@ pub(crate) fn now() -> Timestamp {
 mod tests {
     use super::*;
     use sheeps_core::onboarding::OnboardingState;
-    use sheeps_core::proposal::{GitState, SetupProposal, SetupSheep};
+    use sheeps_core::project::{GitState, ProjectFacts};
+    use sheeps_core::proposal::{SetupProposal, SetupSheep};
 
     fn proposal() -> SetupProposal {
-        SetupProposal::suggest(
-            "a control plane",
-            "sheeps",
-            Some(GitState::Dirty),
-            "opencode",
-        )
+        let mut facts = ProjectFacts::plain("sheeps");
+        facts.git = Some(GitState::Dirty);
+        SetupProposal::suggest("fix a control plane", &facts, "opencode", None)
     }
 
     #[test]
@@ -477,7 +578,7 @@ mod tests {
         let draft = Draft {
             state: Some(OnboardingState::Proposal),
             engine: Some("opencode".to_owned()),
-            models: ModelPlan::defaults("opencode"),
+            models: Some(ModelPlan::uniform(Some("provider/model".to_owned()))),
             project: Some("a control plane".to_owned()),
             proposal: Some(proposal()),
             bots_asked: true,
@@ -569,9 +670,9 @@ mod tests {
 
         let bad_model = Draft {
             models: Some(ModelPlan {
-                simple: "Model With Space".to_owned(),
-                medium: "deepseek-v4.1-flash".to_owned(),
-                complex: "deepseek-v4-pro".to_owned(),
+                simple: Some("Model With Space".to_owned()),
+                medium: Some("deepseek-v4.1-flash".to_owned()),
+                complex: Some("deepseek-v4-pro".to_owned()),
             }),
             ..Draft::default()
         };
@@ -579,9 +680,9 @@ mod tests {
 
         let good_models = Draft {
             models: Some(ModelPlan {
-                simple: "glm-5.3-flash".to_owned(),
-                medium: "deepseek-v4.1-flash".to_owned(),
-                complex: "deepseek-v4-pro".to_owned(),
+                simple: Some("glm-5.3-flash".to_owned()),
+                medium: Some("deepseek-v4.1-flash".to_owned()),
+                complex: Some("deepseek-v4-pro".to_owned()),
             }),
             ..Draft::default()
         };
@@ -627,7 +728,7 @@ mod tests {
             now().as_millis()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(git_state(&dir), None);
+        assert_eq!(super::super::super::project::git_state(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -650,6 +751,7 @@ mod tests {
             fence: "read".to_owned(),
             channel: "sheeps".to_owned(),
             cli: "opencode".to_owned(),
+            model: Some("provider/model".to_owned()),
         };
         let encoded = toml::to_string_pretty(&sheep).expect("encode");
         let decoded: SetupSheep = toml::from_str(&encoded).expect("decode");

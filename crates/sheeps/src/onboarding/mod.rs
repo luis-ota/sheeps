@@ -5,7 +5,9 @@
 //! It never writes to an engine config, never starts a login, never calls the
 //! network and never grants a destructive mutation.
 
+mod catalog;
 mod detect;
+mod project;
 mod prompt;
 pub(crate) mod screen;
 mod write;
@@ -21,11 +23,13 @@ use sheeps_core::config::{
     BentoConfig, DetectionSummary, EngineConfig, FlockConfig, PastureConfig, SetupConfig,
     SheepsConfig, WorkspaceConfig,
 };
+use sheeps_core::models::ModelPlan;
 use sheeps_core::onboarding::{
     Confidence, DEFAULT_BENTO_NAME, DetectionReport, DetectionSource, DetectionState, EngineScore,
     OnboardingState, confidence_for, engine_spec, is_supported_engine, new_config_id,
     normalize_slug, supported_engine_ids,
 };
+use sheeps_core::proposal::SetupProposal;
 
 use detect::LocalEnvironment;
 
@@ -155,6 +159,32 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
     let workspace_path = resolve_workspace(options, &env)?;
     let machine = env.hostname.clone();
     let workspace_name = workspace_name(&workspace_path);
+    let facts = project::scan(&workspace_path)
+        .map_err(|error| InitError::Failure(format!("could not inspect the project: {error}")))?;
+    let catalogs = catalog::discover(&env, &workspace_path);
+    let plan = catalogs
+        .get(&chosen_id)
+        .and_then(|models| models.default_model())
+        .map(|model| ModelPlan::uniform(Some(model.to_owned())));
+    let fallback = report
+        .engines
+        .iter()
+        .find(|engine| {
+            engine.id() != chosen_id
+                && engine.evidence.authenticated
+                && engine.candidate
+                && catalogs
+                    .get(engine.id())
+                    .is_some_and(|models| models.has_models())
+        })
+        .map(|engine| engine.id().to_owned());
+    let proposal = SetupProposal::suggest(
+        "",
+        &facts,
+        &chosen_id,
+        plan.as_ref().and_then(|plan| plan.medium.as_deref()),
+    );
+    proposal.validate().map_err(InitError::Failure)?;
     let flock_id = new_config_id();
     let workspace_id = new_config_id();
     let confidence = report
@@ -175,7 +205,10 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
         elapsed_ms: report.elapsed_ms,
         detected_at: now,
     };
-    let bento = BentoConfig::f0(chosen_id.clone());
+    let mut bento = BentoConfig::f0(chosen_id.clone()).with_fallback(fallback.as_deref());
+    if let Some(plan) = &plan {
+        bento = bento.with_models(plan);
+    }
     if bento.grants_destructive_mutation() {
         return Err(InitError::Failure(
             "refusing to write a bento config that grants destructive mutations".to_owned(),
@@ -201,7 +234,8 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
         bento: Some(bento),
         setup: Some(SetupConfig {
             workspace: Some(workspace_name.clone()),
-            channels: vec![workspace_name.clone()],
+            channels: proposal.channels.clone(),
+            sheep: proposal.sheep.clone(),
             ..SetupConfig::new(OnboardingState::Done)
         }),
         ..SheepsConfig::default()
@@ -259,6 +293,8 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
             "bento": {
                 "display_name": DEFAULT_BENTO_NAME,
                 "engine": &chosen_id,
+                "models": &plan,
+                "fallback_cli": &fallback,
                 "fence": "read",
                 "phase": "f0",
             },
@@ -286,14 +322,7 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
             "config_path": config_path.display().to_string(),
         }));
     } else {
-        print_created(
-            &config_path,
-            &flock_id,
-            &workspace_name,
-            &workspace_path,
-            &machine,
-            &chosen_id,
-        );
+        print_created(&config_path, &config, &workspace_path);
     }
 
     Ok(EXIT_OK)
@@ -550,20 +579,45 @@ fn print_evidence(report: &DetectionReport, chosen: &EngineScore, source: Detect
     }
 }
 
-fn print_created(
-    config_path: &Path,
-    flock_id: &str,
-    workspace_name: &str,
-    pasture: &Path,
-    machine: &str,
-    engine: &str,
-) {
+fn print_created(config_path: &Path, config: &SheepsConfig, pasture: &Path) {
+    let flock_id = config
+        .flock
+        .as_ref()
+        .map(|flock| flock.id.as_str())
+        .unwrap_or("unknown");
+    let workspace_name = config
+        .workspace
+        .as_ref()
+        .map(|workspace| workspace.name.as_str())
+        .unwrap_or("unknown");
+    let machine = config
+        .pasture
+        .as_ref()
+        .map(|pasture| pasture.machine.as_str())
+        .unwrap_or("unknown");
+    let engine = config.engine.default.as_deref().unwrap_or("unknown");
     println!("created {}", config_path.display());
     println!("  flock       {flock_id}");
     println!("  workspace   {workspace_name}");
     println!("  pasture     {}", pasture.display());
     println!("  machine     {machine}");
     println!("  engine      {engine}");
+    if let Some(model) = config
+        .bento
+        .as_ref()
+        .and_then(|bento| bento.models.as_ref())
+        .and_then(|plan| plan.medium.as_deref())
+    {
+        println!("  model       {model}");
+    }
+    println!(
+        "  fallback    {}",
+        config
+            .bento
+            .as_ref()
+            .and_then(|bento| bento.fallback_cli.as_deref())
+            .unwrap_or("none")
+    );
     println!("  bento       {DEFAULT_BENTO_NAME} (capataz) - fence read - f0");
     println!("  mutations   read only - destructive actions are denied");
     println!("next: sheeps doctor");

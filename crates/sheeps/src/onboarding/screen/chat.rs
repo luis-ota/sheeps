@@ -125,6 +125,14 @@ pub fn sheep_cli_message(name: &str, brain: &str) -> Message {
     ))
 }
 
+/// Per-sheep model question.
+pub fn sheep_model_message(name: &str, model: Option<&str>) -> Message {
+    Message::bento(format!(
+        "which model should `{name}` use? i suggest {}",
+        model.unwrap_or("cli default")
+    ))
+}
+
 /// Per-sheep channel question.
 pub fn sheep_channel_message(name: &str, channel: &str) -> Message {
     Message::bento(format!(
@@ -154,7 +162,13 @@ pub fn done_message(proposal: &SetupProposal) -> Message {
     let brains = proposal
         .sheep
         .iter()
-        .map(|sheep| sheep.cli.as_str())
+        .map(|sheep| {
+            format!(
+                "{}/{}",
+                sheep.cli,
+                sheep.model.as_deref().unwrap_or("cli default")
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     Message::bento(format!(
@@ -208,11 +222,13 @@ mod tests {
     use sheeps_core::proposal::{GitState, SetupProposal};
 
     fn proposal() -> SetupProposal {
+        let mut facts = sheeps_core::project::ProjectFacts::plain("sheeps");
+        facts.git = Some(GitState::Dirty);
         SetupProposal::suggest(
-            "a control plane",
-            "sheeps",
-            Some(GitState::Dirty),
+            "fix a control plane",
+            &facts,
             "opencode",
+            Some("provider/model"),
         )
     }
 
@@ -239,6 +255,8 @@ mod tests {
             updated_message(&proposal),
             bots_message(&proposal),
             sheep_cli_message("scout", "opencode"),
+            sheep_model_message("scout", Some("provider/model")),
+            sheep_model_message("scout", None),
             sheep_channel_message("scout", "sheeps"),
             confirm_message(&proposal),
             done_message(&proposal),

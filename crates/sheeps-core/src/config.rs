@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn bento_pins_one_model_plan_and_an_optional_fallback() {
-        let plan = ModelPlan::defaults("opencode").expect("catalog");
+        let plan = ModelPlan::uniform(Some("provider/model".to_owned()));
         let bento = BentoConfig::f0("opencode")
             .with_models(&plan)
             .with_fallback(Some("claude"));
@@ -434,6 +434,7 @@ mod tests {
             fence: "read".to_owned(),
             channel: "sheeps".to_owned(),
             cli: "opencode".to_owned(),
+            model: Some("provider/model".to_owned()),
         });
         assert!(!setup.is_confirmed());
 

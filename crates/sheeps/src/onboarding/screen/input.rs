@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use sheeps_core::models::{ModelTier, options_for};
+use sheeps_core::models::ModelTier;
 
+use super::chat::Message;
 use super::model::{
     Action, CLI_VISIBLE, PICKER_VISIBLE, Picker, PickerKind, Screen, SheepPhase, Stage,
 };
@@ -100,22 +101,18 @@ impl Screen {
                 KeyCode::Esc => self.defer(),
                 _ => {}
             },
-            Stage::SheepBrain => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => self.move_sheep(-1),
-                KeyCode::Down | KeyCode::Char('j') => self.move_sheep(1),
-                KeyCode::Enter => self.choose_sheep_row(self.sheep_focus),
-                KeyCode::Char('s') => self.skip_sheep(),
-                KeyCode::Char('c') => self.open_picker(PickerKind::SheepCli(self.sheep_question)),
-                KeyCode::Esc => self.defer(),
-                _ => {}
-            },
-            Stage::SheepChannel => match key.code {
+            Stage::SheepBrain | Stage::SheepModel | Stage::SheepChannel => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => self.move_sheep(-1),
                 KeyCode::Down | KeyCode::Char('j') => self.move_sheep(1),
                 KeyCode::Enter => self.choose_sheep_row(self.sheep_focus),
                 KeyCode::Char('s') => self.skip_sheep(),
                 KeyCode::Char('c') => {
-                    self.open_picker(PickerKind::SheepChannel(self.sheep_question))
+                    let kind = match self.sheep_phase {
+                        SheepPhase::Brain => PickerKind::SheepCli(self.sheep_question),
+                        SheepPhase::Model => PickerKind::SheepModel(self.sheep_question),
+                        SheepPhase::Channel => PickerKind::SheepChannel(self.sheep_question),
+                    };
+                    self.open_picker(kind);
                 }
                 KeyCode::Esc => self.defer(),
                 _ => {}
@@ -207,6 +204,11 @@ impl Screen {
     pub fn sheep_options(&self) -> Vec<String> {
         match self.sheep_phase {
             SheepPhase::Brain => self.cli_ids.clone(),
+            SheepPhase::Model => self
+                .sheep_model_options(self.sheep_question)
+                .into_iter()
+                .map(|choice| choice.label())
+                .collect(),
             SheepPhase::Channel => self
                 .proposal()
                 .map(|proposal| proposal.channels.clone())
@@ -224,13 +226,33 @@ impl Screen {
     }
 
     fn choose_sheep_row(&mut self, index: usize) {
-        let options = self.sheep_options();
-        let Some(value) = options.get(index).cloned() else {
-            return;
-        };
         match self.sheep_phase {
-            SheepPhase::Brain => self.answer_sheep_cli(&value),
-            SheepPhase::Channel => self.answer_sheep_channel(&value),
+            SheepPhase::Brain => {
+                let Some(value) = self.cli_ids.get(index).cloned() else {
+                    return;
+                };
+                self.answer_sheep_cli(&value);
+            }
+            SheepPhase::Model => {
+                let Some(value) = self
+                    .sheep_model_options(self.sheep_question)
+                    .get(index)
+                    .cloned()
+                else {
+                    return;
+                };
+                self.answer_sheep_model(value.value());
+            }
+            SheepPhase::Channel => {
+                let Some(value) = self
+                    .proposal()
+                    .and_then(|proposal| proposal.channels.get(index))
+                    .cloned()
+                else {
+                    return;
+                };
+                self.answer_sheep_channel(&value);
+            }
         }
     }
 
@@ -246,29 +268,62 @@ impl Screen {
             .map(|picker| picker.selected)
             .unwrap_or(0);
         let options = self.picker_options();
-        let Some(value) = options.get(index).cloned() else {
+        let Some(choice) = options.get(index).cloned() else {
             return;
         };
         let kind = self.picker.as_ref().map(|picker| picker.kind.clone());
         self.picker = None;
         match kind {
             Some(PickerKind::Tier(tier)) => {
-                self.plan.set(tier, value);
-                // A model is only a real catalog id when the engine has one.
+                self.plan.set(tier, choice.value());
                 let engine = self.engine.clone().unwrap_or_default();
-                self.degraded_models = options_for(&engine, tier).is_empty();
+                self.degraded_models = !self
+                    .engine_models(&engine)
+                    .is_some_and(|models| models.has_models());
             }
             Some(PickerKind::Fallback) => {
-                self.fallback = Some(value);
+                if let Some(value) = choice.value() {
+                    self.fallback = Some(value);
+                }
             }
             Some(PickerKind::SheepCli(index)) => {
+                let Some(value) = choice.value() else {
+                    return;
+                };
                 if self.stage == Stage::Proposal {
                     self.set_sheep_cli_from_card(index, &value);
                 } else {
                     self.answer_sheep_cli(&value);
                 }
             }
+            Some(PickerKind::SheepModel(index)) => {
+                if self.stage == Stage::Proposal {
+                    let Some(name) = self
+                        .proposal()
+                        .and_then(|proposal| proposal.sheep.get(index))
+                        .map(|sheep| sheep.name.clone())
+                    else {
+                        return;
+                    };
+                    if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
+                        proposal.set_sheep_model(&name, choice.value());
+                    }
+                    self.sheep_question = index;
+                    self.push(Message::bento(format!(
+                        "`{name}` model updated to {}",
+                        choice.label()
+                    )));
+                    self.stage = Stage::Proposal;
+                    self.save_draft();
+                } else {
+                    self.sheep_question = index;
+                    self.answer_sheep_model(choice.value());
+                }
+            }
             Some(PickerKind::SheepChannel(index)) => {
+                let Some(value) = choice.value() else {
+                    return;
+                };
                 if self.stage == Stage::Proposal {
                     self.set_sheep_channel_from_card(index, &value);
                 } else {

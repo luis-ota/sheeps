@@ -9,7 +9,7 @@ use super::view::wrap;
 use crate::tui::theme::Palette;
 
 /// Height of the confirmation card, used by the card itself and by the layout.
-pub(super) const CONFIRM_CARD_HEIGHT: u16 = 7;
+pub(super) const CONFIRM_CARD_HEIGHT: u16 = 8;
 
 /// Height of the suggestion card for a given number of sheep.
 pub(super) fn proposal_height(sheep: usize) -> u16 {
@@ -41,7 +41,7 @@ impl CardMetrics {
         };
         let options = match screen.stage {
             Stage::BotsTalk => 1,
-            Stage::SheepBrain | Stage::SheepChannel => {
+            Stage::SheepBrain | Stage::SheepModel | Stage::SheepChannel => {
                 (screen.sheep_options().len().min(6) + 1) as u16
             }
             _ => 0,
@@ -223,6 +223,14 @@ pub(super) fn confirm_card(
         panel_text(palette),
     );
     row += 1;
+    let models = proposal
+        .sheep
+        .iter()
+        .map(|sheep| sheep.model.as_deref().unwrap_or("cli default"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    canvas.put(x + 2, row, &format!("models {models}"), panel_text(palette));
+    row += 1;
     let mut column = x + 2;
     for (label, action) in [
         ("[a] create", Action::ConfirmCreate),
@@ -374,6 +382,7 @@ pub(super) fn overlay_picker(
         PickerKind::Tier(tier) => format!("pick {}", tier.as_str()),
         PickerKind::Fallback => "pick fallback".to_owned(),
         PickerKind::SheepCli(_) => "pick brain cli".to_owned(),
+        PickerKind::SheepModel(_) => "pick model".to_owned(),
         PickerKind::SheepChannel(_) => "pick channel".to_owned(),
     };
     let top = sheet(canvas, x, y, width, &title);
@@ -412,7 +421,12 @@ pub(super) fn overlay_picker(
             marker,
             accent(palette),
         );
-        canvas.put(x + 4, y + 2 + (index - scroll) as u16, option, style);
+        canvas.put(
+            x + 4,
+            y + 2 + (index - scroll) as u16,
+            &option.label(),
+            style,
+        );
         hits.push(HitArea {
             rect: Rect::new(
                 x + 2,

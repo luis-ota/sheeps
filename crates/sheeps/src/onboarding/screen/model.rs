@@ -4,13 +4,16 @@
 //! state machine, not a wizard with a back stack: `esc` defers and keeps the
 //! resume point, `enter` accepts the default on every question.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::{Position, Rect};
-use sheeps_core::models::{ModelPlan, ModelTier, can_serve_tiers, options_for};
+use sheeps_core::models::{ModelPlan, ModelTier};
 use sheeps_core::onboarding::{DetectionReport, DetectionState, EngineScore, OnboardingState};
+use sheeps_core::project::ProjectFacts;
 use sheeps_core::proposal::SetupProposal;
 
+use super::super::catalog::{self, EngineModels};
 use super::chat::{self, Message};
 use super::persist::Context;
 
@@ -38,6 +41,7 @@ pub(crate) enum Stage {
     Adjusting,
     BotsTalk,
     SheepBrain,
+    SheepModel,
     SheepChannel,
     Confirming,
     Creating,
@@ -53,9 +57,11 @@ impl Stage {
             Self::CliSelect | Self::Blocked | Self::WaitingInput => OnboardingState::CliSelect,
             Self::Brain | Self::Activating => OnboardingState::Brain,
             Self::TeamChat | Self::Adjusting => OnboardingState::TeamChat,
-            Self::Proposal | Self::BotsTalk | Self::SheepBrain | Self::SheepChannel => {
-                OnboardingState::Proposal
-            }
+            Self::Proposal
+            | Self::BotsTalk
+            | Self::SheepBrain
+            | Self::SheepModel
+            | Self::SheepChannel => OnboardingState::Proposal,
             Self::Confirming | Self::Creating | Self::Failed => OnboardingState::Confirming,
             Self::Done => OnboardingState::Done,
         }
@@ -313,7 +319,35 @@ pub(crate) enum PickerKind {
     Tier(ModelTier),
     Fallback,
     SheepCli(usize),
+    SheepModel(usize),
     SheepChannel(usize),
+}
+
+/// One value offered by a picker. `cli default` is a UI choice, never a model id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PickerChoice {
+    /// An opaque value from local configuration.
+    Value(String),
+    /// Delegate model selection to the CLI.
+    CliDefault,
+}
+
+impl PickerChoice {
+    /// Lowercase label; opaque values are shown unchanged.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Value(value) => value.clone(),
+            Self::CliDefault => "cli default".to_owned(),
+        }
+    }
+
+    /// Concrete value, when this is not the CLI-default choice.
+    pub fn value(&self) -> Option<String> {
+        match self {
+            Self::Value(value) => Some(value.clone()),
+            Self::CliDefault => None,
+        }
+    }
 }
 
 /// Inline picker over a filtered list.
@@ -350,6 +384,8 @@ pub(crate) struct Screen {
     pub unicode: bool,
     pub stage: Stage,
     pub report: DetectionReport,
+    pub catalogs: BTreeMap<String, EngineModels>,
+    pub facts: Option<ProjectFacts>,
     pub cli_ids: Vec<String>,
     pub cli_selected: usize,
     pub cli_scroll: usize,
@@ -382,6 +418,7 @@ pub(crate) struct Screen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SheepPhase {
     Brain,
+    Model,
     Channel,
 }
 
@@ -389,6 +426,12 @@ impl Screen {
     /// Detects engines and builds the screen at the right resume point.
     pub fn new(ctx: Context, motion: bool, unicode: bool) -> Self {
         let report = super::super::detect::detect(&ctx.env, false);
+        let catalogs = catalog::discover(&ctx.env, &ctx.workspace_path);
+        let facts = ctx
+            .draft
+            .facts
+            .clone()
+            .or_else(|| super::super::project::scan(&ctx.workspace_path).ok());
         let cli_ids = authenticated_ids(&report);
         let engine = ctx
             .existing
@@ -401,22 +444,34 @@ impl Screen {
             })
             .or_else(|| ctx.draft.engine.clone())
             .or_else(|| report.recommended_id().map(str::to_owned));
-        let mut degraded_models = false;
-        let plan = match ctx.draft.models.clone() {
-            Some(plan) => plan,
-            None => match engine.as_deref().and_then(ModelPlan::defaults) {
-                Some(plan) => plan,
-                None => {
-                    degraded_models = true;
-                    ModelPlan::uniform(engine.as_deref().unwrap_or("engine"))
-                }
-            },
-        };
+        let existing_plan = ctx
+            .existing
+            .as_ref()
+            .and_then(|config| config.bento.as_ref())
+            .filter(|bento| Some(bento.engine.as_str()) == engine.as_deref())
+            .and_then(|bento| bento.models.clone());
+        let configured_model = engine
+            .as_ref()
+            .and_then(|engine| catalogs.get(engine))
+            .and_then(|models| models.default_model())
+            .map(str::to_owned);
+        let plan = ctx
+            .draft
+            .models
+            .clone()
+            .or(existing_plan)
+            .unwrap_or_else(|| ModelPlan::uniform(configured_model));
+        let degraded_models = engine
+            .as_ref()
+            .and_then(|engine| catalogs.get(engine))
+            .is_none_or(|models| !models.has_models());
         let fallback = ctx.draft.fallback_cli.clone().or_else(|| {
             engine.as_ref().and_then(|brain| {
                 cli_ids
                     .iter()
-                    .find(|id| *id != brain && can_serve_tiers(id))
+                    .find(|id| {
+                        *id != brain && catalogs.get(*id).is_some_and(|models| models.has_models())
+                    })
                     .cloned()
             })
         });
@@ -437,7 +492,12 @@ impl Screen {
         }
         if matches!(
             stage,
-            Stage::Proposal | Stage::Confirming | Stage::BotsTalk | Stage::SheepBrain
+            Stage::Proposal
+                | Stage::Confirming
+                | Stage::BotsTalk
+                | Stage::SheepBrain
+                | Stage::SheepModel
+                | Stage::SheepChannel
         ) && ctx.draft.proposal.is_none()
         {
             stage = Stage::TeamChat;
@@ -460,6 +520,8 @@ impl Screen {
             unicode,
             stage,
             report,
+            catalogs,
+            facts,
             cli_ids,
             cli_selected: 0,
             cli_scroll: 0,
@@ -559,12 +621,23 @@ impl Screen {
         self.cli_ids.get(self.cli_selected).cloned()
     }
 
-    /// Authenticated CLIs that can serve the three tiers and are not the brain.
+    /// Locally observed model configuration for one engine.
+    pub fn engine_models(&self, engine: &str) -> Option<&EngineModels> {
+        self.catalogs.get(engine)
+    }
+
+    /// Authenticated CLIs with a locally verified model catalog, excluding the
+    /// brain. A silent CLI config is never promoted to a fallback by guesswork.
     pub fn fallback_candidates(&self) -> Vec<String> {
         let brain = self.engine.as_deref().unwrap_or_default();
         self.cli_ids
             .iter()
-            .filter(|id| id.as_str() != brain && can_serve_tiers(id))
+            .filter(|id| {
+                id.as_str() != brain
+                    && self
+                        .engine_models(id)
+                        .is_some_and(|models| models.has_models())
+            })
             .cloned()
             .collect()
     }
@@ -578,38 +651,94 @@ impl Screen {
         self.needs_redraw = true;
     }
 
-    /// Model options for one tier; the current model is always present.
-    pub fn model_options(&self, tier: ModelTier) -> Vec<String> {
-        let engine = self.engine.clone().unwrap_or_default();
-        let mut options = options_for(&engine, tier)
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let current = self.plan.get(tier).to_owned();
-        if !options.contains(&current) {
-            options.insert(0, current);
+    /// Model options for one tier. The current choice is first, followed by the
+    /// explicit CLI default and only then ids observed in local configuration.
+    pub fn model_options(&self, tier: ModelTier) -> Vec<PickerChoice> {
+        let current = self
+            .plan
+            .get(tier)
+            .map(|model| PickerChoice::Value(model.to_owned()))
+            .unwrap_or(PickerChoice::CliDefault);
+        let mut options = vec![current.clone()];
+        if current != PickerChoice::CliDefault {
+            options.push(PickerChoice::CliDefault);
+        }
+        if let Some(engine) = self.engine.as_ref() {
+            if let Some(models) = self.engine_models(engine) {
+                for model in &models.models {
+                    let choice = PickerChoice::Value(model.clone());
+                    if !options.contains(&choice) {
+                        options.push(choice);
+                    }
+                }
+            }
+        }
+        options
+    }
+
+    /// Model options for one sheep, using the same no-guess rule.
+    pub fn sheep_model_options(&self, index: usize) -> Vec<PickerChoice> {
+        let Some(sheep) = self
+            .proposal()
+            .and_then(|proposal| proposal.sheep.get(index))
+        else {
+            return vec![PickerChoice::CliDefault];
+        };
+        let current = sheep
+            .model
+            .clone()
+            .map(PickerChoice::Value)
+            .unwrap_or(PickerChoice::CliDefault);
+        let mut options = vec![current.clone()];
+        if current != PickerChoice::CliDefault {
+            options.push(PickerChoice::CliDefault);
+        }
+        if let Some(models) = self.engine_models(&sheep.cli) {
+            for model in &models.models {
+                let choice = PickerChoice::Value(model.clone());
+                if !options.contains(&choice) {
+                    options.push(choice);
+                }
+            }
         }
         options
     }
 
     /// Options of the open picker after the filter.
-    pub fn picker_options(&self) -> Vec<String> {
+    pub fn picker_options(&self) -> Vec<PickerChoice> {
         let Some(picker) = &self.picker else {
             return Vec::new();
         };
         let options = match &picker.kind {
             PickerKind::Tier(tier) => self.model_options(*tier),
-            PickerKind::Fallback => self.fallback_candidates(),
-            PickerKind::SheepCli(_) => self.cli_ids.clone(),
+            PickerKind::Fallback => self
+                .fallback_candidates()
+                .into_iter()
+                .map(PickerChoice::Value)
+                .collect(),
+            PickerKind::SheepCli(_) => self
+                .cli_ids
+                .iter()
+                .cloned()
+                .map(PickerChoice::Value)
+                .collect(),
+            PickerKind::SheepModel(index) => self.sheep_model_options(*index),
             PickerKind::SheepChannel(_) => self
                 .proposal()
-                .map(|proposal| proposal.channels.clone())
+                .map(|proposal| {
+                    proposal
+                        .channels
+                        .iter()
+                        .cloned()
+                        .map(PickerChoice::Value)
+                        .collect()
+                })
                 .unwrap_or_default(),
         };
         let query = picker.query.to_lowercase();
         options
             .into_iter()
-            .filter(|option| query.is_empty() || option.to_lowercase().contains(&query))
+            .filter(|option| query.is_empty() || option.label().to_lowercase().contains(&query))
             .collect()
     }
 
@@ -671,12 +800,19 @@ impl Screen {
         self.messages = chat::team_chat_intro();
         let project = self.project_line();
         match stage {
-            Stage::Proposal | Stage::BotsTalk | Stage::SheepBrain | Stage::SheepChannel => {
+            Stage::Proposal
+            | Stage::BotsTalk
+            | Stage::SheepBrain
+            | Stage::SheepModel
+            | Stage::SheepChannel => {
                 if let Some(proposal) = self.proposal().cloned() {
                     if !project.is_empty() {
                         self.messages.push(Message::human(project.clone()));
                         self.messages
                             .push(chat::suggestion_message(&project, &proposal));
+                        if let Some(facts) = &self.facts {
+                            self.messages.push(Message::bento(facts.summary()));
+                        }
                     }
                     self.messages.push(chat::bots_message(&proposal));
                     if self.bots_answered() {
@@ -694,6 +830,9 @@ impl Screen {
                         self.messages.push(Message::human(project.clone()));
                         self.messages
                             .push(chat::suggestion_message(&project, &proposal));
+                        if let Some(facts) = &self.facts {
+                            self.messages.push(Message::bento(facts.summary()));
+                        }
                     }
                     self.messages.push(chat::confirm_message(&proposal));
                 }
@@ -748,9 +887,8 @@ impl Screen {
             Stage::Blocked => Some("! no supported cli is installed · bento explains".to_owned()),
             Stage::WaitingInput => Some("! no authenticated cli · bento explains".to_owned()),
             _ if self.degraded_models => Some(format!(
-                "! no model catalog for {} · using {} for all tasks",
-                self.engine.as_deref().unwrap_or("this cli"),
-                self.plan.simple
+                "! no local model config for {} · using cli default",
+                self.engine.as_deref().unwrap_or("this cli")
             )),
             _ => None,
         };
@@ -782,7 +920,7 @@ pub(super) fn authenticated_ids(report: &DetectionReport) -> Vec<String> {
 #[cfg(test)]
 pub(crate) fn test_screen(stage: Stage) -> Screen {
     use sheeps_core::onboarding::{EngineEvidence, assess};
-    use sheeps_core::proposal::GitState;
+    use sheeps_core::project::{CheckCommand, GitState, ProjectFacts, ProjectKind};
 
     let dir = std::env::temp_dir().join(format!(
         "sheeps-view-{}-{}",
@@ -815,19 +953,32 @@ pub(crate) fn test_screen(stage: Stage) -> Screen {
     screen.report = assess(&evidence, now, 10);
     screen.cli_ids = authenticated_ids(&screen.report);
     screen.engine = Some("opencode".to_owned());
-    let plan = ModelPlan::defaults("opencode").expect("catalog");
+    let mut opencode = EngineModels::new("opencode");
+    opencode.configure(Some("provider/model".to_owned()));
+    let mut claude = EngineModels::new("claude");
+    claude.configure(Some("claude-model".to_owned()));
+    screen.catalogs.insert("opencode".to_owned(), opencode);
+    screen.catalogs.insert("claude".to_owned(), claude);
+    let plan = ModelPlan::uniform(Some("provider/model".to_owned()));
     screen.plan = plan.clone();
+    screen.degraded_models = false;
     screen.fallback = Some("claude".to_owned());
     screen.ctx.draft.engine = Some("opencode".to_owned());
     screen.ctx.draft.models = Some(plan);
     screen.ctx.draft.fallback_cli = Some("claude".to_owned());
     screen.ctx.draft.project = Some("a terminal control plane".to_owned());
     screen.ctx.draft.bots_asked = true;
+    let mut facts = ProjectFacts::plain("sheeps");
+    facts.kind = ProjectKind::Rust;
+    facts.git = Some(GitState::Dirty);
+    facts.check = Some(CheckCommand::new("cargo", &["test"]));
+    screen.facts = Some(facts.clone());
+    screen.ctx.draft.facts = Some(facts.clone());
     screen.ctx.draft.proposal = Some(SetupProposal::suggest(
         "a terminal control plane",
-        "sheeps",
-        Some(GitState::Dirty),
+        &facts,
         "opencode",
+        Some("provider/model"),
     ));
     screen.stage = stage;
     screen.ctx.draft.state = Some(stage.state());
