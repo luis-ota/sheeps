@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn single_occurrence_and_second_tick_does_not_duplicate_the_run() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let created = create(&mut store, schedule("auto", Overlap::Queue), 1_000).unwrap();
         let first = materialize_due(&mut store, created.next_fire_at_ms, 10).unwrap();
         assert_eq!(first.len(), 1);
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn catch_up_skip_records_missed_without_a_run() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let created = create(&mut store, schedule("auto", Overlap::Queue), 1_000).unwrap();
         let late = created.next_fire_at_ms + 10 * 60_000;
         let result = materialize_due(&mut store, late, 10).unwrap();
@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn catch_up_run_once_materializes_once() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let mut new = schedule("auto", Overlap::Queue);
         new.catch_up = CatchUp::RunOnce;
         let created = create(&mut store, new, 1_000).unwrap();
@@ -502,7 +502,7 @@ mod tests {
 
     #[test]
     fn overlap_skip_when_there_is_active_work() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let created = create(&mut store, schedule("auto", Overlap::Skip), 1_000).unwrap();
         materialize_due(&mut store, created.next_fire_at_ms, 10).unwrap();
         let next = created.next_fire_at_ms + 60_000;
@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn timezone_other_than_utc_is_rejected() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let mut new = schedule("auto", Overlap::Queue);
         new.timezone = "America/Sao_Paulo";
         assert!(create(&mut store, new, 1_000).is_err());
@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn existing_occurrence_does_not_create_a_second_item() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let created = create(&mut store, schedule("auto", Overlap::Queue), 1_000).unwrap();
         let scheduled = created.next_fire_at_ms;
         {

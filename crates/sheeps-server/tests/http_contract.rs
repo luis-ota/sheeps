@@ -47,7 +47,7 @@ fn hook_request(body: &str) -> String {
     format!(
         "POST /v1/hooks/hk_1 HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n\
          Sheeps-Key-Id: key_1\r\nSheeps-Timestamp: {now}\r\n\
-         Sheeps-Signature: t={now},v1={signature}\r\n\
+         Sheeps-Signature: t={now},v2={signature}\r\n\
          Sheeps-Event: github.push\r\nIdempotency-Key: github:push:1\r\n\
          Content-Length: {length}\r\n\r\n{body}",
         length = body.len()

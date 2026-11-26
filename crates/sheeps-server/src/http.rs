@@ -416,7 +416,7 @@ mod tests {
     fn debug_redacts_credentials_and_body() {
         let mut headers = Headers::new();
         headers.insert("authorization", "Bearer tok_secret_value");
-        headers.insert("sheeps-signature", "t=1,v1=abcdef");
+        headers.insert("sheeps-signature", "t=1,v2=abcdef");
         headers.insert("sheeps-event", "github.push");
         let request = Request {
             method: "POST".to_owned(),

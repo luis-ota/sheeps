@@ -72,6 +72,73 @@ fn duplicate_subject_is_flagged_and_not_counted_as_independent_capacity() {
 }
 
 #[test]
+fn lease_release_requires_owner_and_fencing_token() {
+    let fixture = Fixture::new("lease");
+    let mut store = fixture.open();
+    let a = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    let AdmitOutcome::Selected {
+        lease_id,
+        fencing_token,
+        ..
+    } = admit(&mut store, request("run-1", &a.pool_id), 5_000)
+    else {
+        panic!("expected selected outcome");
+    };
+    assert!(matches!(
+        store.release_account_lease(ReleaseAccountLease {
+            lease_id: lease_id.clone(),
+            owner: "uid:other".to_owned(),
+            expected_fencing_token: fencing_token,
+            released_at_ms: 6_000,
+        }),
+        Err(StoreError::Conflict(_))
+    ));
+    store
+        .release_account_lease(ReleaseAccountLease {
+            lease_id,
+            owner: "uid:test".to_owned(),
+            expected_fencing_token: fencing_token,
+            released_at_ms: 6_000,
+        })
+        .unwrap();
+    assert_eq!(store.account("a").unwrap().active_leases, 0);
+}
+
+#[test]
+fn active_route_is_idempotent_and_its_policy_is_frozen() {
+    let fixture = Fixture::new("idempotent");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    let AdmitOutcome::Selected { route_id, .. } =
+        admit(&mut store, request("run-1", &account.pool_id), 5_000)
+    else {
+        panic!("expected selected outcome");
+    };
+    let AdmitOutcome::Selected {
+        route_id: repeated_route,
+        ..
+    } = admit(&mut store, request("run-1", &account.pool_id), 5_001)
+    else {
+        panic!("expected idempotent selected outcome");
+    };
+    assert_eq!(route_id, repeated_route);
+
+    let mut changed = request("run-1", &account.pool_id);
+    changed.workspace = "/other".to_owned();
+    assert!(matches!(
+        store.admit_route(AdmitRoute {
+            request: changed,
+            owner: "uid:test".to_owned(),
+            reserved_tokens: 123,
+            reserved_spend_micros: 456,
+            lease_ttl_ms: 60_000,
+            now_ms: 5_002,
+        }),
+        Err(StoreError::Conflict(_))
+    ));
+}
+
+#[test]
 fn disabled_login_cannot_resurrect_the_account() {
     let fixture = Fixture::new("disabled-login");
     let mut store = fixture.open();
@@ -252,6 +319,297 @@ fn pending_login_rejects_probe_state_changes_and_enrollment_uses_subject_cas() {
 }
 
 #[test]
+fn direct_and_ticket_probes_share_one_fenced_account_scope() {
+    let fixture = Fixture::new("probe-lock");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    observe(&mut store, &account, 100.0, Some(5_000), "account:a");
+    let AdmitOutcome::Waiting { ticket_id, .. } =
+        admit(&mut store, request("run-1", &account.pool_id), 5_000)
+    else {
+        panic!("expected waiting outcome");
+    };
+
+    let first = store
+        .claim_account_probe("a", "uid:first", 5_000, 60_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first.scope_key,
+        sheeps_core::accounts::quota::probe_scope_key("a")
+    );
+    assert!(
+        store
+            .claim_account_probe("a", "uid:second", 5_001, 60_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_ticket_probes(ClaimTicketProbes {
+                ticket_id,
+                expected_generation: 1,
+                owner: "uid:ticket".to_owned(),
+                now_ms: 5_001,
+                lease_ttl_ms: 60_000,
+            })
+            .unwrap()
+            .is_empty()
+    );
+    store.release_probe(&first, 5_002).unwrap();
+    let second = store
+        .claim_account_probe("a", "uid:second", 5_003, 60_000)
+        .unwrap()
+        .unwrap();
+    assert!(second.generation > first.generation);
+}
+
+#[test]
+fn complete_quota_snapshot_removes_absent_windows_and_null_metadata() {
+    let fixture = Fixture::new("quota-snapshot");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    let binding = account.binding.as_ref().unwrap();
+    let mut windows = Vec::new();
+    for (dimension, reset) in [("primary", Some(20_000)), ("secondary", Some(30_000))] {
+        windows.push(NewQuotaWindow {
+            window_key: format!("window-{dimension}"),
+            scope_key: "account:a".to_owned(),
+            limit_id: "codex".to_owned(),
+            dimension: dimension.to_owned(),
+            model_family: None,
+            used_percent: Some(100.0),
+            reset_at_ms: reset,
+            not_before_ms: None,
+            blocking: true,
+            blocking_known: true,
+            source: "test".to_owned(),
+            confidence: "provider_reported".to_owned(),
+            observed_at_ms: 4_000,
+            expires_at_ms: None,
+        });
+    }
+    assert!(
+        store
+            .record_quota_observation(RecordQuotaObservation {
+                account_id: "a".to_owned(),
+                expected_generation: account.generation,
+                expected_credential_generation: binding.credential_generation,
+                runtime_generation: "runtime-1".to_owned(),
+                authenticated: true,
+                evidence_hash: "e".repeat(64),
+                issue_codes: Vec::new(),
+                windows,
+                snapshot_complete: true,
+                observed_at_ms: 4_000,
+            })
+            .unwrap()
+    );
+    let current = store.account("a").unwrap();
+    assert_eq!(current.quota_windows.len(), 2);
+    assert!(
+        store
+            .record_quota_observation(RecordQuotaObservation {
+                account_id: "a".to_owned(),
+                expected_generation: current.generation,
+                expected_credential_generation: current
+                    .binding
+                    .as_ref()
+                    .unwrap()
+                    .credential_generation,
+                runtime_generation: "runtime-2".to_owned(),
+                authenticated: true,
+                evidence_hash: "f".repeat(64),
+                issue_codes: Vec::new(),
+                windows: vec![NewQuotaWindow {
+                    window_key: "window-primary".to_owned(),
+                    scope_key: "account:a".to_owned(),
+                    limit_id: "codex".to_owned(),
+                    dimension: "primary".to_owned(),
+                    model_family: None,
+                    used_percent: Some(100.0),
+                    reset_at_ms: None,
+                    not_before_ms: None,
+                    blocking: true,
+                    blocking_known: true,
+                    source: "test".to_owned(),
+                    confidence: "provider_reported".to_owned(),
+                    observed_at_ms: 5_000,
+                    expires_at_ms: None,
+                }],
+                snapshot_complete: true,
+                observed_at_ms: 5_000,
+            })
+            .unwrap()
+    );
+    let snapshot = store.account("a").unwrap();
+    assert_eq!(snapshot.quota_windows.len(), 1);
+    assert_eq!(snapshot.quota_windows[0].dimension, "primary");
+    assert_eq!(snapshot.quota_windows[0].reset_at_ms, None);
+}
+
+#[test]
+fn resume_reschedules_and_probe_failure_persists_backoff() {
+    let fixture = Fixture::new("resume-backoff");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    observe(&mut store, &account, 100.0, Some(50_000), "account:a");
+    let AdmitOutcome::Waiting { ticket_id, .. } =
+        admit(&mut store, request("run-1", &account.pool_id), 5_000)
+    else {
+        panic!("expected waiting outcome");
+    };
+    let generation = store.wait_ticket(&ticket_id).unwrap().generation;
+    store
+        .change_wait_state(ChangeWaitState {
+            ticket_id: ticket_id.clone(),
+            expected_generation: generation,
+            state: WaitState::Paused,
+            actor: "uid:test".to_owned(),
+            now_ms: 6_000,
+        })
+        .unwrap();
+    let paused = store.wait_ticket(&ticket_id).unwrap();
+    let resumed = store
+        .change_wait_state(ChangeWaitState {
+            ticket_id: ticket_id.clone(),
+            expected_generation: paused.generation,
+            state: WaitState::Waiting,
+            actor: "uid:test".to_owned(),
+            now_ms: 7_000,
+        })
+        .unwrap();
+    assert_eq!(resumed.wake_at_ms, Some(7_000));
+    assert_eq!(store.due_wait_tickets(7_000, 10).unwrap().len(), 1);
+    assert!(
+        store
+            .reschedule_wait_after_probe_failure(RescheduleWaitAfterProbeFailure {
+                ticket_id: ticket_id.clone(),
+                expected_generation: resumed.generation,
+                error_code: "timeout".to_owned(),
+                now_ms: 8_000,
+            })
+            .unwrap()
+    );
+    let backed_off = store.wait_ticket(&ticket_id).unwrap();
+    assert_eq!(backed_off.probe_count, 1);
+    assert_eq!(backed_off.wake_at_ms, Some(908_000));
+    assert!(store.due_wait_tickets(8_000, 10).unwrap().is_empty());
+}
+
+#[test]
+fn authentication_repair_wakes_a_ticket_without_a_quota_timer() {
+    let fixture = Fixture::new("auth-wake");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    let enrollment = store.begin_login("a", "uid:test", 5_000).unwrap();
+    assert!(
+        store
+            .fail_login("a", enrollment.expected_generation, "uid:test", 6_000)
+            .unwrap()
+    );
+    let AdmitOutcome::Waiting {
+        ticket_id,
+        reason,
+        wake_at_ms,
+        ..
+    } = admit(&mut store, request("run-1", &account.pool_id), 7_000)
+    else {
+        panic!("expected waiting outcome");
+    };
+    assert_eq!(reason, sheeps_core::accounts::WaitReason::Authentication);
+    assert_eq!(wake_at_ms, None);
+    complete_login(&mut store, "a", None);
+    assert_eq!(
+        store.wait_ticket(&ticket_id).unwrap().wake_at_ms,
+        Some(3_000)
+    );
+}
+
+#[test]
+fn expired_lease_requires_fenced_reconciliation_before_capacity_is_reused() {
+    let fixture = Fixture::new("lease-reconcile");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    let AdmitOutcome::Selected {
+        lease_id,
+        fencing_token,
+        ..
+    } = admit(&mut store, request("run-1", &account.pool_id), 5_000)
+    else {
+        panic!("expected selected outcome");
+    };
+    let heartbeat = store
+        .heartbeat_account_lease(HeartbeatAccountLease {
+            lease_id: lease_id.clone(),
+            owner: "uid:test".to_owned(),
+            expected_fencing_token: fencing_token,
+            lease_ttl_ms: 120_000,
+            now_ms: 6_000,
+        })
+        .unwrap();
+    assert_eq!(heartbeat.expires_at_ms, 126_000);
+    assert!(matches!(
+        store.heartbeat_account_lease(HeartbeatAccountLease {
+            lease_id: lease_id.clone(),
+            owner: "uid:test".to_owned(),
+            expected_fencing_token: fencing_token + 1,
+            lease_ttl_ms: 120_000,
+            now_ms: 6_001,
+        }),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(
+        store.account_lease(&lease_id, 126_001).unwrap().status,
+        LeaseStatus::Expired
+    );
+    assert_eq!(store.account("a").unwrap().active_leases, 1);
+    assert!(matches!(
+        store.admit_route(AdmitRoute {
+            request: request("run-1", &account.pool_id),
+            owner: "uid:test".to_owned(),
+            reserved_tokens: 123,
+            reserved_spend_micros: 456,
+            lease_ttl_ms: 60_000,
+            now_ms: 126_001,
+        }),
+        Err(StoreError::Conflict(_))
+    ));
+    let reconciled = store
+        .reconcile_account_lease(ReconcileAccountLease {
+            lease_id: lease_id.clone(),
+            owner: "uid:test".to_owned(),
+            expected_fencing_token: fencing_token,
+            action: LeaseReconciliationAction::Abandon,
+            reason: "executor stopped after crash".to_owned(),
+            now_ms: 126_002,
+        })
+        .unwrap();
+    assert_eq!(reconciled.status, LeaseStatus::Reconciled);
+    assert_eq!(
+        reconciled.reconciliation_state,
+        ReconciliationState::Reconciled
+    );
+    assert_eq!(store.account("a").unwrap().active_leases, 0);
+    let route_state: String = store
+        .connection()
+        .query_row(
+            "SELECT reconciliation_state FROM route_selection WHERE lease_id = ?1",
+            [&lease_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(route_state, "reconciled");
+    assert!(matches!(
+        admit(&mut store, request("run-1", &account.pool_id), 126_003),
+        AdmitOutcome::Selected {
+            fencing_token: 2,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn account_schema_and_inventory_contain_no_auth_token_fields() {
     let fixture = Fixture::new("secrets");
     let mut store = fixture.open();
@@ -276,3 +634,13 @@ fn account_schema_and_inventory_contain_no_auth_token_fields() {
     assert!(!inventory.contains(sentinel));
     assert!(!audit.contains(sentinel));
 }
+use std::path::PathBuf;
+
+use super::*;
+use crate::{
+    HeartbeatAccountLease, ReconcileAccountLease, ReleaseAccountLease,
+    RescheduleWaitAfterProbeFailure,
+};
+use sheeps_core::accounts::{
+    AccountState, LeaseReconciliationAction, LeaseStatus, ReconciliationState,
+};

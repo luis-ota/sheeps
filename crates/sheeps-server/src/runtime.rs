@@ -214,6 +214,10 @@ pub struct PersistedRun {
 pub trait CoordinatorApi {
     /// Persists the run and attempt, or returns the existing idempotent run.
     fn create_automation_run(&self, request: &InvocationRequest) -> ServerResult<PersistedRun>;
+
+    /// Finishes a persisted run as a terminal failure with a closed reason
+    /// code, so a run that never started cannot block the bot.
+    fn fail_run(&self, run_id: RunId, reason: &'static str) -> ServerResult<()>;
 }
 
 /// Invocation receipt.
@@ -231,6 +235,13 @@ pub struct InvocationReceipt {
 
 /// Port used by the worker.
 pub trait SheepInvoker {
+    /// Whether sheeps can be started right now. The worker checks this before
+    /// claiming work, so a disabled runtime leaves the queue untouched and no
+    /// run or attempt is created for work it cannot execute.
+    fn ready(&self) -> ServerResult<()> {
+        Ok(())
+    }
+
     /// Invokes the sheep and returns the runtime receipt.
     fn invoke(&self, request: &InvocationRequest) -> ServerResult<InvocationReceipt>;
 }
@@ -252,13 +263,36 @@ impl<P, C> RuntimePortInvoker<P, C> {
 impl<P: RuntimePort, C: CoordinatorApi> SheepInvoker for RuntimePortInvoker<P, C> {
     fn invoke(&self, request: &InvocationRequest) -> ServerResult<InvocationReceipt> {
         let persisted = self.coordinator.create_automation_run(request)?;
+        match self.start(request, &persisted) {
+            Ok(receipt) => Ok(receipt),
+            Err(error) => {
+                // The run is persisted but the runtime did not take it: finish
+                // it as a terminal failure so it cannot block the bot's next run.
+                if let Err(cleanup) = self.coordinator.fail_run(persisted.run_id, error.code()) {
+                    tracing::error!(
+                        code = cleanup.code(),
+                        "could not finish a run after a runtime failure"
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+impl<P: RuntimePort, C: CoordinatorApi> RuntimePortInvoker<P, C> {
+    fn start(
+        &self,
+        request: &InvocationRequest,
+        persisted: &PersistedRun,
+    ) -> ServerResult<InvocationReceipt> {
         let spawn = SpawnRequest::new(
             persisted.run_id,
             persisted.attempt_id,
             persisted.bot_id,
             request.sheep.argv.clone(),
             request.sheep.cwd.clone(),
-            persisted.idempotency_key,
+            persisted.idempotency_key.clone(),
         )
         .map_err(|_| ServerError::Runtime("invalid spawn request"))?;
         let terminal: TerminalRef = self
@@ -360,6 +394,10 @@ mod tests {
             _request: &InvocationRequest,
         ) -> ServerResult<PersistedRun> {
             Ok(self.persisted.clone())
+        }
+
+        fn fail_run(&self, _run_id: RunId, _reason: &'static str) -> ServerResult<()> {
+            Ok(())
         }
     }
 

@@ -1281,6 +1281,178 @@ fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
 }
 
 #[test]
+fn session_turn_bound_grant_rejects_another_existing_session_turn_pair() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+
+    let grant_session = new_session(&mut store, "grant-owner", 1);
+    let grant_item = submit(&mut store, grant_session, "cargo test", 2);
+    store
+        .claim_chat_item(grant_session, ts(3))
+        .unwrap()
+        .unwrap();
+    let grant_turn = turn_for(&mut store, grant_session, grant_item, 4);
+    let (approval_id, command) = turn_approval(&mut store, grant_session, grant_turn, 5);
+    let approval = store.chat_approval(approval_id).unwrap();
+    let grant = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Turn,
+                decided_by: actor(),
+                evidence: render_evidence(&approval),
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        )
+        .unwrap()
+        .grant
+        .unwrap();
+    assert_eq!(grant.session_id, grant_session);
+    assert_eq!(grant.turn_id, Some(grant_turn));
+
+    let caller_session = new_session(&mut store, "other-bot", 7);
+    let caller_item = submit(&mut store, caller_session, "other action", 8);
+    store
+        .claim_chat_item(caller_session, ts(9))
+        .unwrap()
+        .unwrap();
+    let caller_turn = turn_for(&mut store, caller_session, caller_item, 10);
+    assert_ne!(caller_session, grant.session_id);
+    assert_ne!(caller_turn, grant_turn);
+
+    assert!(
+        store
+            .active_grants_for_turn("test-flock", caller_session, caller_turn, ts(11))
+            .unwrap()
+            .is_empty(),
+        "a session/turn pair that differs from the grant cannot list it"
+    );
+    assert!(
+        store
+            .consume_grant_for("test-flock", caller_session, &command, caller_turn, ts(11))
+            .unwrap()
+            .is_none(),
+        "a session/turn pair that differs from the grant cannot consume it"
+    );
+    assert_eq!(
+        store
+            .active_grants_for_turn("test-flock", grant_session, grant_turn, ts(12))
+            .unwrap()
+            .iter()
+            .filter(|active| active.id == grant.id)
+            .count(),
+        1,
+        "the mismatched consume must leave the original grant unused"
+    );
+}
+
+#[test]
+fn flock_grants_require_turn_session_and_flock_to_match_for_list_and_consume() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let owner_session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, owner_session, "cargo test", 2);
+    store
+        .claim_chat_item(owner_session, ts(3))
+        .unwrap()
+        .unwrap();
+    let owner_turn = turn_for(&mut store, owner_session, item, 4);
+    let (approval_id, command) = turn_approval(&mut store, owner_session, owner_turn, 5);
+    let approval = store.chat_approval(approval_id).unwrap();
+    let grant = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Flock,
+                decided_by: actor(),
+                evidence: render_evidence(&approval),
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        )
+        .unwrap()
+        .grant
+        .unwrap();
+
+    let other_session = new_session(&mut store, "other-bot", 7);
+    let other_item = submit(&mut store, other_session, "other command", 8);
+    store
+        .claim_chat_item(other_session, ts(9))
+        .unwrap()
+        .unwrap();
+    let other_turn = turn_for(&mut store, other_session, other_item, 10);
+
+    assert!(
+        store
+            .active_grants_for_turn("test-flock", owner_session, other_turn, ts(11))
+            .unwrap()
+            .is_empty(),
+        "an existing turn from another session cannot list a flock grant"
+    );
+    assert!(
+        store
+            .consume_grant_for("test-flock", owner_session, &command, other_turn, ts(11))
+            .unwrap()
+            .is_none(),
+        "an existing turn from another session cannot consume the grant"
+    );
+    assert!(
+        store
+            .consume_grant_for("test-flock", other_session, &command, owner_turn, ts(11))
+            .unwrap()
+            .is_none(),
+        "a session-divergent UPDATE ... RETURNING must not consume it"
+    );
+
+    let other_flock_session = SessionId::from_ulid(Ulid::new());
+    store
+        .create_chat_session(NewChatSession {
+            id: other_flock_session,
+            flock_id: "other-flock".to_owned(),
+            bot_id: "other-flock-bot".to_owned(),
+            title: "other flock".to_owned(),
+            adapter_id: "fake".to_owned(),
+            created_at: ts(12),
+        })
+        .unwrap();
+    let foreign_item = submit(&mut store, other_flock_session, "foreign command", 13);
+    store
+        .claim_chat_item(other_flock_session, ts(14))
+        .unwrap()
+        .unwrap();
+    let foreign_turn = turn_for(&mut store, other_flock_session, foreign_item, 15);
+    assert!(
+        store
+            .active_grants_for_turn("test-flock", other_flock_session, foreign_turn, ts(16))
+            .unwrap()
+            .is_empty(),
+        "a turn belonging to another flock cannot list grants"
+    );
+    assert!(
+        store
+            .consume_grant_for(
+                "test-flock",
+                other_flock_session,
+                &command,
+                foreign_turn,
+                ts(16)
+            )
+            .unwrap()
+            .is_none(),
+        "a turn belonging to another flock cannot consume grants"
+    );
+
+    let still_active = store
+        .active_grants_for_turn("test-flock", owner_session, owner_turn, ts(17))
+        .unwrap();
+    assert_eq!(still_active.len(), 1);
+    assert_eq!(still_active[0].id, grant.id);
+}
+
+#[test]
 fn once_grant_cannot_outlive_its_turn() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);

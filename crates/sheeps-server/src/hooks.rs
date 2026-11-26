@@ -135,7 +135,8 @@ pub struct VerifiedHook {
 ///
 /// The order is: known and enabled hook → key id → timestamp/skew → signature
 /// header framing → event and idempotency parsing → signature over
-/// `timestamp.event.idempotency_key.body` → allowed events. Because the
+/// the length-framed `v2` envelope (timestamp, event, idempotency key, body) →
+/// allowed events. Because the
 /// signature runs after the headers are parsed, a modified event or key never
 /// verifies.
 pub fn verify(
@@ -236,7 +237,7 @@ fn parse_signature_header(header: &str) -> ServerResult<(i64, Vec<String>)> {
                     .parse::<i64>()
                     .map_err(|_| ServerError::Signature("malformed"))?,
             );
-        } else if let Some(value) = part.strip_prefix("v1=") {
+        } else if let Some(value) = part.strip_prefix("v2=") {
             if value.is_empty() || value.len() != 64 {
                 return Err(ServerError::Signature("malformed"));
             }
@@ -306,7 +307,7 @@ mod tests {
         let body = br#"{"ref":"refs/heads/main"}"#;
         let timestamp = 1_795_000_000;
         let signature = signed(timestamp, "github.push", "github:push:1", body);
-        let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+        let map = headers(timestamp, &format!("t={timestamp},v2={signature}"));
         let verified = verify(&registry, "hk_1", &map, body, timestamp * 1_000 + 5_000).unwrap();
         assert_eq!(verified.event, "github.push");
         assert_eq!(verified.workspace_id, "ws");
@@ -322,7 +323,7 @@ mod tests {
             .unwrap();
         let timestamp = 1_795_000_000;
         let signature = signed(timestamp, "github.push", "github:push:1", b"{}");
-        let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+        let map = headers(timestamp, &format!("t={timestamp},v2={signature}"));
         let error = verify(
             &registry,
             "hk_1",
@@ -343,7 +344,7 @@ mod tests {
         let body = b"{}";
         let timestamp = 1_795_000_000;
         let signature = signed(timestamp, "github.push", "github:push:1", body);
-        let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+        let map = headers(timestamp, &format!("t={timestamp},v2={signature}"));
 
         let mut swapped_event = map.clone();
         swapped_event.insert("sheeps-event", "github.pull_request");
@@ -369,13 +370,13 @@ mod tests {
         let body = b"{}";
         let timestamp = 1_795_000_000;
         let signature = signed(timestamp, "github.push", "github:push:1", body);
-        let mut wrong_key = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+        let mut wrong_key = headers(timestamp, &format!("t={timestamp},v2={signature}"));
         wrong_key.insert("sheeps-key-id", "key_2");
         assert!(matches!(
             verify(&registry, "hk_1", &wrong_key, body, timestamp * 1_000),
             Err(ServerError::Signature(_))
         ));
-        let stale = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+        let stale = headers(timestamp, &format!("t={timestamp},v2={signature}"));
         let error =
             verify(&registry, "hk_1", &stale, body, (timestamp + 3_000) * 1_000).unwrap_err();
         assert_eq!(error.public_message(), "signature rejected");
@@ -403,7 +404,7 @@ mod tests {
         let body = b"{}";
         let timestamp = 1_795_000_000;
         let signature = signed(timestamp, "github.push", "github:push:1", body);
-        let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+        let map = headers(timestamp, &format!("t={timestamp},v2={signature}"));
         assert!(matches!(
             verify(&registry, "hk_1", &map, body, timestamp * 1_000),
             Err(ServerError::HookDisabled)
@@ -415,10 +416,13 @@ mod tests {
         assert!(parse_signature_header("t=1").is_err());
         assert!(parse_signature_header("v1=abc").is_err());
         assert!(parse_signature_header("t=1,v1=zz").is_err());
-        assert!(parse_signature_header("t=1,v1=abcd,v2=efgh").is_err());
+        assert!(parse_signature_header("t=1,v2=efgh").is_err());
+        // The separator-based v1 scheme is retired: a v1 value never parses.
+        let retired = "a".repeat(64);
+        assert!(parse_signature_header(&format!("t=7,v1={retired}")).is_err());
         let value = "a".repeat(64);
         assert_eq!(
-            parse_signature_header(&format!("t=7,v1={value}"))
+            parse_signature_header(&format!("t=7,v2={value}"))
                 .unwrap()
                 .0,
             7

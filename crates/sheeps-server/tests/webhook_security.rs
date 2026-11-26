@@ -7,7 +7,7 @@ use sheeps_server::hooks::{HookConfig, HookRegistry};
 use sheeps_server::http::Response;
 use sheeps_server::runtime::SheepRegistry;
 use sheeps_server::server::{ServerConfig, ServerState};
-use sheeps_server::store::{ServerStore, Table};
+use sheeps_server::store::Table;
 
 fn body(status: &Response) -> serde_json::Value {
     serde_json::from_slice(&status.body).unwrap()
@@ -35,7 +35,7 @@ fn valid_acceptance_is_202_with_durable_delivery() {
     assert_eq!(json["status"], "accepted");
     assert!(json["delivery_id"].as_str().unwrap().starts_with("dlv_"));
     assert_eq!(fixture.state.count(Table::Deliveries).unwrap(), 1);
-    assert!(fixture.state.audit_chain_ok().unwrap());
+    assert!(fixture.state.audit_intact().unwrap());
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn wrong_signature_writes_no_delivery() {
     let mut map = fixture.headers(TS, payload);
     map.insert(
         "sheeps-signature",
-        &format!("t={TS},v1={zeros}", zeros = "0".repeat(64)),
+        &format!("t={TS},v2={zeros}", zeros = "0".repeat(64)),
     );
     let response = fixture.state.handle_http(
         &request("POST", "/v1/hooks/hk_1", map, payload, false),
@@ -82,7 +82,7 @@ fn wrong_signature_writes_no_delivery() {
     assert_eq!(response.status, 401);
     assert_eq!(body(&response)["error"]["code"], "E_SIGNATURE");
     assert_eq!(fixture.state.count(Table::Deliveries).unwrap(), 0);
-    assert!(fixture.state.audit_chain_ok().unwrap());
+    assert!(fixture.state.audit_intact().unwrap());
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn disabled_hook_is_403() {
     hook.disabled = true;
     hooks.add(hook).unwrap();
     let state = ServerState::new(
-        ServerStore::open_memory().unwrap(),
+        common::open_store(),
         hooks,
         TokenRegistry::new(),
         AutomationRegistry::new(),
@@ -262,7 +262,7 @@ fn run_control_scope_cannot_read() {
     let mut tokens = TokenRegistry::new();
     tokens.add(ApiToken::new("ctl", TOKEN, "ws", vec![Scope::RunControl]));
     let state = ServerState::new(
-        ServerStore::open_memory().unwrap(),
+        common::open_store(),
         fixture_hooks(),
         tokens,
         AutomationRegistry::new(),

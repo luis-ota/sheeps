@@ -169,14 +169,14 @@ The HTTP edge and the autonomy runtime share the coordinator's store and service
 | `McpServer` | expose the filtered Sheeps catalog over MCP | list a tool outside the token binding |
 | `SseHub` | fan out durable domain events with resume | create one `hc` subscription per client |
 | `OutboxDispatcher` | deliver callbacks at-least-once with signing | mark an effect done before dispatch |
-| `Audit` | append-only, hash-chained, atomic with state | accept writes from a bot |
+| `Audit` | append-only canonical `audit_events`, payload digest per row, atomic with state | accept writes from a bot |
 | `ShutdownCoordinator` | drain, checkpoint, release, and recover | abandon accepted work silently |
 
 ### 2.3 Process and crate proposal
 
 - `sheep server start` starts the coordinator with the server edge and autonomy runtime enabled. If another coordinator owns the state directory, it fails with `E_STATE_LOCKED`.
 - `sheep serve` without the server command keeps the coordinator local-only; autonomy can still be enabled for cron and event wakes. A `--server` alias on `sheep serve` is an open implementation detail, not a second mode.
-- Proposed crate layout, not implemented: `crates/sheeps-server` as a transport and runtime adapter that depends on `sheeps-core`, with a `CoordinatorApi` trait implemented by the composition root. `sheeps-core` stays independent of `sheeps-herdr` and `sheeps-store`.
+- `crates/sheeps-server` is a transport and runtime adapter that depends on `sheeps-core` only. Its `CoordinatorApi` is implemented by the composition root (`crates/sheeps/src/automation.rs`) with `sheeps_core::DomainService` over `sheeps_store::DomainStore` (`StorePort`). `sheeps-core` stays independent of `sheeps-herdr` and `sheeps-store`. The edge runs on the canonical writer connection through `EdgeBackend`: no `automation.sqlite3` and no second writer. The listener is off by default and a non-loopback bind requires an operator token.
 - For v1, co-location is mandatory. Splitting the HTTP edge into another host is allowed later only behind the private coordinator socket; it never gets a second writable store.
 
 ### 2.4 Single-writer rule
@@ -912,7 +912,7 @@ Headers follow the product contract:
 ```http
 Sheeps-Key-Id: key_...
 Sheeps-Timestamp: 1795000000
-Sheeps-Signature: t=1795000000,v1=<lowercase hex>
+Sheeps-Signature: t=1795000000,v2=<lowercase hex>
 Sheeps-Event: github.push
 Sheeps-Delivery: 01JDELIVERY...
 Idempotency-Key: github:push:9f1c2a7d
@@ -921,18 +921,20 @@ Idempotency-Key: github:push:9f1c2a7d
 Canonical string:
 
 ```text
-signed_payload = timestamp + "." + raw_request_body_bytes
-v1             = lowercase_hex(HMAC-SHA-256(secret, signed_payload))
+signed_payload = frame("sheeps-hook-v2") || frame(timestamp) || frame(event)
+                 || frame(idempotency_key) || frame(raw_request_body_bytes)
+frame(p)       = u64_big_endian(len(p)) || p   # every field is length-prefixed
+v2             = lowercase_hex(HMAC-SHA-256(secret, signed_payload))
 ```
 
 Rules:
 
 - HMAC-SHA-256 over the **exact received bytes**, before JSON parsing or re-serialization; lowercase hexadecimal; constant-time comparison.
 - Timestamp is Unix seconds; default accepted skew is 300 s, configurable within 60–600 s.
-- Two `v1` values are accepted during key rotation. The old key remains valid for 24 h as `retiring`; both keys are visible in `sheep automation show`.
+- Two `v2` values are accepted during key rotation. The old key remains valid for 24 h as `retiring`; both keys are visible in `sheep automation show`.
 - Key id selects the hook and key; the secret is resolved from the keyring, never from the database or the request.
 - Missing, duplicate, malformed, stale, or wrong signature => `401 E_SIGNATURE`; no body parsing, no automation matching, no state write. The audit reason distinguishes `missing`, `stale`, `key_unknown`, and `signature_mismatch` without telling the sender which part failed.
-- The `Sheeps-Event` header is routing data, not authority; a future `v2` signature may bind method, path, and event, but v1 follows the product contract.
+- The `Sheeps-Event` header is routing data, not authority; the `v2` envelope binds the event and idempotency key by length-prefixed framing. The separator-based `v1` format is retired: a `v1` header never verifies, because `key "x"` with body `"1.2"` and `key "x.1"` with body `"2"` produced the same bytes.
 - Signature failures are audited with hook, key id, and digest, never the body or secret.
 - Body size is enforced while reading; 256 KiB for hooks, and a `Content-Length` claim is not trusted alone.
 
@@ -1315,7 +1317,7 @@ Rules:
 
 ### 12.1 Audit
 
-Every accepted, rejected, or failed request writes a structured event in the workspace chain:
+Every accepted, rejected, or failed request writes a structured event in the canonical audit trail (`audit_events`):
 
 ```text
 event_id, occurred_at, prev_hash, hash, workspace_id,
@@ -1325,7 +1327,7 @@ run_id, op_id, approval_id, request_hash,
 policy_version, grant_version, result, error_code, redactions
 ```
 
-- append-only, hash-chained, atomic with the state change;
+- append-only on the canonical `audit_events` table (triggers), each row carries the SHA-256 of its payload, and it is written in the same transaction as the state change;
 - no body, prompt, terminal content, or secret value: store digests and metadata;
 - signature failures, replay attempts, rate-limit denies, token misuse, and missing scopes are all audited;
 - a cross-workspace operation writes both chains with one correlation id;
@@ -1609,7 +1611,7 @@ Host: sheeps.local
 Content-Type: application/json
 Sheeps-Key-Id: key_2
 Sheeps-Timestamp: 1795000000
-Sheeps-Signature: t=1795000000,v1=5f0c...
+Sheeps-Signature: t=1795000000,v2=5f0c...
 Sheeps-Event: github.issues.labeled
 Sheeps-Delivery: 01JDELIVERY7...
 Idempotency-Key: github:issues:412:labeled
@@ -1709,7 +1711,7 @@ Sheeps-Event: run.succeeded
 Sheeps-Delivery: 01JCB...
 Sheeps-Timestamp: 1795000234
 Sheeps-Key-Id: key_callback...
-Sheeps-Signature: t=1795000234,v1=...
+Sheeps-Signature: t=1795000234,v2=...
 
 {"run_id":"01JRUN7...","workspace_id":"01J...ops","state":"succeeded","receipt_url":"/v1/runs/01JRUN7.../result"}
 ```

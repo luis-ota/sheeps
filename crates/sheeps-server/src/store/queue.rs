@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn active_dedupe_returns_the_same_item() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"sheep": "reviewer"});
         let first = enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let second = enqueue(&mut store, new_item("a", 1, 101, &payload)).unwrap();
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn claim_issues_a_fence_and_a_second_claim_cannot_take_the_item() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"sheep": "reviewer"});
         enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let first = claim(&mut store, "worker-1", 110, 30_000)
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn old_fence_cannot_finish_after_a_takeover() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"sheep": "reviewer"});
         enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let first = claim(&mut store, "worker-1", 110, 1_000).unwrap().unwrap();
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn retryable_failure_requeues_with_backoff() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"sheep": "reviewer"});
         enqueue(&mut store, new_item("a", 1, 100, &payload)).unwrap();
         let claimed = claim(&mut store, "worker", 110, 30_000).unwrap().unwrap();
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn recovery_respects_max_attempts() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"sheep": "reviewer"});
         let mut new = new_item("single-attempt", 1, 100, &payload);
         new.max_attempts = 1;
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn queue_deadline_fails_without_starting() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"sheep": "reviewer"});
         let mut item = new_item("late", 1, 100, &payload);
         item.start_deadline_at_ms = Some(150);

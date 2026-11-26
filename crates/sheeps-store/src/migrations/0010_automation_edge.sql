@@ -1,14 +1,81 @@
-//! Durable schema of the automation edge prototype.
-//!
-//! The tables use the domain prefix (`webhook_deliveries`, `work_items`,
-//! `schedule_occurrences`, `wake_requests`, `automation_*`) and live in a
-//! separate automation database. This crate is not integrable with the
-//! coordinator yet: `ServerStore` refuses the coordinator's `state.sqlite3`
-//! so it cannot become a second writer. The schema is idempotent for repeated
-//! prototype startup.
-
-pub(crate) const SCHEMA: &str = r#"
+-- 0009: automation edge on the canonical store.
+--
+-- Single source of truth: the edge keeps only its own intake state (webhook
+-- deliveries, work items, schedules, wakes, automation events). Approval gates
+-- and the audit trail are the canonical `approvals` and `audit_events` tables
+-- (0001/0002); this migration extends `approvals` so an edge gate, which is
+-- requested before any run exists, and a domain approval share one table.
 PRAGMA foreign_keys = ON;
+
+-- Domain aggregate snapshots live in the canonical rows, not in `settings`.
+ALTER TABLE run_attempts
+    ADD COLUMN attempt_json TEXT CHECK(attempt_json IS NULL OR json_valid(attempt_json));
+
+-- `approvals`: run_id becomes optional (edge gates precede the run), and the
+-- edge columns and the domain aggregate are added. Rebuilt because SQLite
+-- cannot drop a NOT NULL constraint in place.
+CREATE TABLE approvals_next (
+    approval_id       TEXT PRIMARY KEY
+        CHECK(length(approval_id) = 26 AND approval_id NOT GLOB '*[^0123456789ABCDEFGHJKMNPQRSTVWXYZ]*'),
+    run_id            TEXT REFERENCES runs(run_id),
+    action            TEXT NOT NULL CHECK(length(action) BETWEEN 1 AND 200),
+    payload_json      TEXT NOT NULL CHECK(json_valid(payload_json)),
+    payload_hash      TEXT NOT NULL
+        CHECK(length(payload_hash) = 64 AND payload_hash NOT GLOB '*[^0-9a-f]*'),
+    policy_version    TEXT NOT NULL CHECK(length(policy_version) BETWEEN 1 AND 128),
+    requested_by      TEXT NOT NULL CHECK(length(requested_by) > 0),
+    state             TEXT NOT NULL CHECK(state IN ('pending', 'approved', 'denied', 'consumed', 'expired')),
+    requested_at_ms   INTEGER NOT NULL CHECK(requested_at_ms >= 0),
+    expires_at_ms     INTEGER CHECK(expires_at_ms IS NULL OR expires_at_ms >= requested_at_ms),
+    decided_by        TEXT,
+    decision_reason   TEXT CHECK(decision_reason IS NULL OR length(decision_reason) <= 4096),
+    decided_at_ms     INTEGER CHECK(decided_at_ms IS NULL OR decided_at_ms >= requested_at_ms),
+    consumed_at_ms    INTEGER CHECK(consumed_at_ms IS NULL OR consumed_at_ms >= requested_at_ms),
+    workspace_id      TEXT CHECK(workspace_id IS NULL OR length(workspace_id) > 0),
+    work_item_id      TEXT CHECK(work_item_id IS NULL OR length(work_item_id) > 0),
+    sequence          INTEGER CHECK(sequence IS NULL OR sequence > 0),
+    summary           TEXT CHECK(summary IS NULL OR length(summary) BETWEEN 1 AND 500),
+    approval_json     TEXT CHECK(approval_json IS NULL OR json_valid(approval_json)),
+    CHECK(state NOT IN ('approved', 'denied', 'consumed') OR decided_at_ms IS NOT NULL),
+    CHECK(state <> 'consumed' OR consumed_at_ms IS NOT NULL),
+    CHECK((sequence IS NULL) = (workspace_id IS NULL)),
+    CHECK(run_id IS NOT NULL OR workspace_id IS NOT NULL)
+);
+
+INSERT INTO approvals_next (
+    approval_id, run_id, action, payload_json, payload_hash, policy_version,
+    requested_by, state, requested_at_ms, expires_at_ms, decided_by,
+    decision_reason, decided_at_ms, consumed_at_ms
+)
+SELECT approval_id, run_id, action, payload_json, payload_hash, policy_version,
+       requested_by, state, requested_at_ms, expires_at_ms, decided_by,
+       decision_reason, decided_at_ms, consumed_at_ms
+FROM approvals;
+
+DROP TABLE approvals;
+ALTER TABLE approvals_next RENAME TO approvals;
+
+CREATE UNIQUE INDEX approvals_one_pending_per_run
+    ON approvals(run_id) WHERE state = 'pending' AND run_id IS NOT NULL;
+CREATE INDEX approvals_state_expiry ON approvals(state, expires_at_ms);
+CREATE UNIQUE INDEX approvals_edge_sequence
+    ON approvals(workspace_id, requested_by, sequence) WHERE sequence IS NOT NULL;
+CREATE INDEX approvals_edge_pending
+    ON approvals(workspace_id, state, requested_at_ms) WHERE workspace_id IS NOT NULL;
+
+-- The 0010 hook records the legacy audit head here before 0011 transforms it.
+CREATE TABLE IF NOT EXISTS legacy_audit_anchor (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    event_count INTEGER NOT NULL CHECK(event_count >= 0),
+    head_hash TEXT NOT NULL
+        CHECK(length(head_hash) = 64 AND head_hash NOT GLOB '*[^0-9a-f]*')
+);
+CREATE TRIGGER IF NOT EXISTS legacy_audit_anchor_no_update
+BEFORE UPDATE ON legacy_audit_anchor
+BEGIN SELECT RAISE(ABORT, 'legacy_audit_anchor is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS legacy_audit_anchor_no_delete
+BEFORE DELETE ON legacy_audit_anchor
+BEGIN SELECT RAISE(ABORT, 'legacy_audit_anchor is append-only'); END;
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
     delivery_id      TEXT PRIMARY KEY CHECK(length(delivery_id) > 0),
@@ -147,64 +214,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS wake_requests_pending_key
 CREATE INDEX IF NOT EXISTS wake_requests_due
     ON wake_requests(state, available_at_ms);
 
-CREATE TABLE IF NOT EXISTS automation_approvals (
-    approval_id      TEXT PRIMARY KEY CHECK(length(approval_id) > 0),
-    workspace_id     TEXT NOT NULL CHECK(length(workspace_id) > 0),
-    work_item_id     TEXT NOT NULL,
-    requester        TEXT NOT NULL CHECK(length(requester) > 0),
-    action_digest    TEXT NOT NULL
-        CHECK(length(action_digest) = 64 AND action_digest NOT GLOB '*[^0-9a-f]*'),
-    summary          TEXT NOT NULL CHECK(length(summary) BETWEEN 1 AND 500),
-    sequence         INTEGER NOT NULL CHECK(sequence > 0),
-    state            TEXT NOT NULL CHECK(state IN (
-        'pending', 'approved', 'denied', 'expired', 'consumed'
-    )),
-    requested_at_ms  INTEGER NOT NULL CHECK(requested_at_ms >= 0),
-    expires_at_ms    INTEGER NOT NULL CHECK(expires_at_ms >= requested_at_ms),
-    decided_at_ms    INTEGER CHECK(decided_at_ms IS NULL OR decided_at_ms >= requested_at_ms),
-    decided_by       TEXT,
-    decision_reason  TEXT CHECK(decision_reason IS NULL OR length(decision_reason) <= 4096),
-    consumed_at_ms   INTEGER CHECK(consumed_at_ms IS NULL OR consumed_at_ms >= requested_at_ms),
-    UNIQUE(workspace_id, requester, sequence),
-    CHECK(state NOT IN ('approved', 'denied', 'consumed') OR decided_at_ms IS NOT NULL),
-    CHECK(state <> 'consumed' OR consumed_at_ms IS NOT NULL)
-);
-
-CREATE INDEX IF NOT EXISTS automation_approvals_line
-    ON automation_approvals(workspace_id, requester, sequence);
-
-CREATE INDEX IF NOT EXISTS automation_approvals_expiry
-    ON automation_approvals(state, expires_at_ms);
-
-CREATE TABLE IF NOT EXISTS automation_audit (
-    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
-    event_id        TEXT NOT NULL UNIQUE CHECK(length(event_id) > 0),
-    occurred_at_ms  INTEGER NOT NULL CHECK(occurred_at_ms >= 0),
-    workspace_id    TEXT NOT NULL CHECK(length(workspace_id) > 0),
-    actor           TEXT NOT NULL CHECK(length(actor) > 0),
-    action          TEXT NOT NULL CHECK(length(action) BETWEEN 1 AND 200),
-    decision        TEXT NOT NULL CHECK(decision IN ('accepted', 'denied', 'observed')),
-    object_kind     TEXT NOT NULL CHECK(length(object_kind) BETWEEN 1 AND 128),
-    object_id       TEXT NOT NULL CHECK(length(object_id) > 0),
-    reason_code     TEXT,
-    detail_json     TEXT NOT NULL CHECK(json_valid(detail_json)),
-    prev_hash       TEXT NOT NULL
-        CHECK(length(prev_hash) = 64 AND prev_hash NOT GLOB '*[^0-9a-f]*'),
-    hash            TEXT NOT NULL UNIQUE
-        CHECK(length(hash) = 64 AND hash NOT GLOB '*[^0-9a-f]*')
-);
-
-CREATE INDEX IF NOT EXISTS automation_audit_workspace
-    ON automation_audit(workspace_id, seq);
-
-CREATE TRIGGER IF NOT EXISTS automation_audit_no_update
-BEFORE UPDATE ON automation_audit
-BEGIN SELECT RAISE(ABORT, 'automation_audit is append-only'); END;
-
-CREATE TRIGGER IF NOT EXISTS automation_audit_no_delete
-BEFORE DELETE ON automation_audit
-BEGIN SELECT RAISE(ABORT, 'automation_audit is append-only'); END;
-
 CREATE TRIGGER IF NOT EXISTS automation_events_no_update
 BEFORE UPDATE ON automation_events
 BEGIN SELECT RAISE(ABORT, 'automation_events is append-only'); END;
@@ -216,8 +225,3 @@ BEGIN SELECT RAISE(ABORT, 'automation_events is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS schedule_occurrences_no_delete
 BEFORE DELETE ON schedule_occurrences
 BEGIN SELECT RAISE(ABORT, 'schedule occurrence ledger is append-only'); END;
-"#;
-
-/// Genesis hash of the audit chain.
-pub(crate) const GENESIS_HASH: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";

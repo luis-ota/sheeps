@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn coalescing_preserves_the_latest_cursor_and_count() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"state": "succeeded"});
         let first = publish(
             &mut store,
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn materializing_a_wake_creates_one_work_item() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"state": "succeeded"});
         publish(
             &mut store,
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn debounce_holds_the_wake_until_the_window() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"state": "succeeded"});
         publish(
             &mut store,
@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn events_are_ordered_per_workspace() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = crate::test_support::open_store();
         let payload = serde_json::json!({"state": "succeeded"});
         let first = publish(&mut store, event("a", &payload), &[]).unwrap();
         let second = publish(&mut store, event("b", &payload), &[]).unwrap();

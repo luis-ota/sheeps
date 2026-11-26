@@ -17,8 +17,9 @@ sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
 base64 = "0.22"
 clap = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["sync", "time", "net", "rt", "macros", "signal"] }
 ratatui = { workspace = true }
+rusqlite = { workspace = true }
 crossterm = { workspace = true, features = ["bracketed-paste"] }
 vt100 = { workspace = true }
 directories = { workspace = true }

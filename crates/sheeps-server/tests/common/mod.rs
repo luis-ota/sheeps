@@ -16,6 +16,33 @@ pub const SECRET: &str = "test-secret";
 pub const TOKEN: &str = "tok_test_secret";
 pub const TS: i64 = 1_795_000_000;
 
+/// Canonical store for one test: the production migrations in a temporary
+/// directory, lent to the edge through `EdgeBackend`.
+struct TestBackend {
+    // Field order matters: the store closes before its directory is removed.
+    store: sheeps_store::Store,
+    _directory: tempfile::TempDir,
+}
+
+impl sheeps_server::EdgeBackend for TestBackend {
+    fn connection(&self) -> &rusqlite::Connection {
+        self.store.connection()
+    }
+
+    fn connection_mut(&mut self) -> &mut rusqlite::Connection {
+        self.store.connection_mut()
+    }
+}
+
+pub fn open_store() -> ServerStore {
+    let directory = tempfile::tempdir().unwrap();
+    let store = sheeps_store::Store::open(directory.path().join("state.sqlite3")).unwrap();
+    ServerStore::from_backend(Box::new(TestBackend {
+        store,
+        _directory: directory,
+    }))
+}
+
 pub fn persisted_run() -> sheeps_server::PersistedRun {
     let mut ids = UlidIdGenerator;
     sheeps_server::PersistedRun {
@@ -71,7 +98,7 @@ impl Fixture {
             )
             .unwrap();
         let state = ServerState::new(
-            ServerStore::open_memory().unwrap(),
+            open_store(),
             hooks,
             tokens,
             automations,
@@ -115,7 +142,7 @@ pub fn headers(
     headers.insert("content-type", "application/json");
     headers.insert("sheeps-key-id", key_id);
     headers.insert("sheeps-timestamp", &timestamp.to_string());
-    headers.insert("sheeps-signature", &format!("t={timestamp},v1={signature}"));
+    headers.insert("sheeps-signature", &format!("t={timestamp},v2={signature}"));
     headers.insert("sheeps-event", event);
     headers.insert("idempotency-key", key);
     headers
