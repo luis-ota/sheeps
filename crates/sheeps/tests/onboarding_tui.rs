@@ -55,6 +55,7 @@ impl Fixture {
         };
         fixture.install_engine();
         fixture.auth_opencode();
+        fixture.configure_model();
         fixture
     }
 
@@ -76,6 +77,16 @@ impl Fixture {
         fs::write(
             dir.join("auth.json"),
             r#"{"opencode":{"type":"api","key":"super-secret-token"}}"#,
+        )
+        .unwrap();
+    }
+
+    fn configure_model(&self) {
+        let dir = self.config.join("opencode");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("opencode.json"),
+            r#"{"model":"fixture/real-model","providers":{"fixture":{"models":{"real-model":{}}}}}"#,
         )
         .unwrap();
     }
@@ -138,7 +149,7 @@ fn the_first_run_screen_accepts_the_one_key_flow() {
     let stderr_thread = std::thread::spawn(move || read_all(stderr));
     let mut stdin = child.stdin.take().expect("stdin");
 
-    let keys: [(u64, &[u8]); 12] = [
+    let keys: [(u64, &[u8]); 13] = [
         (350, b"\r"),
         (350, b"\r"),
         (350, b"\r"),
@@ -146,6 +157,7 @@ fn the_first_run_screen_accepts_the_one_key_flow() {
         (900, b""),
         (300, b"a terminal control plane\r"),
         (500, b"a"),
+        (500, b"\r"),
         (500, b"\r"),
         (500, b"\r"),
         (500, b"\r"),
@@ -186,6 +198,7 @@ fn the_first_run_screen_accepts_the_one_key_flow() {
     assert!(config.contains("state = \"done\""), "{config}");
     assert!(config.contains("name = \"scout\""), "{config}");
     assert!(config.contains("cli = \"opencode\""), "{config}");
+    assert!(config.contains("fixture/real-model"), "{config}");
     assert!(!config.contains("super-secret-token"));
 
     for line in text.lines() {

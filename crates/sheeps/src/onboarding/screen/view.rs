@@ -162,7 +162,7 @@ fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
             ("y yes", Some(Action::BotsYes)),
             ("esc defer", Some(Action::Defer)),
         ],
-        Stage::SheepBrain | Stage::SheepChannel => vec![
+        Stage::SheepBrain | Stage::SheepModel | Stage::SheepChannel => vec![
             ("↑↓ choose", None),
             ("enter confirm", None),
             ("s skip", None),
@@ -332,7 +332,7 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
                 text(palette)
             },
         );
-        let value = format!(" [{}]", screen.plan.get(*tier));
+        let value = format!(" [{}]", screen.plan.get(*tier).unwrap_or("cli default"));
         let value_x = body.x + 4 + 10;
         canvas.put(
             value_x,
@@ -399,7 +399,7 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
         canvas.put(
             body.x + 2,
             y + 2,
-            &format!("using {} for all tasks", screen.plan.simple),
+            "using cli default for every task",
             warn(palette),
         );
     }
@@ -419,7 +419,9 @@ fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
     let fallback = screen.fallback.as_deref().unwrap_or("no fallback");
     let detail = format!(
         "{} · {} · fallback {}",
-        engine, screen.plan.medium, fallback
+        engine,
+        screen.plan.medium.as_deref().unwrap_or("cli default"),
+        fallback
     );
     canvas.put(body.x + 15, body.y + 2, &detail, muted(palette));
     canvas.put(
@@ -474,7 +476,7 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
             }
         }
         Stage::BotsTalk => bots_options(canvas, body.x + 2, interaction_top, hits),
-        Stage::SheepBrain | Stage::SheepChannel => {
+        Stage::SheepBrain | Stage::SheepModel | Stage::SheepChannel => {
             sheep_options(canvas, screen, body.x + 2, interaction_top, width, hits);
         }
         _ => {}

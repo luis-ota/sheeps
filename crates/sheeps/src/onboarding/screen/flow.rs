@@ -1,20 +1,19 @@
 //! Step transitions of the onboarding screen.
 //!
 //! Every method here is a single transition of the state machine; side
-//! effects are limited to the local draft and, at activation and confirmation,
-//! the authoritative config. The team draft lives in one place: the persisted
+//! effects are limited to the local draft and, only at confirmation, the
+//! authoritative config. The team draft lives in one place: the persisted
 //! draft owned by [`Context`], so there is no second copy of the proposal, of
 //! the bots decision or of the project line.
 
 use std::time::Instant;
 
-use sheeps_core::models::{ModelPlan, can_serve_tiers};
 use sheeps_core::onboarding::{DetectionSource, DetectionState, OnboardingState};
 use sheeps_core::proposal::{SetupProposal, hint as adjustment_hint, parse_adjustment};
 
 use super::chat::{self, Message};
 use super::model::{Detail, Picker, PickerKind, Screen, SheepPhase, Stage, authenticated_ids};
-use super::persist::{Draft, git_state, login_lines, missing_lines};
+use super::persist::{Confirmation, Draft, login_lines, missing_lines};
 
 impl Screen {
     /// `enter` on the welcome screen.
@@ -40,6 +39,7 @@ impl Screen {
     /// Rescans the local environment.
     pub fn rescan(&mut self) {
         self.report = super::super::detect::detect(&self.ctx.env, false);
+        self.catalogs = super::super::catalog::discover(&self.ctx.env, &self.ctx.workspace_path);
         self.cli_ids = authenticated_ids(&self.report);
         if self.cli_selected >= self.cli_ids.len() {
             self.cli_selected = 0;
@@ -69,13 +69,15 @@ impl Screen {
         let changed = self.engine.as_deref() != Some(id.as_str());
         self.engine = Some(id.clone());
         if changed {
-            self.plan = ModelPlan::defaults(&id).unwrap_or_else(|| ModelPlan::uniform(&id));
-            self.degraded_models = ModelPlan::defaults(&id).is_none();
-            self.fallback = self
-                .cli_ids
-                .iter()
-                .find(|candidate| **candidate != id && can_serve_tiers(candidate))
-                .cloned();
+            let configured = self
+                .engine_models(&id)
+                .and_then(|models| models.default_model())
+                .map(str::to_owned);
+            self.plan = sheeps_core::models::ModelPlan::uniform(configured);
+            self.degraded_models = !self
+                .engine_models(&id)
+                .is_some_and(|models| models.has_models());
+            self.fallback = self.fallback_candidates().into_iter().next();
         }
         self.ctx.draft.engine = Some(id);
         self.brain_focus = 0;
@@ -90,14 +92,9 @@ impl Screen {
         let Some(engine) = self.engine.clone() else {
             return;
         };
-        // An engine without a bundled catalog has no concrete model ids: the
-        // uniform plan is display-only and is never persisted as if it were a
-        // real catalog.
-        let models = if self.degraded_models {
-            None
-        } else {
-            Some(self.plan.clone())
-        };
+        // A silent CLI config is represented by `None`, never by a fabricated
+        // model id. Mixed concrete/default tiers remain an explicit plan.
+        let models = self.plan.has_override().then(|| self.plan.clone());
         self.ctx.draft.engine = Some(engine.clone());
         self.ctx.draft.models = models.clone();
         self.ctx.draft.fallback_cli = self.fallback.clone();
@@ -153,12 +150,22 @@ impl Screen {
         self.push(Message::human(project.clone()));
         self.ctx.draft.project = Some(project.clone());
         let brain = self.engine.clone().unwrap_or_else(|| "opencode".to_owned());
-        let git = git_state(&self.ctx.workspace_path);
-        let proposal = SetupProposal::suggest(&project, &self.ctx.workspace_slug(), git, &brain);
+        let facts = match super::super::project::scan(&self.ctx.workspace_path) {
+            Ok(facts) => facts,
+            Err(error) => {
+                self.fail(format!("could not inspect the project: {error}"));
+                return;
+            }
+        };
+        let proposal =
+            SetupProposal::suggest(&project, &facts, &brain, self.plan.medium.as_deref());
+        self.ctx.draft.facts = Some(facts.clone());
+        self.facts = Some(facts.clone());
         self.ctx.draft.proposal = Some(proposal.clone());
         self.ctx.draft.bots_asked = false;
         self.ctx.draft.adjust_rounds = 0;
         self.push(chat::suggestion_message(&project, &proposal));
+        self.push(Message::bento(facts.summary()));
         self.stage = Stage::Proposal;
         self.save_draft();
     }
@@ -307,6 +314,25 @@ impl Screen {
         self.push(message);
     }
 
+    pub(super) fn ask_sheep_model(&mut self) {
+        let Some(sheep) = self
+            .ctx
+            .draft
+            .proposal
+            .as_ref()
+            .and_then(|proposal| proposal.sheep.get(self.sheep_question))
+            .cloned()
+        else {
+            self.ask_confirmation();
+            return;
+        };
+        let message = chat::sheep_model_message(&sheep.name, sheep.model.as_deref());
+        self.stage = Stage::SheepModel;
+        self.sheep_phase = SheepPhase::Model;
+        self.sheep_focus = 0;
+        self.push(message);
+    }
+
     pub(super) fn ask_sheep_channel(&mut self) {
         let Some(sheep) = self
             .ctx
@@ -358,6 +384,7 @@ impl Screen {
         };
         match self.sheep_phase {
             SheepPhase::Brain => self.answer_sheep_cli(&sheep.cli),
+            SheepPhase::Model => self.answer_sheep_model(sheep.model.clone()),
             SheepPhase::Channel => self.answer_sheep_channel(&sheep.channel),
         }
     }
@@ -374,10 +401,43 @@ impl Screen {
         else {
             return;
         };
+        let default_model = self
+            .engine_models(cli)
+            .and_then(|models| models.default_model())
+            .map(str::to_owned);
         if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
+            let changed = proposal
+                .sheep
+                .get(index)
+                .is_some_and(|sheep| sheep.cli != cli);
             proposal.set_sheep_cli(&name, cli);
+            if changed {
+                proposal.set_sheep_model(&name, default_model);
+            }
         }
         self.push(Message::bento(format!("`{name}` will use {cli}")));
+        self.save_draft();
+        self.ask_sheep_model();
+        self.needs_redraw = true;
+    }
+
+    /// Sets the optional model override of the sheep currently being configured.
+    pub fn answer_sheep_model(&mut self, model: Option<String>) {
+        let index = self.sheep_question;
+        let Some(name) = self
+            .ctx
+            .draft
+            .proposal
+            .as_ref()
+            .and_then(|proposal| proposal.sheep.get(index).map(|sheep| sheep.name.clone()))
+        else {
+            return;
+        };
+        if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
+            proposal.set_sheep_model(&name, model.clone());
+        }
+        let detail = model.as_deref().unwrap_or("cli default");
+        self.push(Message::bento(format!("`{name}` will use model {detail}")));
         self.save_draft();
         self.ask_sheep_channel();
         self.needs_redraw = true;
@@ -424,8 +484,19 @@ impl Screen {
         else {
             return;
         };
+        let default_model = self
+            .engine_models(cli)
+            .and_then(|models| models.default_model())
+            .map(str::to_owned);
         if let Some(proposal) = self.ctx.draft.proposal.as_mut() {
+            let changed = proposal
+                .sheep
+                .get(index)
+                .is_some_and(|sheep| sheep.cli != cli);
             proposal.set_sheep_cli(&name, cli);
+            if changed {
+                proposal.set_sheep_model(&name, default_model);
+            }
         }
         self.sheep_question = index;
         self.push(Message::bento(format!("`{name}` will use {cli}")));
@@ -489,9 +560,34 @@ impl Screen {
             self.fail(message);
             return;
         }
+        if !self.ctx.synthetic {
+            self.report = super::super::detect::detect(&self.ctx.env, false);
+            self.catalogs =
+                super::super::catalog::discover(&self.ctx.env, &self.ctx.workspace_path);
+            self.cli_ids = authenticated_ids(&self.report);
+        }
+        let Some(engine) = self.engine.clone() else {
+            self.fail("no brain cli selected".to_owned());
+            return;
+        };
+        let source = if self.report.recommended_id() == Some(engine.as_str()) {
+            DetectionSource::Detection
+        } else {
+            DetectionSource::Human
+        };
+        let plan = self.plan.has_override().then(|| self.plan.clone());
         self.stage = Stage::Creating;
         let project = self.project_line();
-        match self.ctx.confirm(&project, &proposal) {
+        match self.ctx.confirm(Confirmation {
+            project: &project,
+            proposal: &proposal,
+            engine: &engine,
+            plan: plan.as_ref(),
+            fallback: self.fallback.as_deref(),
+            report: &self.report,
+            source,
+            catalogs: &self.catalogs,
+        }) {
             Ok(()) => {
                 self.stage = Stage::Done;
                 self.push(chat::done_message(&proposal));
@@ -584,9 +680,23 @@ impl Screen {
     }
 
     pub fn explain_brain(&mut self) {
+        let mut lines = chat::brain_help();
+        if let Some(engine) = &self.engine {
+            if let Some(models) = self.engine_models(engine) {
+                lines.push(String::new());
+                lines.push(format!(
+                    "configured model: {}",
+                    models.default_model().unwrap_or("cli default")
+                ));
+                for source in &models.sources {
+                    lines.push(format!("model config: {source}"));
+                }
+                lines.extend(models.warnings.iter().cloned());
+            }
+        }
         self.open_detail(Detail {
             title: "what these mean".to_owned(),
-            lines: chat::brain_help(),
+            lines,
         });
     }
 
@@ -623,7 +733,7 @@ impl Screen {
         let Some(proposal) = &self.ctx.draft.proposal else {
             return;
         };
-        let git = git_state(&self.ctx.workspace_path);
+        let git = self.facts.as_ref().and_then(|facts| facts.git);
         let mut lines = vec![
             format!(
                 "workspace {} · path {}",
@@ -649,13 +759,21 @@ impl Screen {
                     .join(" ")
             ),
         ];
+        if let Some(facts) = &self.facts {
+            lines.push(facts.summary());
+        }
         if let Some(state) = git {
             lines.push(format!("tree {}", state.label()));
         }
         for sheep in &proposal.sheep {
             lines.push(format!(
-                "{} · {} · {} · #{} · {}",
-                sheep.name, sheep.template, sheep.fence, sheep.channel, sheep.cli
+                "{} · {} · {} · #{} · {} · {}",
+                sheep.name,
+                sheep.template,
+                sheep.fence,
+                sheep.channel,
+                sheep.cli,
+                sheep.model.as_deref().unwrap_or("cli default")
             ));
         }
         lines.push(format!(

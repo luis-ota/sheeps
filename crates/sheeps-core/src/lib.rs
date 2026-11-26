@@ -22,6 +22,7 @@ pub mod onboarding;
 pub mod plugin;
 pub mod policy;
 pub mod ports;
+pub mod project;
 pub mod proposal;
 pub mod reconcile;
 pub mod scheduler;

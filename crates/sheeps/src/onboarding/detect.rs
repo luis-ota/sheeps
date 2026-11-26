@@ -5,7 +5,7 @@
 //! under engine state directories and, when explicitly enabled, command
 //! names in the shell history. Prompt text and arguments are never stored.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -26,13 +26,66 @@ pub(crate) struct LocalEnvironment {
     pub cwd: PathBuf,
     pub path_dirs: Vec<PathBuf>,
     pub variables: BTreeMap<String, String>,
+    /// Credential variable names only; values are never retained.
+    pub credentials: BTreeSet<String>,
     pub hostname: String,
 }
 
 impl LocalEnvironment {
-    /// Reads the real process environment.
+    /// Reads only the allowlisted process variables onboarding needs. Credential
+    /// variables are reduced to a presence boolean by detection and never
+    /// copied into evidence, drafts or output.
     pub fn current() -> Self {
-        let variables: BTreeMap<String, String> = std::env::vars().collect();
+        let mut variables = BTreeMap::new();
+        let mut credentials = BTreeSet::new();
+        for key in [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "SHEEPS_CONFIG_DIR",
+            "SHEEPS_ENGINE",
+            "SHEEPS_ENGINE_DEFAULT",
+            "HOSTNAME",
+            "COMPUTERNAME",
+            "OPENCODE_CONFIG",
+            "OPENCODE_API_KEY",
+            "CODEX_HOME",
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_MODEL",
+            "ANTHROPIC_DEFAULT_MODEL",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_CLI_HOME",
+            "GEMINI_MODEL",
+            "AIDER_MODEL",
+        ] {
+            let Ok(value) = std::env::var(key) else {
+                continue;
+            };
+            if value.trim().is_empty() {
+                continue;
+            }
+            if matches!(
+                key,
+                "OPENCODE_API_KEY"
+                    | "OPENAI_API_KEY"
+                    | "CODEX_API_KEY"
+                    | "ANTHROPIC_API_KEY"
+                    | "CLAUDE_CODE_OAUTH_TOKEN"
+                    | "GEMINI_API_KEY"
+                    | "GOOGLE_API_KEY"
+            ) {
+                credentials.insert(key.to_owned());
+            } else {
+                variables.insert(key.to_owned(), value);
+            }
+        }
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let path_dirs = variables
             .get("PATH")
@@ -52,6 +105,7 @@ impl LocalEnvironment {
             cwd,
             path_dirs,
             variables,
+            credentials,
             hostname,
         }
     }
@@ -275,7 +329,7 @@ fn probe_version(binary: &Path) -> Option<String> {
 fn is_authenticated(id: &str, env: &LocalEnvironment) -> bool {
     match id {
         "opencode" => {
-            env.var("OPENCODE_API_KEY").is_some()
+            env.credentials.contains("OPENCODE_API_KEY")
                 || env.data_root().is_some_and(|root| {
                     json_credential(&root.join("opencode/auth.json"), |value| {
                         value.as_object().is_some_and(|object| !object.is_empty())
@@ -283,15 +337,15 @@ fn is_authenticated(id: &str, env: &LocalEnvironment) -> bool {
                 })
         }
         "codex" => {
-            env.var("OPENAI_API_KEY").is_some()
-                || env.var("CODEX_API_KEY").is_some()
+            env.credentials.contains("OPENAI_API_KEY")
+                || env.credentials.contains("CODEX_API_KEY")
                 || env.home.as_ref().is_some_and(|home| {
                     json_credential(&home.join(".codex/auth.json"), codex_has_credential)
                 })
         }
         "claude" => {
-            env.var("ANTHROPIC_API_KEY").is_some()
-                || env.var("CLAUDE_CODE_OAUTH_TOKEN").is_some()
+            env.credentials.contains("ANTHROPIC_API_KEY")
+                || env.credentials.contains("CLAUDE_CODE_OAUTH_TOKEN")
                 || env.home.as_ref().is_some_and(|home| {
                     json_credential(
                         &home.join(".claude/.credentials.json"),
@@ -300,8 +354,8 @@ fn is_authenticated(id: &str, env: &LocalEnvironment) -> bool {
                 })
         }
         "gemini" => {
-            env.var("GEMINI_API_KEY").is_some()
-                || env.var("GOOGLE_API_KEY").is_some()
+            env.credentials.contains("GEMINI_API_KEY")
+                || env.credentials.contains("GOOGLE_API_KEY")
                 || env.home.as_ref().is_some_and(|home| {
                     json_credential(&home.join(".gemini/oauth_creds.json"), |value| {
                         has_nonempty_string(value, "access_token")
@@ -310,9 +364,9 @@ fn is_authenticated(id: &str, env: &LocalEnvironment) -> bool {
                 })
         }
         "aider" => {
-            env.var("OPENAI_API_KEY").is_some()
-                || env.var("ANTHROPIC_API_KEY").is_some()
-                || env.var("GEMINI_API_KEY").is_some()
+            env.credentials.contains("OPENAI_API_KEY")
+                || env.credentials.contains("ANTHROPIC_API_KEY")
+                || env.credentials.contains("GEMINI_API_KEY")
                 || env
                     .home
                     .as_ref()
@@ -323,7 +377,7 @@ fn is_authenticated(id: &str, env: &LocalEnvironment) -> bool {
 }
 
 fn json_credential(path: &Path, predicate: impl Fn(&serde_json::Value) -> bool) -> bool {
-    let Ok(data) = fs::read(path) else {
+    let Ok(data) = read_limited(path, 64 * 1024) else {
         return false;
     };
     if data.is_empty() {
@@ -333,6 +387,19 @@ fn json_credential(path: &Path, predicate: impl Fn(&serde_json::Value) -> bool) 
         return false;
     };
     predicate(&value)
+}
+
+fn read_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "credential file is too large",
+        ));
+    }
+    let mut data = Vec::new();
+    fs::File::open(path)?.take(limit).read_to_end(&mut data)?;
+    Ok(data)
 }
 
 fn codex_has_credential(value: &serde_json::Value) -> bool {
@@ -368,7 +435,10 @@ fn has_nonempty_string(value: &serde_json::Value, key: &str) -> bool {
 }
 
 fn aider_config_has_key(path: &Path) -> bool {
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Ok(data) = read_limited(path, 64 * 1024) else {
+        return false;
+    };
+    let Ok(contents) = String::from_utf8(data) else {
         return false;
     };
     contents.lines().any(|line| {
@@ -603,6 +673,7 @@ mod tests {
             cwd: root.join("workspace"),
             path_dirs: vec![bin],
             variables,
+            credentials: BTreeSet::new(),
             hostname: "laptop".to_owned(),
         }
     }

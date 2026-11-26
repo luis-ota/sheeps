@@ -43,6 +43,11 @@ fn screen(auth: &[&str]) -> Screen {
     let mut screen = Screen::new(ctx, false, true);
     screen.report = report(auth);
     screen.cli_ids = authenticated_ids(&screen.report);
+    for id in &screen.cli_ids {
+        let mut models = EngineModels::new(id);
+        models.configure(Some(format!("{id}/real-model")));
+        screen.catalogs.insert(id.clone(), models);
+    }
     screen.engine = screen.report.recommended_id().map(str::to_owned);
     screen.stage = Stage::CliSelect;
     screen.sync_selection();
@@ -86,7 +91,7 @@ fn cli_rows_are_only_authenticated_engines() {
 }
 
 #[test]
-fn accepting_the_cli_and_the_tiers_writes_the_config() {
+fn accepting_the_cli_and_the_tiers_only_writes_the_draft() {
     let mut screen = screen(&["opencode", "claude"]);
     screen.cli_selected = screen
         .cli_ids
@@ -96,13 +101,64 @@ fn accepting_the_cli_and_the_tiers_writes_the_config() {
     screen.confirm_cli();
     assert_eq!(screen.stage, Stage::Brain);
     assert_eq!(screen.engine.as_deref(), Some("opencode"));
+    assert_eq!(screen.plan.medium.as_deref(), Some("opencode/real-model"));
     screen.accept_brain();
     assert_eq!(screen.stage, Stage::Activating);
-    let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("state = \"team_chat\""), "{config}");
-    assert!(config.contains("simple"));
-    assert!(config.contains("deepseek-v4.1-flash"));
-    assert!(!config.contains("api_key"));
+    assert!(
+        !screen.ctx.config_path.exists(),
+        "no domain object before confirmation"
+    );
+    let draft = std::fs::read_to_string(&screen.ctx.draft_path).unwrap();
+    assert!(draft.contains("opencode/real-model"));
+    assert!(!draft.contains("api_key"));
+}
+
+#[test]
+fn existing_bento_model_plan_is_preserved() {
+    let mut screen = screen(&["opencode"]);
+    let plan = ModelPlan::uniform(Some("existing/provider-model".to_owned()));
+    screen.ctx.existing = Some(sheeps_core::config::SheepsConfig {
+        bento: Some(sheeps_core::config::BentoConfig::f0("opencode").with_models(&plan)),
+        ..sheeps_core::config::SheepsConfig::default()
+    });
+    let resumed = Screen::new(screen.ctx, false, true);
+    assert_eq!(resumed.plan, plan);
+}
+
+#[test]
+fn confirmation_rechecks_authentication_and_writes_nothing_on_failure() {
+    let mut screen = test_screen(Stage::Confirming);
+    if let Some(engine) = screen
+        .report
+        .engines
+        .iter_mut()
+        .find(|engine| engine.id() == "opencode")
+    {
+        engine.evidence.authenticated = false;
+    }
+    screen.confirm_create();
+    assert_eq!(screen.stage, Stage::Failed);
+    assert!(!screen.ctx.config_path.exists());
+}
+
+#[test]
+fn every_sheep_is_asked_for_cli_model_and_channel() {
+    let mut screen = test_screen(Stage::Proposal);
+    screen.ctx.draft.bots_asked = false;
+    screen.proposal_create();
+    screen.answer_bots(false);
+    let count = screen.proposal().unwrap().sheep.len();
+    for index in 0..count {
+        assert_eq!(screen.sheep_question, index);
+        assert_eq!(screen.stage, Stage::SheepBrain);
+        screen.skip_sheep();
+        assert_eq!(screen.stage, Stage::SheepModel);
+        screen.skip_sheep();
+        assert_eq!(screen.stage, Stage::SheepChannel);
+        screen.skip_sheep();
+    }
+    assert_eq!(screen.stage, Stage::Confirming);
+    assert!(!screen.ctx.config_path.exists());
 }
 
 #[test]
@@ -123,10 +179,13 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
     assert_eq!(screen.stage, Stage::Proposal);
     let proposal = screen.proposal().cloned().expect("proposal");
     assert_eq!(proposal.sheep.len(), 1);
-    let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("state = \"team_chat\""), "{config}");
-    assert!(!config.contains("state = \"done\""));
-    assert!(!config.contains("scout"));
+    assert!(
+        !screen.ctx.config_path.exists(),
+        "no config before confirmation"
+    );
+    let draft = std::fs::read_to_string(&screen.ctx.draft_path).unwrap();
+    assert!(draft.contains("a terminal control plane"));
+    assert!(!draft.contains("state = \"done\""));
     screen.proposal_create();
     screen.answer_bots(false);
     loop {
@@ -137,6 +196,11 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
             .cli
             .clone();
         screen.answer_sheep_cli(&cli);
+        assert_eq!(screen.stage, Stage::SheepModel);
+        let model = screen.proposal().unwrap().sheep[screen.sheep_question]
+            .model
+            .clone();
+        screen.answer_sheep_model(model);
         let channel = screen.proposal().unwrap().sheep[screen.sheep_question]
             .channel
             .clone();
@@ -162,18 +226,11 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
 
 #[test]
 fn denying_the_card_creates_no_team() {
-    let mut screen = screen(&["opencode"]);
-    screen.confirm_cli();
-    screen.accept_brain();
-    screen.open_chat();
-    screen.input.text = "a terminal control plane".to_owned();
-    screen.send_composer();
+    let mut screen = test_screen(Stage::Confirming);
     screen.deny_confirmation();
     assert_eq!(screen.stage, Stage::Proposal);
-    let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
-    assert!(config.contains("state = \"team_chat\""), "{config}");
-    assert!(!config.contains("state = \"done\""));
-    assert!(!config.contains("scout"));
+    assert!(!screen.ctx.config_path.exists(), "denial creates no config");
+    assert!(screen.ctx.draft_path.exists(), "the draft is kept");
 }
 
 #[test]
@@ -241,6 +298,8 @@ fn keyboard_completes_the_whole_first_run() {
     screen.handle_key(key(KeyCode::Enter));
     while screen.stage == Stage::SheepBrain {
         screen.handle_key(key(KeyCode::Enter));
+        assert_eq!(screen.stage, Stage::SheepModel);
+        screen.handle_key(key(KeyCode::Enter));
         assert_eq!(screen.stage, Stage::SheepChannel);
         screen.handle_key(key(KeyCode::Enter));
     }
@@ -285,6 +344,7 @@ fn every_stage_maps_to_one_persisted_state() {
         Stage::Proposal,
         Stage::BotsTalk,
         Stage::SheepBrain,
+        Stage::SheepModel,
         Stage::SheepChannel,
         Stage::Confirming,
         Stage::Creating,
@@ -314,6 +374,7 @@ fn only_the_text_stages_have_a_composer() {
         Stage::Proposal,
         Stage::BotsTalk,
         Stage::SheepBrain,
+        Stage::SheepModel,
         Stage::SheepChannel,
         Stage::Confirming,
         Stage::Done,

@@ -77,6 +77,22 @@ impl Fixture {
         .unwrap();
     }
 
+    fn configure_model(&self) {
+        let dir = self.root.join("config/opencode");
+        fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(self.root.join("config"), fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        fs::write(
+            dir.join("opencode.json"),
+            r#"{"model":"fixture/real-model","providers":{"fixture":{"models":{"real-model":{}}}}}"#,
+        )
+        .unwrap();
+    }
+
     fn auth_codex(&self) {
         let dir = self.home.join(".codex");
         fs::create_dir_all(&dir).unwrap();
@@ -186,6 +202,7 @@ fn detects_the_most_used_engine_and_writes_a_read_only_config() {
     fixture.install_engine("codex");
     fixture.auth_opencode();
     fixture.auth_codex();
+    fixture.configure_model();
     fixture.opencode_sessions(12, 1);
 
     let output = fixture.run(&["--json"], &[]);
@@ -209,6 +226,10 @@ fn detects_the_most_used_engine_and_writes_a_read_only_config() {
     assert_eq!(final_json["engine"]["default"], "opencode");
     assert_eq!(final_json["bento"]["display_name"], "bento");
     assert_eq!(final_json["bento"]["fence"], "read");
+    assert_eq!(
+        final_json["bento"]["models"]["medium"],
+        "fixture/real-model"
+    );
     assert_eq!(final_json["detection"]["confidence"], "high");
     assert_eq!(final_json["detection"]["source"], "detection");
     assert_eq!(final_json["workspace"]["name"], "workspace");
@@ -234,6 +255,14 @@ fn detects_the_most_used_engine_and_writes_a_read_only_config() {
         Some("detection")
     );
     assert_read_only_bento(&config);
+    assert_eq!(
+        config["bento"]["models"]["medium"].as_str(),
+        Some("fixture/real-model")
+    );
+    assert_eq!(
+        config["setup"]["sheep"][0]["model"].as_str(),
+        Some("fixture/real-model")
+    );
     assert_eq!(
         config["setup"]["state"].as_str(),
         Some("done"),

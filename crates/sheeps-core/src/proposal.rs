@@ -7,7 +7,21 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::onboarding::{normalize_display_name, normalize_slug};
+use crate::models::is_valid_model_id;
+use crate::onboarding::{is_supported_engine, normalize_display_name};
+use crate::project::{ProjectFacts, ProjectKind, requests_changes};
+
+pub use crate::project::GitState;
+
+/// Templates that onboarding may instantiate in the first team.
+pub const SETUP_TEMPLATES: &[&str] = &[
+    "repo-scout",
+    "reviewer",
+    "test-runner",
+    "fixer",
+    "watchdog",
+    "incident",
+];
 
 /// At most three work channels in a suggestion (`#flock` is built in and is
 /// not part of the draft).
@@ -16,25 +30,6 @@ pub const MAX_CHANNELS: usize = 3;
 pub const MAX_SHEEP: usize = 5;
 /// At most two sheep with the `write` fence.
 pub const MAX_WRITE_SHEEP: usize = 2;
-
-/// Local Git state of the pasture, used only to pick the default sheep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitState {
-    /// A repository with uncommitted changes.
-    Dirty,
-    /// A repository with no uncommitted changes.
-    Clean,
-}
-
-impl GitState {
-    /// Lowercase label used in the details card.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Dirty => "git repo with local changes",
-            Self::Clean => "git repo, clean tree",
-        }
-    }
-}
 
 /// One sheep in the draft. The same type is stored in the config and in the
 /// local draft; there is no second sheep shape.
@@ -51,6 +46,9 @@ pub struct SetupSheep {
     pub channel: String,
     /// Brain CLI for this sheep.
     pub cli: String,
+    /// Optional opaque model id. `None` uses the selected CLI's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// The whole suggestion: one workspace, a channel list and a sheep list. The
@@ -69,53 +67,82 @@ pub struct SetupProposal {
 }
 
 impl SetupProposal {
-    /// Defaults from the product table, keyed by the real Git state. A
-    /// non-Git directory gets one read-only sheep; a dirty repository gets a
-    /// writer; a clean repository keeps two readers.
-    pub fn suggest(project: &str, workspace: &str, git: Option<GitState>, brain: &str) -> Self {
-        let _ = project;
-        let workspace = normalize_slug(workspace);
+    /// Builds a draft from the real project facts and the human's description.
+    /// A writer is suggested only for a dirty Git repository when the human
+    /// explicitly asked for changes.
+    pub fn suggest(
+        project: &str,
+        facts: &ProjectFacts,
+        brain: &str,
+        brain_model: Option<&str>,
+    ) -> Self {
+        let workspace = facts.workspace.clone();
         let team_channel = workspace.clone();
         let mut channels = vec![team_channel.clone()];
-        if git.is_some() {
+        if facts.git.is_some() {
             channels.push("reviews".to_owned());
+        }
+        if facts.release_configured && channels.len() < MAX_CHANNELS {
+            channels.push("releases".to_owned());
         }
 
         let mut sheep = vec![SetupSheep {
             name: "scout".to_owned(),
             template: "repo-scout".to_owned(),
             fence: "read".to_owned(),
-            channel: team_channel,
+            channel: team_channel.clone(),
             cli: brain.to_owned(),
+            model: brain_model.map(str::to_owned),
         }];
-        match git {
-            Some(GitState::Dirty) => {
-                sheep.push(SetupSheep {
-                    name: "reviewer".to_owned(),
-                    template: "reviewer".to_owned(),
-                    fence: "read".to_owned(),
-                    channel: "reviews".to_owned(),
-                    cli: brain.to_owned(),
-                });
-                sheep.push(SetupSheep {
-                    name: "fixer".to_owned(),
-                    template: "fixer".to_owned(),
-                    fence: "write".to_owned(),
-                    channel: "reviews".to_owned(),
-                    cli: brain.to_owned(),
-                });
-            }
-            Some(GitState::Clean) => {
-                sheep.push(SetupSheep {
-                    name: "reviewer".to_owned(),
-                    template: "reviewer".to_owned(),
-                    fence: "read".to_owned(),
-                    channel: "reviews".to_owned(),
-                    cli: brain.to_owned(),
-                });
-            }
-            None => {}
+        if facts.git.is_some() {
+            sheep.push(SetupSheep {
+                name: "reviewer".to_owned(),
+                template: "reviewer".to_owned(),
+                fence: "read".to_owned(),
+                channel: "reviews".to_owned(),
+                cli: brain.to_owned(),
+                model: brain_model.map(str::to_owned),
+            });
         }
+        if facts.check.is_some() {
+            sheep.push(SetupSheep {
+                name: "tester".to_owned(),
+                template: "test-runner".to_owned(),
+                fence: "read".to_owned(),
+                channel: if facts.git.is_some() {
+                    "reviews".to_owned()
+                } else {
+                    team_channel.clone()
+                },
+                cli: brain.to_owned(),
+                model: brain_model.map(str::to_owned),
+            });
+        }
+        if facts.git == Some(GitState::Dirty) && requests_changes(project) {
+            sheep.push(SetupSheep {
+                name: "fixer".to_owned(),
+                template: "fixer".to_owned(),
+                fence: "write".to_owned(),
+                channel: "reviews".to_owned(),
+                cli: brain.to_owned(),
+                model: brain_model.map(str::to_owned),
+            });
+        }
+        if facts.kind == ProjectKind::Plain
+            && ["incident", "outage", "production error"]
+                .iter()
+                .any(|word| project.to_lowercase().contains(word))
+        {
+            sheep.push(SetupSheep {
+                name: "incident".to_owned(),
+                template: "incident".to_owned(),
+                fence: "read".to_owned(),
+                channel: team_channel,
+                cli: brain.to_owned(),
+                model: brain_model.map(str::to_owned),
+            });
+        }
+        sheep.truncate(MAX_SHEEP);
 
         Self {
             workspace,
@@ -206,13 +233,18 @@ impl SetupProposal {
             if normalize_display_name(&sheep.name).as_deref() != Some(sheep.name.as_str()) {
                 return Err(format!("`{}` is not a lowercase sheep name", sheep.name));
             }
-            if normalize_display_name(&sheep.template).as_deref() != Some(sheep.template.as_str()) {
-                return Err(format!("`{}` has an invalid template name", sheep.name));
+            if !SETUP_TEMPLATES.contains(&sheep.template.as_str()) {
+                return Err(format!("`{}` has an unknown template", sheep.name));
             }
-            if sheep.cli != sheep.cli.to_lowercase()
-                || !crate::onboarding::is_supported_engine(&sheep.cli)
-            {
+            if sheep.cli != sheep.cli.to_lowercase() || !is_supported_engine(&sheep.cli) {
                 return Err(format!("`{}` names an unknown engine", sheep.name));
+            }
+            if sheep
+                .model
+                .as_ref()
+                .is_some_and(|model| !is_valid_model_id(model))
+            {
+                return Err(format!("`{}` has an invalid model id", sheep.name));
             }
             if sheep.fence != "read" && sheep.fence != "write" {
                 return Err(format!("`{}` has an unknown fence", sheep.name));
@@ -251,6 +283,34 @@ impl SetupProposal {
                     }
                 }
                 self.workspace = to;
+                Ok(())
+            }
+            Adjustment::RenameChannel { from, to } => {
+                let from = channel_slug(from)?;
+                let to = channel_slug(to)?;
+                if from == to {
+                    return Ok(());
+                }
+                if self.channels.contains(&to) {
+                    return Err(format!("#{to} is already in the draft"));
+                }
+                if from == self.workspace {
+                    return Err(
+                        "the team channel follows the workspace name; rename the workspace instead"
+                            .to_owned(),
+                    );
+                }
+                let channel = self
+                    .channels
+                    .iter_mut()
+                    .find(|channel| **channel == from)
+                    .ok_or_else(|| format!("#{from} is not in the draft"))?;
+                *channel = to.clone();
+                for sheep in &mut self.sheep {
+                    if sheep.channel == from {
+                        sheep.channel = to.clone();
+                    }
+                }
                 Ok(())
             }
             Adjustment::AddChannel(raw) => {
@@ -329,6 +389,13 @@ impl SetupProposal {
         }
     }
 
+    /// Changes the optional model override of one sheep.
+    pub fn set_sheep_model(&mut self, name: &str, model: Option<String>) {
+        if let Some(sheep) = self.sheep.iter_mut().find(|sheep| sheep.name == name) {
+            sheep.model = model;
+        }
+    }
+
     /// Changes the home channel of one sheep. The channel must be in the draft
     /// or be the team channel; a sheep never posts to a channel it has no
     /// access to.
@@ -362,6 +429,13 @@ impl SetupProposal {
 pub enum Adjustment {
     /// `rename the workspace to flocks`
     RenameWorkspace(String),
+    /// `rename #reviews to #checks`
+    RenameChannel {
+        /// Current channel name, with or without `#`.
+        from: String,
+        /// New channel name, with or without `#`.
+        to: String,
+    },
     /// `add #ops`
     AddChannel(String),
     /// `drop #releases`
@@ -461,16 +535,12 @@ fn parse_rename(rest: &str) -> Result<Adjustment, String> {
     if matches!(target, "workspace" | "ws") {
         return Ok(Adjustment::RenameWorkspace(value.to_owned()));
     }
-    if let Some(channel) = target.strip_prefix('#') {
-        let _ = channel;
-        return Err(
-            "renaming a channel is not in the first step; drop it and add the new name".to_owned(),
-        );
-    }
-    if target == "channel" {
-        return Err(
-            "renaming a channel is not in the first step; drop it and add the new name".to_owned(),
-        );
+    let channel_target = target.strip_prefix("channel ").unwrap_or(target);
+    if target.starts_with('#') || channel_target != target {
+        return Ok(Adjustment::RenameChannel {
+            from: channel_target.trim_start_matches('#').to_owned(),
+            to: value.trim_start_matches('#').to_owned(),
+        });
     }
     Ok(Adjustment::RenameSheep {
         from: target.to_owned(),
@@ -526,7 +596,19 @@ mod tests {
     use super::*;
 
     fn draft(git: Option<GitState>) -> SetupProposal {
-        SetupProposal::suggest("a terminal control plane", "sheeps", git, "opencode")
+        let mut facts = ProjectFacts::plain("sheeps");
+        facts.git = git;
+        if git.is_some() {
+            facts.kind = ProjectKind::Rust;
+            facts.manifests = vec!["cargo.toml".to_owned()];
+            facts.check = Some(crate::project::CheckCommand::new("cargo", &["test"]));
+        }
+        SetupProposal::suggest(
+            "fix a terminal control plane",
+            &facts,
+            "opencode",
+            Some("provider/model"),
+        )
     }
 
     #[test]
@@ -540,11 +622,16 @@ mod tests {
                 .iter()
                 .map(|sheep| (sheep.name.as_str(), sheep.fence.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("scout", "read"), ("reviewer", "read"), ("fixer", "write")]
+            vec![
+                ("scout", "read"),
+                ("reviewer", "read"),
+                ("tester", "read"),
+                ("fixer", "write"),
+            ]
         );
 
         let clean = draft(Some(GitState::Clean));
-        assert_eq!(clean.sheep.len(), 2);
+        assert_eq!(clean.sheep.len(), 3);
         assert_eq!(clean.write_sheep(), 0);
 
         let plain = draft(None);
@@ -598,7 +685,7 @@ mod tests {
         proposal
             .apply(&Adjustment::DropSheep("fixer".to_owned()))
             .unwrap();
-        assert_eq!(proposal.sheep.len(), 2);
+        assert_eq!(proposal.sheep.len(), 3);
         assert!(proposal.sheep("fixer").is_none());
         assert_eq!(proposal.write_sheep(), 0);
     }
@@ -679,11 +766,66 @@ mod tests {
     }
 
     #[test]
+    fn dirty_tree_without_change_intent_has_no_writer() {
+        let mut facts = ProjectFacts::plain("sheeps");
+        facts.git = Some(GitState::Dirty);
+        let proposal = SetupProposal::suggest("a terminal control plane", &facts, "opencode", None);
+        assert_eq!(proposal.write_sheep(), 0);
+        assert!(proposal.sheep("fixer").is_none());
+    }
+
+    #[test]
+    fn real_check_command_adds_a_test_runner() {
+        let mut facts = ProjectFacts::plain("api");
+        facts.kind = ProjectKind::Node;
+        facts.check = Some(crate::project::CheckCommand::new("bun", &["run", "test"]));
+        let proposal = SetupProposal::suggest("review the api", &facts, "codex", None);
+        let tester = proposal.sheep("tester").expect("test runner");
+        assert_eq!(tester.template, "test-runner");
+        assert_eq!(tester.channel, "api");
+        assert_eq!(tester.model, None);
+    }
+
+    #[test]
+    fn release_config_adds_a_release_channel() {
+        let mut facts = ProjectFacts::plain("sheeps");
+        facts.git = Some(GitState::Clean);
+        facts.release_configured = true;
+        let proposal = SetupProposal::suggest("review the diff", &facts, "opencode", None);
+        assert_eq!(proposal.channels, vec!["sheeps", "reviews", "releases"]);
+    }
+
+    #[test]
+    fn channel_rename_moves_its_sheep() {
+        let mut proposal = draft(Some(GitState::Clean));
+        proposal
+            .apply(&Adjustment::RenameChannel {
+                from: "reviews".to_owned(),
+                to: "checks".to_owned(),
+            })
+            .unwrap();
+        assert_eq!(proposal.channels, vec!["sheeps", "checks"]);
+        assert!(
+            proposal
+                .sheep
+                .iter()
+                .all(|sheep| sheep.channel != "reviews")
+        );
+        assert_eq!(
+            parse_adjustment("rename channel reviews to checks").unwrap(),
+            vec![Adjustment::RenameChannel {
+                from: "reviews".to_owned(),
+                to: "checks".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
     fn confirmation_copy_counts_objects() {
         let proposal = draft(Some(GitState::Dirty));
         assert_eq!(
             proposal.confirmation_line(),
-            "create 3 sheep, 2 channels and workspace sheeps?"
+            "create 4 sheep, 2 channels and workspace sheeps?"
         );
     }
 }

@@ -28,7 +28,7 @@ fn render(screen: &Screen) -> (String, Vec<HitArea>) {
     (text, hits)
 }
 
-const STAGES: [Stage; 16] = [
+const STAGES: [Stage; 17] = [
     Stage::Arriving,
     Stage::Welcome,
     Stage::CliSelect,
@@ -41,6 +41,7 @@ const STAGES: [Stage; 16] = [
     Stage::Adjusting,
     Stage::BotsTalk,
     Stage::SheepBrain,
+    Stage::SheepModel,
     Stage::SheepChannel,
     Stage::Confirming,
     Stage::Done,
@@ -76,7 +77,7 @@ fn literal_copy_is_on_screen() {
     let (brain, _) = render(&test_screen(Stage::Brain));
     assert!(brain.contains("simple"));
     assert!(brain.contains("fallback"));
-    assert!(brain.contains("deepseek-v4.1-flash"));
+    assert!(brain.contains("provider/model"));
 
     let (activation, _) = render(&test_screen(Stage::Activating));
     assert!(activation.contains("bento is awake"));
