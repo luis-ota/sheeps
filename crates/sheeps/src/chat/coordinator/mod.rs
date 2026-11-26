@@ -3,6 +3,7 @@
 //! It is the only component that writes the queue. The TUI sends commands and
 //! reads a view model; it never talks to `hc` nor interprets a terminal.
 
+mod actions;
 mod delivery;
 mod gates;
 mod health;
@@ -24,6 +25,10 @@ use sheeps_store::chat_model::{
 };
 
 use super::view::{ChatSnapshot, ViewContext, build_snapshot};
+use actions::ActiveActionPolicy;
+
+#[allow(unused_imports)]
+pub use actions::{ActionPolicy, ActionRule};
 
 pub(crate) const ACK_TIMEOUT_MS: u64 = 90_000;
 pub(crate) const TURN_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
@@ -44,6 +49,8 @@ pub struct ChatOptions {
     pub adapter_id: String,
     pub session: Option<String>,
     pub plain: bool,
+    /// Operator-authored allowlist. Absent means no action mediation at all.
+    pub action_policy: Option<ActionPolicy>,
 }
 
 /// Result of a composer submission.
@@ -97,7 +104,13 @@ pub struct ChatCoordinator {
     adapter_id: String,
     policy: FencePolicy,
     fence: Fence,
+    executables: TrustedExecutables,
     actor: Result<String, &'static str>,
+    /// The loaded policy is kept even when unconfirmed, so a human can confirm
+    /// it without reloading the file. It never enables behavior on its own.
+    action_policy: Option<ActionPolicy>,
+    action_policy_active: bool,
+    pending_action_policy_confirmation: Option<(String, String, bool, Option<i64>)>,
     session: SessionId,
     notice: Option<String>,
     waiting_notified: HashSet<TurnId>,
@@ -176,20 +189,39 @@ impl ChatCoordinator {
         let fence = Fence::new(cwd.display().to_string(), executables.clone())
             .map_err(|error| format!("fence: {error}"))?;
         let actor = real_actor();
+        let policy_file = options.action_policy.clone();
+        let bot = options.bot.clone();
+        let active_policy = ActiveActionPolicy::prepare(
+            &mut store,
+            policy_file.clone(),
+            &flock_id,
+            &bot,
+            actor.as_deref().ok(),
+            &executables,
+            now,
+        )?;
+        let policy = active_policy
+            .as_ref()
+            .map(|active| active.fence_policy.clone())
+            .unwrap_or_else(|| FencePolicy::restrictive("policy-1", executables.clone()));
         let mut coordinator = Self {
             store,
             adapter,
             ids: Box::new(ids),
             clock: Box::new(clock),
             flock_id,
-            bot: options.bot,
+            bot,
             role: options.role,
             cwd,
             command: options.command,
             adapter_id: options.adapter_id,
-            policy: FencePolicy::restrictive("policy-1", executables),
+            policy,
             fence,
+            executables,
             actor,
+            action_policy: policy_file,
+            action_policy_active: active_policy.is_some(),
+            pending_action_policy_confirmation: None,
             session,
             notice: None,
             waiting_notified: HashSet::new(),
@@ -425,13 +457,15 @@ impl ChatCoordinator {
                 .expire_chat_approvals(now)
                 .map_err(|error| format!("gate expiry: {error}"))?;
             self.refresh_health();
-            // Action mediation remains off until a separate audit certifies
-            // the path: the adapter is never asked for requested actions and
-            // the policy has no rules.
             self.poll_turns(now)?;
             self.last_sweep = Some(now);
         }
         self.dispatch(now)?;
+        // Mediation follows dispatch: a proposed action belongs to the turn
+        // that the delivery just opened. Default deny lives in
+        // `mediate_requested_actions`: without a confirmed, non-empty operator
+        // allowlist this does not even poll the adapter for actions.
+        self.mediate_requested_actions(now)?;
         Ok(())
     }
 

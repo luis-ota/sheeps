@@ -93,6 +93,9 @@ pub enum Command {
         /// text mode: no color or styles
         #[arg(long)]
         plain: bool,
+        /// operator-authored action allowlist; absent means default deny
+        #[arg(long, value_name = "PATH")]
+        action_policy: Option<PathBuf>,
         /// sheep program and arguments, after `--`
         #[arg(last = true, value_name = "ARGV")]
         command: Vec<String>,
@@ -158,6 +161,19 @@ mod tests {
                 .command,
             Some(Command::Onboarding { .. })
         ));
+    }
+
+    #[test]
+    fn legacy_cli_policy_confirmation_flag_is_rejected() {
+        let error = Cli::try_parse_from([
+            "sheeps",
+            "chat",
+            "--action-policy",
+            "policy.toml",
+            "--confirm-action-policy",
+        ])
+        .expect_err("CLI-only confirmation must not be available");
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]

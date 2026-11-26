@@ -298,7 +298,7 @@ pub(crate) fn revoke_turn_grants(
             now,
             "system",
             None,
-            "grant.revoked",
+            "grant.revoked_turn_end",
             &serde_json::json!({
                 "session_id": session.to_string(),
                 "grant_id": grant.to_string(),

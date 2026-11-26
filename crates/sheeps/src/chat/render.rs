@@ -482,7 +482,7 @@ pub fn draw(
     let hint = match ui.mode {
         Mode::Gate => "a approve once · t this turn · f this flock · d deny · esc focus",
         Mode::Palette => "type to filter · enter run · esc close",
-        Mode::Help | Mode::Queue | Mode::Diag => "esc closes",
+        Mode::Help | Mode::Queue | Mode::Diag | Mode::PolicyReview => "esc closes",
         Mode::Composer => {
             if ui.notice.is_some() {
                 ""
@@ -506,7 +506,7 @@ pub fn draw(
         Mode::Help => draw_help(frame, area, ui.plain),
         Mode::Queue => draw_queue(frame, area, &snapshot.active, ui.plain),
         Mode::Diag => draw_diag(frame, area, ui),
-        Mode::Composer | Mode::Gate => {}
+        Mode::Composer | Mode::Gate | Mode::PolicyReview => {}
     }
     visible_gate
 }

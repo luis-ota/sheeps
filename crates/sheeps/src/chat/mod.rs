@@ -14,7 +14,8 @@ mod view;
 
 use std::sync::Arc;
 
-pub use coordinator::{ChatCoordinator, ChatOptions};
+#[allow(unused_imports)]
+pub use coordinator::{ActionPolicy, ActionRule, ChatCoordinator, ChatOptions};
 
 use sheeps_herdr::chat::{ChatAdapterConfig, HerdrChatAdapter};
 use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort};

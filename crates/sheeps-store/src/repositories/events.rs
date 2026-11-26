@@ -268,8 +268,8 @@ fn map_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEventRecord> {
         policy_version: row.get(7)?,
         payload: parse_json(&row.get::<_, String>(8)?, "audit payload")
             .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        correlation_id: row.get(9)?,
-        occurred_at_ms: row.get(10)?,
+        correlation_id: row.get(10)?,
+        occurred_at_ms: row.get(11)?,
     })
 }
 
@@ -391,5 +391,29 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<AuditEventRecord>, StoreError> {
         list_audit(self.connection(), resource_type, resource_id, limit)
+    }
+
+    /// Returns the newest matching audit record, without allowing unrelated or
+    /// older records to hide a later decision beyond a bounded page.
+    pub fn latest_audit(
+        &self,
+        resource_type: &str,
+        resource_id: &str,
+        action: &str,
+        decision: AuditDecision,
+    ) -> Result<Option<AuditEventRecord>, StoreError> {
+        let sql = "SELECT seq, event_id, actor, action, resource_type, resource_id, decision,
+                          policy_version, payload_json, payload_hash, correlation_id, occurred_at_ms
+                   FROM audit_events
+                   WHERE resource_type = ?1 AND resource_id = ?2 AND action = ?3 AND decision = ?4
+                   ORDER BY seq DESC LIMIT 1";
+        self.connection()
+            .query_row(
+                sql,
+                rusqlite::params![resource_type, resource_id, action, decision_text(decision)],
+                map_audit,
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)
     }
 }

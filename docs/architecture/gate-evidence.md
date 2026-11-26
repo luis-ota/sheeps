@@ -37,5 +37,10 @@ A proof from an arbitrary draw carries a nonce the store never issued for that
 gate and is refused. The compile-fail tests prove that the capability and
 evidence constructors are not reachable from outside `sheeps-chat-proof`.
 
-Action mediation remains intentionally disabled. No allowlist rules are enabled
-and `take_requested_actions` has no production caller.
+Action mediation is wired into the coordinator tick, but only for an
+operator-authored, versioned allowlist that a human confirmed for that sheep
+and workspace. With no confirmed allowlist the policy is restrictive, its rules
+are empty and `take_requested_actions` has no effect: no action is polled,
+gated or executed. Every proposed action still opens a gate unless a
+human-approved grant for that exact command and turn is consumed; decisions
+continue to require the nonce-bound display evidence described above.

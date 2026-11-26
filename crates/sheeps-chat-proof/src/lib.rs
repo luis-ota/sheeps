@@ -10,10 +10,12 @@
 //! feature-gated module, which is reachable only through `render_gate`.
 
 mod gate;
+mod policy;
 #[cfg(feature = "render")]
 mod render;
 
 pub use gate::{CommandEvidence, GateView, RenderCapability, gate_command_lines, gate_height};
+pub use policy::{PolicyEvidence, PolicyRenderCapability, PolicyReview, policy_review_lines};
 #[cfg(feature = "render")]
-pub use render::render_gate;
+pub use render::{render_gate, render_policy_review};
 pub use sheeps_core::chat::{ActionCommand, ActionKind, ChatApprovalId};

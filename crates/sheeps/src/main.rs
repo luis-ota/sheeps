@@ -98,6 +98,7 @@ async fn main() -> ExitCode {
             flock,
             adapter,
             plain,
+            action_policy,
             command,
         }) => {
             let cwd = match cwd {
@@ -131,6 +132,17 @@ async fn main() -> ExitCode {
             } else {
                 command
             };
+            let action_policy = match action_policy
+                .as_deref()
+                .map(chat::ActionPolicy::load)
+                .transpose()
+            {
+                Ok(policy) => policy,
+                Err(error) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&error));
+                    return ExitCode::from(2);
+                }
+            };
             let options = chat::ChatOptions {
                 bot,
                 role,
@@ -140,6 +152,7 @@ async fn main() -> ExitCode {
                 adapter_id: adapter,
                 session,
                 plain,
+                action_policy,
             };
             let run = tokio::task::spawn_blocking(move || chat::run(options)).await;
             match run {

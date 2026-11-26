@@ -220,6 +220,18 @@ The full delivery model lives in the [engineering plan](../engineering/bot-chat-
 
 A gate is the human decision point for an action with external or destructive effect.
 
+### 6.0 action mediation is opt-in: default deny
+
+Chat action mediation is **off by default**. The coordinator asks the adapter for its requested actions only when the capataz has written an explicit, versioned allowlist and a human has confirmed that exact revision. Without such a policy:
+
+- `take_requested_actions` is never called; there is no poll, no gate and no action;
+- the live fence is restrictive, with an empty rule set;
+- no action is authorized, including classes `read` and `write`.
+
+An allowlist is a TOML file passed to `sheeps chat --action-policy <PATH>`. It names one sheep and one workspace, carries a version, and lists exact argv families. It is strict: unknown keys and unsupported schema versions are errors, not silent permissions. Empty rules mean default deny too. Confirmation happens only inside the trusted chat TUI: it displays the complete rule set, fingerprint, and one-time nonce, and accepts the confirmation key only after the sealed renderer capability proves the entire review fit on screen and was flushed. There is no CLI confirmation flag or nonce-on-stdin path; a PTY transcript or a typed nonce alone is not confirmation evidence. This boundary assumes the `sheeps` executable and its in-process TUI renderer are trusted; it is not isolation against a compromised binary or injected code in that process. The durable audit log records fingerprint, version, sheep, workspace, authenticated local human, and displayed nonce. Every authorization boundary rechecks the latest shared durable confirmation, so a replacement made by another coordinator invalidates old in-memory policy and pending gates. Changing any rule or version changes the hash, so a new human confirmation is required before mediation resumes.
+
+Every proposed action carries the authenticated session and originating turn. The coordinator rejects a delayed or mismatched proposal before policy evaluation or grant lookup; it never attaches an accumulated action to whichever turn happens to be current. Every accepted proposal is evaluated in a fixed order: adapter capability, fence verdict (fail closed, including executable subcommands), then turn-bound grants. No action ever runs on "it was only a read": anything not already covered by a human-approved grant opens a gate. A decision is accepted only from the TUI render path, with the nonce the coordinator issued for that gate and the display mark written by that path. Grants (`once` and `turn`) are bound to the turn that asked; another turn or another session cannot use them, a `once` grant is consumed by exactly one action, and all non-flock grants are revoked in the same transaction that closes the turn.
+
 ### 6.1 the gate replaces the composer
 
 While a gate is pending, the composer area shows the gate instead:
@@ -249,7 +261,7 @@ While a gate is pending, the composer area shows the gate instead:
 | turn | this action family for the current turn | until the turn ends |
 | flock | this action family for the flock | 1 hour, revocable in `/diag` / `sheep grants` |
 
-A grant is bound to a canonical hash of the action, the working directory and the affected paths. If any of them changes, the grant does not apply and a new gate appears.
+A grant is bound to a canonical hash of the action, the working directory and the affected paths. If any of them changes, the grant does not apply and a new gate appears. `once` and `turn` grants are also bound to the turn that asked for them: they are revoked when that turn ends, and they never authorize a request from another turn or session. A `once` grant is consumed by one action and is then worthless.
 
 `allow all` does not exist in the UI, and there is no `autoaccept` key in the configuration. A configuration that tries to set one fails validation with an explicit message.
 

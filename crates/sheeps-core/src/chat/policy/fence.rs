@@ -77,6 +77,34 @@ impl Fence {
         if program.semantics.executable {
             return FenceVerdict::Outside;
         }
+        // Git configuration can define aliases (including shell aliases) and
+        // change executable behavior. Do not attempt to interpret its config
+        // grammar: reject every per-invocation config option before matching
+        // path operands.
+        if program.name() == "git"
+            && command.argv.iter().skip(1).any(|argument| {
+                argument == "-c"
+                    || argument.starts_with("-c") && !argument.starts_with("--")
+                    || argument == "--config"
+                    || argument.starts_with("--config=")
+            })
+        {
+            return FenceVerdict::Outside;
+        }
+        if program
+            .semantics
+            .executable_subcommands
+            .iter()
+            .any(|subcommand| {
+                command
+                    .argv
+                    .iter()
+                    .skip(1)
+                    .any(|argument| argument == subcommand)
+            })
+        {
+            return FenceVerdict::Outside;
+        }
         // Options that spawn an arbitrary program or pager are executable
         // payloads hidden behind a read command (e.g. `rg --pre`, `git
         // --open-files-in-pager`). They must never be certified as inside,
