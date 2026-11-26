@@ -86,6 +86,11 @@ pub fn canonicalize(raw: &str, allow_http: bool) -> ToolResult<PublicUrl> {
     {
         return Err(ToolError::EgressDenied);
     }
+    if parsed.host_str() != Some(host.as_str()) {
+        parsed
+            .set_host(Some(&host))
+            .map_err(|_| ToolError::EgressDenied)?;
+    }
     parsed.set_fragment(None);
     let text = parsed.to_string();
     let origin = parsed.origin().ascii_serialization();
