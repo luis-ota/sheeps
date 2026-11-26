@@ -439,6 +439,14 @@ fn validate_new_account(command: &NewAccount) -> Result<(), StoreError> {
     validate_text(&command.provider, "provider", 64)?;
     validate_text(&command.label, "label", 128)?;
     validate_text(&command.credential_ref, "credential_ref", 256)?;
+    // Only the Sheeps-managed reference for this exact account is accepted. A
+    // literal token, another account's reference, or any other scheme is
+    // rejected. The error names the rule, never the rejected value.
+    if command.credential_ref != format!("codex-managed://{}", command.account_id) {
+        return Err(StoreError::InvalidValue(
+            "credential_ref must be codex-managed://<account_id> of this account".to_owned(),
+        ));
+    }
     validate_text(&command.engine_home, "engine_home", 4096)?;
     validate_text(&command.endpoint_scope, "endpoint_scope", 512)?;
     validate_timestamp(command.created_at_ms, "created_at_ms")?;

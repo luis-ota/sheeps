@@ -117,6 +117,26 @@ Official protocol references consulted on 2026-11-26:
 - <https://developers.openai.com/codex/app-server/>
 - <https://learn.chatgpt.com/docs/auth#credential-storage>
 
+## Local authorization boundary
+
+- **The trust boundary is the local UID of the operator.** Sheeps adds no
+  separate authentication layer between processes of that UID. Any process
+  running as that UID can already read the Codex-owned credentials and act for
+  the operator, so the account commands do not claim to stop it.
+- **Lease owner comes from the kernel, not from the command line.** The owner of
+  `route`, `release`, `lease heartbeat`, and `lease reconcile` is `uid:<euid>`,
+  read from the effective UID (second `Uid:` field of `/proc/self/status`).
+  `--owner` is still accepted for compatibility, but only when it equals that
+  UID; any other value fails with exit code 2 before the store is touched.
+- **Fencing tokens remain the proof of lease possession.** A mutation succeeds
+  only when the owner and the fencing token both match the row. The token is
+  not a substitute for the UID check, and the UID check is not a substitute for
+  the token: the UID says who is acting, the token says which lease incarnation.
+- **Credential references are fixed.** `engine_binding.credential_ref` must be
+  exactly `codex-managed://<account_id>` of the same account. The store rejects
+  literal tokens, another account's reference, and any other scheme, without
+  echoing the rejected value.
+
 ## Safety boundaries
 
 - The adapter currently declares `opaque_cli`. An in-progress native turn is

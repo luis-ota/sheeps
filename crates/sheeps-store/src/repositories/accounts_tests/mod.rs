@@ -1,5 +1,6 @@
 //! Store-level account tests, grouped by behaviour. Shared fixtures live here.
 
+mod credential_ref;
 mod enrollment;
 mod leases;
 mod qualification;

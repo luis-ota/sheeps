@@ -148,10 +148,58 @@ pub(crate) fn actor() -> String {
     "uid:unavailable".to_owned()
 }
 
+/// Lease owner for the calling process, derived from its effective UID.
+///
+/// The local trust boundary is the operator's UID: any process running as that
+/// UID can already act for the operator, so the owner is what the kernel reports
+/// for this process, never a free-form value from the command line. Fencing
+/// tokens still prove possession of a specific lease.
+pub(crate) fn authenticated_owner() -> Result<String, AccountCliError> {
+    let status = std::fs::read_to_string("/proc/self/status")
+        .map_err(|_| AccountCliError::new(3, "could not read the local uid"))?;
+    effective_uid(&status)
+        .map(|uid| format!("uid:{uid}"))
+        .ok_or_else(|| AccountCliError::new(3, "could not read the local uid"))
+}
+
+/// Resolves the owner for a lease command. An explicit `--owner` is accepted
+/// only when it equals the authenticated UID; it cannot name another owner.
+pub(crate) fn resolve_owner(requested: Option<String>) -> Result<String, AccountCliError> {
+    let owner = authenticated_owner()?;
+    match requested {
+        Some(value) if value != owner => Err(AccountCliError::new(
+            2,
+            "--owner must match the authenticated local uid; omit it",
+        )),
+        _ => Ok(owner),
+    }
+}
+
+/// Effective UID is the second field of the `Uid:` line (real, effective, saved, fs).
+fn effective_uid(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find(|line| line.starts_with("Uid:"))?
+        .split_whitespace()
+        .nth(2)
+}
+
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis())
         .unwrap_or_default()
         .min(i64::MAX as u128) as i64
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::effective_uid;
+
+    #[test]
+    fn effective_uid_is_the_second_field_not_the_real_one() {
+        let status = "Name:\tsheeps\nUid:\t1000\t1001\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n";
+        assert_eq!(effective_uid(status), Some("1001"));
+        assert_eq!(effective_uid("Name:\tsheeps\n"), None);
+    }
 }
