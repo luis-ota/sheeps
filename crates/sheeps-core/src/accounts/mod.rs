@@ -18,39 +18,52 @@ pub const PROVIDER_OPENAI: &str = "openai";
 pub const DEFAULT_ENDPOINT_SCOPE: &str = "https://chatgpt.com/backend-api/codex";
 pub const UNKNOWN_RESET_CHECK_MS: i64 = 15 * 60 * 1_000;
 
-/// Lifecycle of one local account enrollment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccountState {
-    PendingLogin,
-    Ready,
-    NeedsAuth,
-    Disabled,
-    Removed,
+/// Declares a closed wire vocabulary. One table drives the enum, `as_str`, and
+/// `parse`, so the persisted spelling cannot drift from the Rust variant.
+/// Serde attributes are passed through unchanged.
+macro_rules! wire_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident => $wire:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        $vis enum $name {
+            $( $(#[$vmeta])* $variant ),+
+        }
+
+        impl $name {
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire),+
+                }
+            }
+
+            pub fn parse(raw: &str) -> Option<Self> {
+                match raw {
+                    $($wire => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+wire_enum! {
+    /// Lifecycle of one local account enrollment.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AccountState {
+        PendingLogin => "pending_login",
+        Ready => "ready",
+        NeedsAuth => "needs_auth",
+        Disabled => "disabled",
+        Removed => "removed",
+    }
 }
 
 impl AccountState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PendingLogin => "pending_login",
-            Self::Ready => "ready",
-            Self::NeedsAuth => "needs_auth",
-            Self::Disabled => "disabled",
-            Self::Removed => "removed",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "pending_login" => Some(Self::PendingLogin),
-            "ready" => Some(Self::Ready),
-            "needs_auth" => Some(Self::NeedsAuth),
-            "disabled" => Some(Self::Disabled),
-            "removed" => Some(Self::Removed),
-            _ => None,
-        }
-    }
-
     pub const fn accepts_new_work(self) -> bool {
         matches!(self, Self::Ready)
     }
@@ -89,89 +102,46 @@ impl AccountState {
     }
 }
 
-/// Account lifecycle events with an explicit transition table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccountTransition {
-    LoginStarted,
-    LoginSucceeded,
-    LoginFailed,
-    AuthenticationLost,
-    ProbeAuthenticated,
-    Disabled,
-    Enabled,
-    Removed,
-}
-
-impl AccountTransition {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LoginStarted => "login_started",
-            Self::LoginSucceeded => "login_succeeded",
-            Self::LoginFailed => "login_failed",
-            Self::AuthenticationLost => "authentication_lost",
-            Self::ProbeAuthenticated => "probe_authenticated",
-            Self::Disabled => "disabled",
-            Self::Enabled => "enabled",
-            Self::Removed => "removed",
-        }
+wire_enum! {
+    /// Account lifecycle events with an explicit transition table.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AccountTransition {
+        LoginStarted => "login_started",
+        LoginSucceeded => "login_succeeded",
+        LoginFailed => "login_failed",
+        AuthenticationLost => "authentication_lost",
+        ProbeAuthenticated => "probe_authenticated",
+        Disabled => "disabled",
+        Enabled => "enabled",
+        Removed => "removed",
     }
 }
 
-/// Confidence that two local enrollments represent distinct upstream subjects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DistinctSubjectStatus {
-    Confirmed,
-    SuspectedDuplicate,
-    Unknown,
-}
-
-impl DistinctSubjectStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Confirmed => "confirmed",
-            Self::SuspectedDuplicate => "suspected_duplicate",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "confirmed" => Some(Self::Confirmed),
-            "suspected_duplicate" => Some(Self::SuspectedDuplicate),
-            "unknown" => Some(Self::Unknown),
-            _ => None,
-        }
+wire_enum! {
+    /// Confidence that two local enrollments represent distinct upstream subjects.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum DistinctSubjectStatus {
+        Confirmed => "confirmed",
+        SuspectedDuplicate => "suspected_duplicate",
+        Unknown => "unknown",
     }
 }
 
-/// Continuity guarantee qualified for an adapter/version pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContinuityMode {
-    /// No proven cross-account handoff. An in-progress turn stays on its account.
-    OpaqueCli,
-    /// The caller explicitly starts a new logical native thread.
-    NewThread,
+wire_enum! {
+    /// Continuity guarantee qualified for an adapter/version pair.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ContinuityMode {
+        /// No proven cross-account handoff. An in-progress turn stays on its account.
+        OpaqueCli => "opaque_cli",
+        /// The caller explicitly starts a new logical native thread.
+        NewThread => "new_thread",
+    }
 }
 
 impl ContinuityMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::OpaqueCli => "opaque_cli",
-            Self::NewThread => "new_thread",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "opaque_cli" => Some(Self::OpaqueCli),
-            "new_thread" => Some(Self::NewThread),
-            _ => None,
-        }
-    }
-
     pub const fn permits_account_change(self) -> bool {
         matches!(self, Self::NewThread)
     }
@@ -254,102 +224,52 @@ pub struct ReservationView {
     pub reserved_tokens: u64,
 }
 
-/// Durable reconciliation state for a route and its reservation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReconciliationState {
-    Active,
-    Reconciled,
-}
-
-impl ReconciliationState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Reconciled => "reconciled",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "active" => Some(Self::Active),
-            "reconciled" => Some(Self::Reconciled),
-            _ => None,
-        }
+wire_enum! {
+    /// Durable reconciliation state for a route and its reservation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReconciliationState {
+        Active => "active",
+        Reconciled => "reconciled",
     }
 }
 
-/// Observed lease lifecycle. Expiry is not proof that an executor stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseStatus {
-    Active,
-    Expired,
-    Released,
-    Reconciled,
-}
-
-impl LeaseStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Expired => "expired",
-            Self::Released => "released",
-            Self::Reconciled => "reconciled",
-        }
+wire_enum! {
+    /// Observed lease lifecycle. Expiry is not proof that an executor stopped.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LeaseStatus {
+        Active => "active",
+        Expired => "expired",
+        Released => "released",
+        Reconciled => "reconciled",
     }
 }
 
-/// Explicit operator/coordinator decision after a lease can no longer be trusted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseReconciliationAction {
-    Release,
-    Abandon,
-}
-
-impl LeaseReconciliationAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Release => "release",
-            Self::Abandon => "abandon",
-        }
+wire_enum! {
+    /// Explicit operator/coordinator decision after a lease can no longer be trusted.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum LeaseReconciliationAction {
+        Release => "release",
+        Abandon => "abandon",
     }
 }
 
-/// Why admission could not happen immediately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitReason {
-    Capacity,
-    Authentication,
-    BlockedResume,
-    RequiredAccount,
-    Configuration,
+wire_enum! {
+    /// Why admission could not happen immediately.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum WaitReason {
+        Capacity => "capacity",
+        Authentication => "authentication",
+        BlockedResume => "blocked_resume",
+        RequiredAccount => "required_account",
+        Configuration => "configuration",
+    }
 }
 
 impl WaitReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Capacity => "capacity",
-            Self::Authentication => "authentication",
-            Self::BlockedResume => "blocked_resume",
-            Self::RequiredAccount => "required_account",
-            Self::Configuration => "configuration",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "capacity" => Some(Self::Capacity),
-            "authentication" => Some(Self::Authentication),
-            "blocked_resume" => Some(Self::BlockedResume),
-            "required_account" => Some(Self::RequiredAccount),
-            "configuration" => Some(Self::Configuration),
-            _ => None,
-        }
-    }
-
     pub const fn uses_quota_timer(self) -> bool {
         matches!(self, Self::Capacity | Self::RequiredAccount)
     }

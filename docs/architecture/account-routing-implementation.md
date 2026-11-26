@@ -128,6 +128,12 @@ Official protocol references consulted on 2026-11-26:
   UID or as root. Such a process can read the Codex-owned `auth.json`, identity
   HMAC key, locks, and database. Multi-user or hostile same-host isolation
   requires separate OS users/containers and an external admission broker.
+- **Accepted risk: same-UID boundary.** For the supported deployment (one
+  operator, one local UID, one SQLite writer), file-backed credentials that are
+  readable by the same UID are accepted. This is a conscious decision, not a
+  claim of isolation. Any deployment with more than one trust principal on the
+  host, or any hosted/shared use, must not rely on this and must first qualify
+  OS-user/container isolation or an external secret broker.
 - `HOME` remains the invoking user's home while `CODEX_HOME` is overridden for
   the child. System or managed Codex configuration can still apply. The explicit
   file store prevents silent keyring fallback but does not elevate file
@@ -166,12 +172,19 @@ reservation, and lease TTL.
 
 This slice does not claim the full M0 exit gate. Before production release:
 
-1. Run managed login with two real ChatGPT identities and verify independence
-   after Codex and Sheeps restarts.
+1. **PENDING (explicit, not yet done): two real Codex identities.** Run managed
+   login with two real ChatGPT identities and verify independence after Codex
+   and Sheeps restarts. The store-level test in
+   `crates/sheeps-store/src/repositories/accounts_tests/qualification.rs` uses
+   two *simulated* identities with fixture subject fingerprints. It proves
+   rotation and hard-pin behaviour in the store only. It is not evidence about
+   real upstream identities, duplicate detection on real subjects, or quota
+   independence, and it contains no tokens.
 2. Re-run the protocol/profile qualification on every supported Codex upgrade
    and retain the exact version evidence.
-3. Decide whether same-UID file storage is acceptable. If not, qualify an
-   external secret broker or OS-user/container isolation; do not describe
+3. Same-UID file storage is an **accepted risk** for the single-operator
+   deployment (see Safety boundaries). Multi-user or hosted use still requires
+   an external secret broker or OS-user/container isolation; do not describe
    separate homes alone as isolation.
 4. Prove exact-version native cross-account resume or a portable checkpoint.
    Until then, opaque continuation remains blocked rather than silently

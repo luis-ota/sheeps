@@ -1,8 +1,8 @@
 use rusqlite::OptionalExtension;
 use serde_json::json;
 use sheeps_core::accounts::{
-    AccountCandidate, AccountState, AccountView, ContinuityMode, ReservationView, RouteDecision,
-    WaitReason, WaitState, quota, routing,
+    AccountCandidate, AccountView, ContinuityMode, ReservationView, RouteDecision, WaitState,
+    routing,
 };
 
 use super::{
@@ -293,64 +293,22 @@ impl Store {
             RouteDecision::Waiting {
                 reason,
                 candidate_accounts,
-                wake_at_ms,
+                wake_at_ms: provider_wake_at_ms,
             } => {
                 let existing = existing_wait_ticket(&transaction, &command.request.run_id, "main")?;
                 let probe_count = existing.as_ref().map_or(0, |ticket| {
-                    if ticket.wake_at_ms.is_some_and(|wake| wake <= command.now_ms) {
-                        ticket.probe_count.saturating_add(1)
-                    } else {
-                        ticket.probe_count
-                    }
+                    routing::next_probe_count(ticket.probe_count, ticket.wake_at_ms, command.now_ms)
                 });
-                let has_quota_blocker = candidates.iter().any(|candidate| {
-                    candidate.windows.iter().any(|window| {
-                        window.blocking
-                            && candidate.account.state == AccountState::Ready
-                            && window.model_family.as_deref().is_none_or(|family| {
-                                family
-                                    == command
-                                        .request
-                                        .model_family
-                                        .as_deref()
-                                        .unwrap_or(&command.request.model)
-                            })
-                            && (candidate_accounts.contains(&candidate.account.account_id)
-                                || candidate_accounts.iter().any(|account_id| {
-                                    candidates
-                                        .iter()
-                                        .find(|item| item.account.account_id == *account_id)
-                                        .is_some_and(|item| {
-                                            item.account.state == AccountState::Ready
-                                                && item
-                                                    .account
-                                                    .quota_scopes
-                                                    .iter()
-                                                    .any(|scope| scope == &window.scope_key)
-                                        })
-                                }))
-                    })
-                });
-                let mut wake_at_ms = wake_at_ms.or_else(|| {
-                    if has_quota_blocker
-                        && matches!(reason, WaitReason::Capacity | WaitReason::RequiredAccount)
-                    {
-                        Some(quota::unknown_reset_next_check(command.now_ms, probe_count))
-                    } else {
-                        None
-                    }
-                });
-                if probe_count > 0
-                    && wake_at_ms.is_some_and(|wake| wake <= command.now_ms)
-                    && matches!(
-                        reason,
-                        WaitReason::Capacity
-                            | WaitReason::RequiredAccount
-                            | WaitReason::BlockedResume
-                    )
-                {
-                    wake_at_ms = Some(quota::unknown_reset_next_check(command.now_ms, probe_count));
-                }
+                let quota_blocked =
+                    routing::has_quota_blocker(&command.request, &candidates, &candidate_accounts);
+                let wake = routing::plan_waiting_wake(
+                    reason,
+                    provider_wake_at_ms,
+                    quota_blocked,
+                    command.now_ms,
+                    probe_count,
+                );
+                let wake_at_ms = wake.wake_at_ms();
                 let generation = existing
                     .as_ref()
                     .map_or(1, |ticket| ticket.generation.saturating_add(1));
@@ -412,7 +370,7 @@ impl Store {
                         "reason": reason.as_str(),
                         "candidate_accounts": candidate_accounts,
                         "wake_at_ms": wake_at_ms,
-                        "wake_kind": if wake_at_ms.is_some() { "provider_reset_or_next_check" } else { "none" },
+                        "wake_kind": wake.audit_kind(),
                         "generation": generation,
                         "probe_count": probe_count
                     }),

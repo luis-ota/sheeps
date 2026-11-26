@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::OptionalExtension;
 use serde_json::json;
-use sheeps_core::accounts::{AccountState, WaitState, quota};
+use sheeps_core::accounts::{AccountState, WaitState, quota, routing};
 
 use super::{
     insert_routing_event, load_account, load_wait_ticket, refresh_pool_wait_state, sql_u64,
@@ -272,7 +272,7 @@ impl Store {
             return Ok(false);
         }
         let probe_count = ticket.probe_count.saturating_add(1);
-        let wake_at_ms = quota::unknown_reset_next_check(command.now_ms, probe_count);
+        let wake_at_ms = routing::WakePlan::next_check(command.now_ms, probe_count).wake_at_ms();
         let changed = transaction.execute(
             "UPDATE wait_ticket
              SET wake_at_ms = ?2, probe_count = ?3, generation = generation + 1,
