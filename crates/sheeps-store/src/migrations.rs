@@ -22,7 +22,13 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0007_account_reconciliation.sql")),
         M::up(include_str!("migrations/0008_gate_display.sql")),
         M::up(include_str!("migrations/0009_automation_canonical.sql")),
-        M::up(include_str!("migrations/0010_automation_edge.sql")),
+        M::up_with_hook(
+            include_str!("migrations/0010_automation_edge.sql"),
+            |tx: &rusqlite::Transaction<'_>| {
+                automation_canonical::capture_legacy_audit_anchor(tx)?;
+                Ok(())
+            },
+        ),
         M::up_with_hook(
             include_str!("migrations/0011_automation_canonical.sql"),
             |tx: &rusqlite::Transaction<'_>| {
@@ -109,7 +115,7 @@ mod tests {
 
     #[test]
     fn legacy_audit_validation_rejects_tamper_deletion_and_reordering() {
-        for corruption in ["tamper", "delete", "reorder", "tail", "all"] {
+        for corruption in ["tamper", "delete", "reorder"] {
             let connection = Connection::open_in_memory().unwrap();
             connection
                 .execute_batch(
@@ -190,6 +196,114 @@ mod tests {
         }
     }
 
+    #[test]
+    fn migration_0011_rejects_truncated_audit_and_rolls_back() {
+        for deletion in ["tail", "all"] {
+            let mut connection = Connection::open_in_memory().unwrap();
+            Migrations::new(vec![
+                M::up(include_str!("migrations/0001_core.sql")),
+                M::up(include_str!("migrations/0002_controls.sql")),
+                M::up(include_str!("migrations/0003_memory.sql")),
+                M::up(include_str!("migrations/0004_chat.sql")),
+                M::up(include_str!("migrations/0005_chat_security.sql")),
+                M::up(include_str!("migrations/0006_accounts.sql")),
+                M::up(include_str!("migrations/0007_account_reconciliation.sql")),
+                M::up(include_str!("migrations/0008_gate_display.sql")),
+            ])
+            .to_latest(&mut connection)
+            .unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE automation_audit (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE,
+                        occurred_at_ms INTEGER, workspace_id TEXT, actor TEXT, action TEXT,
+                        decision TEXT, object_kind TEXT, object_id TEXT, reason_code TEXT,
+                        detail_json TEXT, prev_hash TEXT, hash TEXT
+                    );",
+                )
+                .unwrap();
+            let mut previous = "0".repeat(64);
+            for seq in 1..=3_i64 {
+                let event_id = format!("anchor-event-{seq}");
+                let detail = "{}";
+                let canonical = format!(
+                    "{previous}\n{event_id}\n{seq}\nws\nactor\naction\nobserved\nkind\nobject-{seq}\n\n{detail}"
+                );
+                let hash = Sha256::digest(canonical.as_bytes())
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                connection
+                    .execute(
+                        "INSERT INTO automation_audit VALUES (?1, ?2, ?1, 'ws', 'actor',
+                         'action', 'observed', 'kind', ?3, NULL, ?4, ?5, ?6)",
+                        params![
+                            seq,
+                            event_id,
+                            format!("object-{seq}"),
+                            detail,
+                            previous,
+                            hash
+                        ],
+                    )
+                    .unwrap();
+                previous = hash;
+            }
+            Migrations::new(vec![
+                M::up(include_str!("migrations/0001_core.sql")),
+                M::up(include_str!("migrations/0002_controls.sql")),
+                M::up(include_str!("migrations/0003_memory.sql")),
+                M::up(include_str!("migrations/0004_chat.sql")),
+                M::up(include_str!("migrations/0005_chat_security.sql")),
+                M::up(include_str!("migrations/0006_accounts.sql")),
+                M::up(include_str!("migrations/0007_account_reconciliation.sql")),
+                M::up(include_str!("migrations/0008_gate_display.sql")),
+                M::up(include_str!("migrations/0009_automation_canonical.sql")),
+                M::up_with_hook(
+                    include_str!("migrations/0010_automation_edge.sql"),
+                    |tx: &rusqlite::Transaction<'_>| {
+                        automation_canonical::capture_legacy_audit_anchor(tx)?;
+                        Ok(())
+                    },
+                ),
+            ])
+            .to_latest(&mut connection)
+            .unwrap();
+            match deletion {
+                "tail" => {
+                    connection
+                        .execute("DELETE FROM automation_audit WHERE seq = 3", [])
+                        .unwrap();
+                }
+                "all" => {
+                    connection
+                        .execute("DELETE FROM automation_audit", [])
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(migrations().to_latest(&mut connection).is_err());
+            assert_eq!(
+                connection
+                    .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                    .unwrap(),
+                10
+            );
+            assert_eq!(
+                count(
+                    &connection,
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='automation_audit'"
+                ),
+                1,
+                "legacy table remains after failed {deletion} migration"
+            );
+            assert_eq!(
+                count(&connection, "SELECT event_count FROM legacy_audit_anchor"),
+                3
+            );
+        }
+    }
+
     /// A real base v8 upgrades through v11: aggregates and IDs are translated
     /// legacy tables are removed in the same transaction.
     #[test]
@@ -232,6 +346,10 @@ mod tests {
         let run_json = serde_json::json!({"run_id": &run, "state": "succeeded"}).to_string();
         let attempt_json =
             serde_json::json!({"attempt_id": &attempt, "state": "finished"}).to_string();
+        let canonical_approval_id = ulid();
+        let canonical_snapshot =
+            r#"{"conflict":"canonical","canonical_null":null,"both_null":null}"#;
+        let legacy_snapshot = r#"{"conflict":"legacy","legacy_only":true,"both_null":null}"#;
         let approval_json =
             serde_json::json!({"approval_id": "gate-1", "status": "approved"}).to_string();
 
@@ -299,6 +417,17 @@ mod tests {
                 params![&hash, now],
             )
             .unwrap();
+        connection
+            .execute(
+                "INSERT INTO approvals(approval_id, run_id, action, payload_json, payload_hash,
+                     policy_version, requested_by, state, requested_at_ms, expires_at_ms,
+                     workspace_id, work_item_id, sequence, summary, approval_json)
+                 VALUES (?1, NULL, 'canonical.action', '{}', ?2, 'v1', 'canonical-user',
+                         'pending', ?3, ?3 + 1000, 'ws-canonical', 'wi-canonical', 7,
+                         'canonical summary', ?4)",
+                params![&canonical_approval_id, &hash, now, canonical_snapshot],
+            )
+            .unwrap();
         let legacy_prev = "0".repeat(64);
         let detail_json = r#"{"ok":true}"#;
         let legacy_canonical = format!(
@@ -323,24 +452,32 @@ mod tests {
                 "INSERT INTO settings(key, value_json, updated_at_ms) VALUES
                  ('automation.domain.run.' || ?1, ?2, ?3),
                  ('automation.domain.attempt.' || ?4, ?5, ?3),
-                 ('automation.domain.approval.gate-1', ?6, ?3)",
+                 ('automation.domain.approval.gate-1', ?6, ?3),
+                 ('automation.domain.approval.' || ?7, ?8, ?3)",
                 params![
                     &run,
                     &run_json,
                     now,
                     &attempt,
                     &attempt_json,
-                    &approval_json
+                    &approval_json,
+                    &canonical_approval_id,
+                    legacy_snapshot
                 ],
             )
             .unwrap();
+        {
+            let tx = connection.unchecked_transaction().unwrap();
+            automation_canonical::capture_legacy_audit_anchor(&tx).unwrap();
+            tx.commit().unwrap();
+        }
         migrations().to_latest(&mut connection).unwrap();
         drop(connection);
 
         let store = Store::open(&path).expect("base v8 database upgrades to v11");
         assert_eq!(SCHEMA_VERSION, 11);
         let connection = store.connection();
-        assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 1);
+        assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 2);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM audit_events"), 1);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM work_items"), 1);
         assert_eq!(
@@ -395,6 +532,26 @@ mod tests {
             ),
             approval_json
         );
+        assert_eq!(
+            count(
+                connection,
+                &format!(
+                    "SELECT COUNT(*) FROM approvals WHERE approval_id = '{canonical_approval_id}' AND run_id IS NULL AND workspace_id = 'ws-canonical' AND work_item_id = 'wi-canonical' AND sequence = 7 AND summary = 'canonical summary'"
+                )
+            ),
+            1
+        );
+        let merged: serde_json::Value = serde_json::from_str(&text(
+            connection,
+            &format!(
+                "SELECT approval_json FROM approvals WHERE approval_id = '{canonical_approval_id}'"
+            ),
+        ))
+        .unwrap();
+        assert_eq!(merged["conflict"], "canonical");
+        assert_eq!(merged["legacy_only"], true);
+        assert!(merged.get("canonical_null").is_none());
+        assert!(merged.get("both_null").is_none());
 
         let outcome = text(
             connection,

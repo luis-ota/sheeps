@@ -57,12 +57,15 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let legacy_audit = table_exists(tx, "automation_audit")?;
 
     if legacy_audit {
-        let (event_count, head_hash) = validate_legacy_audit(tx)?;
-        tx.execute(
-            "INSERT INTO legacy_audit_anchor(singleton, event_count, head_hash)
-             VALUES (1, ?1, ?2)",
-            params![event_count, head_hash],
+        let (expected_count, expected_head): (i64, String) = tx.query_row(
+            "SELECT event_count, head_hash FROM legacy_audit_anchor WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        let actual = validate_legacy_audit(tx)?;
+        if actual != (expected_count, expected_head) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
     }
 
     tx.execute_batch(
@@ -187,6 +190,9 @@ fn copy_settings_aggregates(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if unmatched != 0 {
         return Err(rusqlite::Error::InvalidQuery);
     }
+    // Snapshot contract: non-null canonical fields win on conflicts; JSON null
+    // is the RFC 7396 deletion marker (including properties from `settings`).
+    // Keep this explicit because changing merge order changes stored history.
     tx.execute_batch(
         "UPDATE runs
          SET outcome_json = json_patch(COALESCE(json(outcome_json), '{}'),
@@ -338,18 +344,22 @@ pub(super) fn validate_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<(i
         previous = stored_hash;
         expected_seq += 1;
     }
-    let count = expected_seq - 1;
-    // AUTOINCREMENT preserves the table's pre-migration high-water mark after
-    // tail deletion; require the validated chain to reach that trusted mark.
-    if let Ok(high_water) = tx.query_row(
-        "SELECT seq FROM sqlite_sequence WHERE name = 'automation_audit'",
-        [],
-        |row| row.get::<_, i64>(0),
-    ) && count != high_water
-    {
-        return Err(rusqlite::Error::InvalidQuery);
+    Ok((expected_seq - 1, previous))
+}
+
+/// Capture a trusted hash-chain head in a separate append-only table during
+/// migration 0010, before 0011 mutates or removes any legacy audit rows.
+pub(super) fn capture_legacy_audit_anchor(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    if !table_exists(tx, "automation_audit")? {
+        return Ok(());
     }
-    Ok((count, previous))
+    let (event_count, head_hash) = validate_legacy_audit(tx)?;
+    tx.execute(
+        "INSERT INTO legacy_audit_anchor(singleton, event_count, head_hash)
+         VALUES (1, ?1, ?2)",
+        params![event_count, head_hash],
+    )?;
+    Ok(())
 }
 
 fn table_exists(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {
