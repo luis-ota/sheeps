@@ -287,7 +287,7 @@ impl ExaClient {
                 Ok(response) => {
                     verify_region(&response, self.region)?;
                     match response.status {
-                        200 => return parse_success(response),
+                        200 => return parse_success(response, request.search_type.clone()),
                         400 => return Err(ToolError::SearchBadRequest),
                         401 => return Err(ToolError::SearchAuth),
                         402 => return Err(ToolError::Budget("provider")),
@@ -353,7 +353,10 @@ fn verify_region(response: &crate::http::HttpResponse, expected: SearchRegion) -
     Ok(())
 }
 
-fn parse_success(response: crate::http::HttpResponse) -> ToolResult<ExaResponse> {
+fn parse_success(
+    response: crate::http::HttpResponse,
+    search_type: String,
+) -> ToolResult<ExaResponse> {
     if response.body.is_empty() {
         return Err(ToolError::Http);
     }
@@ -374,6 +377,7 @@ fn parse_success(response: crate::http::HttpResponse) -> ToolResult<ExaResponse>
     Ok(ExaResponse {
         request_id: raw.requestid.or(raw.request_id),
         search_time_ms: raw.searchtime.or(raw.search_time),
+        search_type,
         results: raw
             .results
             .into_iter()
