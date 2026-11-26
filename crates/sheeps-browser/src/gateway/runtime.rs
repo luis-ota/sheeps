@@ -96,14 +96,20 @@ impl BrowserGateway {
                 profile_erased: false,
             };
         }
+        // Always clear this bot's run-scoped state, keyed by (bot, run).
         self.tainted_runs.remove(&(bot, run));
-        // Cleanup must never delete another bot's run state: the stores that
-        // are still keyed by run alone are guarded by profile ownership.
+        self.approvals.forget_run(bot, run);
+        self.idempotency
+            .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
+        let _ = self.artifacts.discard_run(run);
+        // Only refuse profile cleanup when the profile exists and belongs to a
+        // different bot. A missing profile needs no guard; skipping cleanup in
+        // that case left approvals and idempotency entries alive.
         let profile = ProfileId::for_run(run);
-        if !self
+        if self
             .profiles
             .get(&profile)
-            .is_some_and(|binding| binding.owned_by(bot))
+            .is_some_and(|binding| !binding.owned_by(bot))
         {
             return RunEnd {
                 closed_tabs,
@@ -111,10 +117,6 @@ impl BrowserGateway {
                 profile_erased: false,
             };
         }
-        self.approvals.forget_run(bot, run);
-        self.idempotency
-            .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
-        let _ = self.artifacts.discard_run(run);
         // The run's ephemeral browser profile is gone, so its authentication
         // mark cannot apply to anything else.
         self.authenticated_profiles.remove(&profile);

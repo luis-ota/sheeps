@@ -1,7 +1,6 @@
 //! Effective grants and exact human approvals for public-web tools.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sheeps_core::hash::ContentHash;
@@ -40,27 +39,10 @@ impl SearchRegion {
 }
 
 /// Provenance of text offered to the search family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ContentTaint {
-    /// Public text with no authenticated provenance.
-    Public,
-    /// Untrusted public page or search-result text.
-    PublicUntrusted,
-    /// Text derived from an authenticated browser read.
-    Authenticated,
-}
-
-impl ContentTaint {
-    /// Explicit default used when the coordinator supplies no provenance.
-    /// Everything is treated as public until trusted evidence says otherwise.
-    pub const DEFAULT: Self = Self::Public;
-}
-
-impl Default for ContentTaint {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
+///
+/// Shared with the browser family through `sheeps-tools-contracts` so taint
+/// cannot drift between providers.
+pub use sheeps_tools_contracts::ContentTaint;
 
 /// Caller identity and effective family grants for one invocation.
 #[derive(Debug, Clone)]
@@ -379,22 +361,10 @@ pub struct RequestMeta {
 }
 
 /// One model-facing tool call. Debug output redacts all arguments.
-#[derive(Clone)]
-pub struct ToolCall {
-    /// Canonical requested name.
-    pub name: String,
-    /// Raw JSON arguments, parsed and screened by the gateway.
-    pub arguments: serde_json::Value,
-}
-
-impl fmt::Debug for ToolCall {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ToolCall")
-            .field("name", &self.name)
-            .field("arguments", &"<redacted>")
-            .finish()
-    }
-}
+///
+/// The contract is shared with the browser family and defined once in
+/// `sheeps-tools-contracts`.
+pub use sheeps_tools_contracts::ToolCall;
 
 /// A single trusted human confirmation of a pending gate.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -152,7 +152,9 @@ impl BrowserGateway {
         tool: BrowserTool,
         code: &'static str,
     ) -> BrowserResult<()> {
+        let call_id = self.next_call_id();
         self.audit.record(crate::audit::AuditEvent {
+            call_id,
             occurred_at: self.clock.now(),
             tool,
             class: tool.base_class(),

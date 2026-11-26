@@ -5,13 +5,16 @@
 //! names, opaque handles, artifact ids, and exact approval proofs, and no
 //! adapter type appears in an outcome.
 //!
-//! Scope: F0 (public read-only) and F1 (login by human handoff) are **partial**.
-//! The catalog, authorization matrix, and offline tests exist; the real Browse
-//! wire and its group close, cancel, and handoff contracts are not verified
-//! end-to-end. Network capture, console capture, and recording are implemented
-//! but have not been validated against a real Browse; they are disabled by
-//! coordinator policy until fixed. There is no `SessionGrant` type, no atomic
-//! audit commit, and no enforced browser-profile isolation. See `GAPS.md`.
+//! Scope: F0 (public read-only) and F1 (login by human handoff) are **partial**
+//! until the real Browse wire is validated end-to-end.
+//!
+//! `runtime::SessionGrant` is a distinct, revocable record checked from the
+//! coordinator's repository on every call. Every dispatch writes a durable
+//! content-free audit intent before the adapter call and a terminal event
+//! after it; an orphaned intent is reconciled as `Unknown`. Real profiles are
+//! opened only when the adapter proves exclusive browser storage, and capture
+//! tools fail closed with `Unavailable("capture_disabled")` until a local
+//! sanitizer exists. See `GAPS.md` for the remaining hardening items.
 
 mod clocks;
 mod guard;
@@ -67,15 +70,18 @@ pub trait ToolGateway {
 }
 
 /// Local step-up verifier. The gateway accepts no boolean assertion as proof;
-/// the composition root verifies an operator-authenticated, one-time assertion
-/// (for example a TUI unlock challenge) before the `a3` decision is recorded.
+/// the composition root verifies an operator-authenticated assertion tied to
+/// this exact operation hash and consumes it (single use) before the `a3`
+/// decision is recorded. Replaying the same assertion for another operation
+/// must fail in the verifier.
 pub trait StepUpVerifier: Send {
-    /// Verify a one-time assertion for this human and exact run.
+    /// Verify and consume a one-time assertion for this human, run, and op.
     fn verify(
         &mut self,
         human: &str,
         bot: BotId,
         run: RunId,
+        op_hash: ContentHash,
         assertion: &str,
         now: Timestamp,
     ) -> BrowserResult<()>;
@@ -143,6 +149,10 @@ pub struct BrowserGateway {
     /// refused before any gate, DNS lookup, or adapter call.
     tainted_runs: BTreeSet<(BotId, RunId)>,
     open_sequence: u64,
+    /// Monotonic, content-free correlation id for audit intents.
+    call_sequence: u64,
+    /// Pending intents not yet finalized; reconciliation turns these `Unknown`.
+    pending_calls: BTreeMap<String, AuditEvent>,
     trace: Trace,
 }
 
@@ -185,6 +195,8 @@ impl BrowserGateway {
             authenticated_profiles: BTreeSet::new(),
             tainted_runs: BTreeSet::new(),
             open_sequence: 0,
+            call_sequence: 0,
+            pending_calls: BTreeMap::new(),
             trace: Trace::default(),
         }
     }
@@ -233,6 +245,27 @@ impl BrowserGateway {
         self.clock.now()
     }
 
+    /// A content-free, monotonic call id. It never contains a URL, handle, or
+    /// model value; the composition root may prefix it with a run id.
+    pub(crate) fn next_call_id(&mut self) -> String {
+        self.call_sequence = self.call_sequence.wrapping_add(1);
+        format!("call-{}", self.call_sequence)
+    }
+
+    /// Reconcile intents that never reached a terminal event (for example after
+    /// a crash). Every orphan is finalized as `Unknown`: the browser effect may
+    /// have happened, so the call must never be retried as if it were clean.
+    pub fn reconcile_pending_calls(&mut self) -> BrowserResult<usize> {
+        let orphans = std::mem::take(&mut self.pending_calls);
+        let count = orphans.len();
+        for (_call_id, mut intent) in orphans {
+            intent.decision = AuditDecision::Unknown;
+            intent.error_code = Some("E_UNKNOWN_EFFECT");
+            self.audit.record(intent)?;
+        }
+        Ok(count)
+    }
+
     /// Register an already-approved profile binding (operator side).
     pub fn register_profile(&mut self, binding: ProfileBinding) -> BrowserResult<()> {
         self.profiles.insert(binding)
@@ -251,7 +284,7 @@ impl BrowserGateway {
                 self.step_up
                     .as_mut()
                     .ok_or(BrowserError::Unavailable("step_up_verifier"))?
-                    .verify("pastor", bot, run, assertion, self.clock.now())?;
+                    .verify("pastor", bot, run, op_hash, assertion, self.clock.now())?;
                 true
             }
             None => false,
@@ -916,10 +949,16 @@ impl ToolGateway for BrowserGateway {
         // A durable, content-free intent precedes idle cleanup and dispatch.
         // If the process crashes after a remote effect, recovery sees Pending
         // rather than silently losing the call.
-        self.audit.record(AuditEvent {
+        let call_id = self.next_call_id();
+        // The class is already the ceiling-intersected base here; dispatch may
+        // raise it from the resolved profile (effective class). The terminal
+        // event records the final class; a crash leaves this intent to
+        // reconciliation as `Unknown`.
+        let intent = AuditEvent {
+            call_id: call_id.clone(),
             occurred_at: self.clock.now(),
             tool,
-            class: tool.base_class(),
+            class: tool.base_class().min(principal.grant.max_class),
             decision: AuditDecision::Pending,
             bot_id: principal.bot_id,
             run_id: principal.run_id,
@@ -932,7 +971,9 @@ impl ToolGateway for BrowserGateway {
             action: self.trace.action.clone(),
             error_code: None,
             bytes_out: 0,
-        })?;
+        };
+        self.audit.record(intent.clone())?;
+        self.pending_calls.insert(call_id.clone(), intent);
         // A tab that has been idle past its limit is retired before the next
         // call, so a bot cannot pin browser resources indefinitely.
         self.retire_idle_tabs(self.clock.now());
@@ -957,6 +998,7 @@ impl ToolGateway for BrowserGateway {
         let audit_handle = self.trace.handle.clone();
         let trace = std::mem::take(&mut self.trace);
         let audit_result = self.audit.record(AuditEvent {
+            call_id: call_id.clone(),
             occurred_at: self.clock.now(),
             tool,
             class,
@@ -976,7 +1018,15 @@ impl ToolGateway for BrowserGateway {
             error_code,
             bytes_out,
         });
+        let finalized = self.pending_calls.remove(&call_id);
         if audit_result.is_err() {
+            // The effect may already have happened. Finalize the intent as
+            // `Unknown` so a crash or retry cannot silently lose the call.
+            if let Some(mut intent) = finalized {
+                intent.decision = AuditDecision::Unknown;
+                intent.error_code = Some("E_UNKNOWN_EFFECT");
+                let _ = self.audit.record(intent);
+            }
             if let Some(handle) = audit_handle {
                 self.mark_unknown(&handle, self.clock.now());
             }

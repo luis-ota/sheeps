@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 sheeps-core = { workspace = true }
+sheeps-tools-contracts = { workspace = true }
 semver = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

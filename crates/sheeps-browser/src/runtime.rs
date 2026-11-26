@@ -11,8 +11,8 @@
 //! JSON objects with an allowlisted field set; provider keys and coordinator
 //! approvals never enter `arguments`.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 use sheeps_core::hash::ContentHash;
@@ -33,32 +33,10 @@ use crate::protocol::*;
 use crate::session::{HandleGenerator, TabHandle};
 
 /// One model-facing call: a canonical tool name and a JSON argument object.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ToolCall {
-    /// Canonical `browser.*` name.
-    pub name: String,
-    /// Allowlisted arguments. Never carries a credential or an approval.
-    pub arguments: Value,
-}
-
-impl std::fmt::Debug for ToolCall {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolCall")
-            .field("name", &self.name)
-            .field("arguments", &"<redacted>")
-            .finish()
-    }
-}
-
-impl ToolCall {
-    /// Build a call from a tool name and its arguments.
-    pub fn new(name: impl Into<String>, arguments: Value) -> Self {
-        Self {
-            name: name.into(),
-            arguments,
-        }
-    }
-}
+///
+/// The contract is shared with the public-web family; `Debug` redaction is
+/// defined once in `sheeps-tools-contracts`.
+pub use sheeps_tools_contracts::ToolCall;
 
 /// Explicit human-approved grant over the pastor's live browser session.
 ///
@@ -209,24 +187,34 @@ impl BrowserSessionPort for GrantSessionPort {
         origin: Option<&Origin>,
         now: Timestamp,
     ) -> BrowserResult<()> {
-        let (Some(profile), Some(origin)) = (profile, origin) else {
-            // Non-session tools (status and profile binding) are governed by
-            // the standing capability fence, not a borrowed-session grant.
+        // Every model-facing call that resolves to a profile needs a live
+        // grant, including calls with no origin (status and profile binding).
+        // Without this, a bot could borrow a profile simply because the call
+        // had no URL. status alone resolves no profile and stays on the
+        // standing capability fence.
+        let Some(profile) = profile else {
             return Ok(());
         };
         let grant = self
             .repository
             .load(principal.bot_id, principal.run_id, profile)?
             .ok_or(BrowserError::SessionGrantRequired)?;
-        if grant.covers(
-            now,
-            principal.bot_id,
-            principal.run_id,
-            profile,
-            handle,
-            tool,
-            origin,
-        ) {
+        let in_scope = grant.bot_id == principal.bot_id
+            && grant.run_id == principal.run_id
+            && &grant.profile_id == profile
+            && grant
+                .tab_handle
+                .as_ref()
+                .is_none_or(|expected| Some(expected) == handle)
+            && grant.revoked_at.is_none()
+            && now <= grant.expires_at
+            && grant.verbs.contains(&if tool.writes() {
+                SessionVerb::Act
+            } else {
+                SessionVerb::Read
+            })
+            && origin.is_none_or(|origin| grant.origins.contains(origin));
+        if in_scope {
             Ok(())
         } else {
             Err(BrowserError::SessionGrantRequired)
@@ -240,6 +228,64 @@ impl BrowserSessionPort for GrantSessionPort {
         profile: &ProfileId,
     ) -> BrowserResult<Option<SessionGrant>> {
         self.repository.load(bot, run, profile)
+    }
+}
+
+/// Exact scope key of one stored grant.
+type GrantKey = (BotId, RunId, ProfileId);
+
+/// Durable in-memory grant repository for tests and diagnostics.
+///
+/// Records live behind an `Arc`, so every `GrantSessionPort` built from the
+/// same repository sees revocations and expiry immediately. Production uses a
+/// store-backed implementation of [`SessionGrantRepository`] instead.
+#[derive(Debug, Default, Clone)]
+pub struct MemoryGrantRepository {
+    grants: Arc<Mutex<BTreeMap<GrantKey, SessionGrant>>>,
+}
+
+impl MemoryGrantRepository {
+    /// Create an empty repository.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Store or replace one grant for exactly its bot, run, and profile.
+    pub fn put(&self, grant: SessionGrant) {
+        let key = (grant.bot_id, grant.run_id, grant.profile_id.clone());
+        let mut grants = self
+            .grants
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        grants.insert(key, grant);
+    }
+
+    /// Revoke a grant. Revocation is observed on the very next call.
+    pub fn revoke(&self, bot: BotId, run: RunId, profile: &ProfileId, at: Timestamp) -> bool {
+        let mut grants = self
+            .grants
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(grant) = grants.get_mut(&(bot, run, profile.clone())) else {
+            return false;
+        };
+        grant.revoked_at = Some(at);
+        true
+    }
+}
+
+impl SessionGrantRepository for MemoryGrantRepository {
+    fn load(
+        &self,
+        bot: BotId,
+        run: RunId,
+        profile: &ProfileId,
+    ) -> BrowserResult<Option<SessionGrant>> {
+        let grants = self
+            .grants
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        Ok(grants.get(&(bot, run, profile.clone())).cloned())
     }
 }
 
@@ -324,8 +370,11 @@ impl BrowserRuntime {
         let request = match parse_call(&call) {
             Ok(request) => request,
             Err(error) => {
+                // Audit the tool the caller actually named; only a name that
+                // is not a browser tool at all falls back to status.
+                let tool = BrowserTool::parse(&call.name).unwrap_or(BrowserTool::Status);
                 self.gateway
-                    .record_runtime_denial(principal, BrowserTool::Status, error.code())?;
+                    .record_runtime_denial(principal, tool, error.code())?;
                 return Err(error);
             }
         };
@@ -783,6 +832,136 @@ mod tests {
                 Timestamp::from_millis(1)
             ),
             Err(BrowserError::SessionGrantRequired)
+        );
+    }
+
+    fn grant_fixture() -> (
+        Principal,
+        ProfileId,
+        TabHandle,
+        Origin,
+        MemoryGrantRepository,
+        GrantSessionPort,
+    ) {
+        let bot = BotId::from_ulid(ulid::Ulid::new());
+        let run = RunId::from_ulid(ulid::Ulid::new());
+        let profile = ProfileId::for_run(run);
+        let handle = TabHandle::from_u128(7);
+        let origin = Origin::parse("https://example.com").unwrap();
+        let grant = SessionGrant {
+            grant_id: "grant-test".into(),
+            bot_id: bot,
+            run_id: run,
+            profile_id: profile.clone(),
+            tab_handle: Some(handle.clone()),
+            origins: [origin.clone()].into_iter().collect(),
+            verbs: [SessionVerb::Read, SessionVerb::Act].into_iter().collect(),
+            expires_at: Timestamp::from_millis(100),
+            revoked_at: None,
+            approval_id: "approval-test".into(),
+        };
+        let repository = MemoryGrantRepository::new();
+        repository.put(grant);
+        let principal =
+            Principal::new(bot, run, "ws", crate::authorization::BrowserGrant::empty()).unwrap();
+        (
+            principal,
+            profile,
+            handle,
+            origin,
+            repository.clone(),
+            GrantSessionPort::new(Arc::new(repository)),
+        )
+    }
+
+    #[test]
+    fn grant_port_checks_revocation_and_pinned_handle() {
+        let (principal, profile, handle, origin, repository, port) = grant_fixture();
+        let now = Timestamp::from_millis(50);
+        assert_eq!(
+            port.authorize(
+                &principal,
+                BrowserTool::Read,
+                Some(&handle),
+                Some(&profile),
+                Some(&origin),
+                now,
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            port.authorize(
+                &principal,
+                BrowserTool::Read,
+                None,
+                Some(&profile),
+                Some(&origin),
+                now,
+            ),
+            Err(BrowserError::SessionGrantRequired)
+        );
+        assert_eq!(
+            port.authorize(
+                &principal,
+                BrowserTool::Read,
+                Some(&handle),
+                Some(&profile),
+                Some(&origin),
+                Timestamp::from_millis(101),
+            ),
+            Err(BrowserError::SessionGrantRequired)
+        );
+        assert!(repository.revoke(
+            principal.bot_id,
+            principal.run_id,
+            &profile,
+            Timestamp::from_millis(60)
+        ));
+        assert_eq!(
+            port.authorize(
+                &principal,
+                BrowserTool::Read,
+                Some(&handle),
+                Some(&profile),
+                Some(&origin),
+                now,
+            ),
+            Err(BrowserError::SessionGrantRequired)
+        );
+    }
+
+    #[test]
+    fn grant_port_checks_origin_and_profile_without_origin() {
+        let (principal, profile, handle, _origin, _repository, port) = grant_fixture();
+        let now = Timestamp::from_millis(50);
+        let other = Origin::parse("https://other.example").unwrap();
+        assert_eq!(
+            port.authorize(
+                &principal,
+                BrowserTool::Read,
+                Some(&handle),
+                Some(&profile),
+                Some(&other),
+                now,
+            ),
+            Err(BrowserError::SessionGrantRequired)
+        );
+        // A missing origin still needs a live grant for the resolved profile;
+        // status stays on the capability fence (no profile resolved).
+        assert_eq!(
+            port.authorize(&principal, BrowserTool::Status, None, None, None, now,),
+            Ok(())
+        );
+        assert_eq!(
+            port.authorize(
+                &principal,
+                BrowserTool::ProfileBind,
+                Some(&handle),
+                Some(&profile),
+                None,
+                now,
+            ),
+            Ok(())
         );
     }
 

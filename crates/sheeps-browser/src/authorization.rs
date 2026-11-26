@@ -18,29 +18,11 @@ use crate::session::TabHandle;
 
 /// Provenance of text supplied to the browser family by the coordinator.
 ///
-/// The same taint model the public-web family uses: a URL derived from an
-/// authenticated browser read must never be reused as public egress. The
-/// coordinator sets this explicitly; a model never can.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ContentTaint {
-    /// Public text with no authenticated provenance.
-    Public,
-    /// Untrusted public page text.
-    PublicUntrusted,
-    /// Text derived from an authenticated browser session.
-    Authenticated,
-}
-
-impl ContentTaint {
-    /// Explicit default used when the coordinator supplies no provenance.
-    pub const DEFAULT: Self = Self::Public;
-}
-
-impl Default for ContentTaint {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
+/// Shared with the public-web family through `sheeps-tools-contracts`: a URL
+/// derived from an authenticated read must never be reused as public egress,
+/// whichever family produced it. The coordinator sets this explicitly; a
+/// model argument never can.
+pub use sheeps_tools_contracts::ContentTaint;
 
 /// Caller identity for one tool invocation.
 #[derive(Debug, Clone)]

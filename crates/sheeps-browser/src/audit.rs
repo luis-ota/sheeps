@@ -34,6 +34,8 @@ pub enum AuditDecision {
 /// One audit record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEvent {
+    /// Opaque id shared by the `Pending` intent and its terminal event.
+    pub call_id: String,
     /// Event time.
     pub occurred_at: Timestamp,
     /// Tool name.
@@ -97,6 +99,7 @@ mod tests {
     #[test]
     fn event_renders_without_content_fields() {
         let event = AuditEvent {
+            call_id: "call-1".into(),
             occurred_at: Timestamp::from_millis(1),
             tool: BrowserTool::Read,
             class: ApprovalClass::A0,

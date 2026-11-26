@@ -96,8 +96,8 @@ pub use protocol::{
     TabsCloseRequest, ToolOutcome, UploadRequest, WaitOutcome, WaitRequest,
 };
 pub use runtime::{
-    BrowserRuntime, BrowserSessionPort, GrantSessionPort, NoSessionGrants, SessionGrant,
-    SessionGrantRepository, SessionVerb, ToolCall, parse_call,
+    BrowserRuntime, BrowserSessionPort, GrantSessionPort, MemoryGrantRepository, NoSessionGrants,
+    SessionGrant, SessionGrantRepository, SessionVerb, ToolCall, parse_call,
 };
 pub use session::{
     BrowseTab, BrowserSession, HandleGenerator, SequenceHandleGenerator, SessionDraft,

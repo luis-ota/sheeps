@@ -2368,6 +2368,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sheeps-core",
+ "sheeps-tools-contracts",
  "thiserror 2.0.21",
  "ulid",
 ]
@@ -2456,6 +2457,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sheeps-tools-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "sheeps-web-tools"
 version = "0.1.0"
 dependencies = [
@@ -2469,6 +2477,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sheeps-core",
+ "sheeps-tools-contracts",
  "tempfile",
  "thiserror 2.0.21",
  "time",

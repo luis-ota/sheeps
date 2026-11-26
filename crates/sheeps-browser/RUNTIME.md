@@ -13,8 +13,10 @@ name, family `browser`, effective `a0`–`a3` class, idempotency flag, and a
 non-sensitive description. Classes follow the capataz model:
 
 - `a0`: `status`, `read`, `find`, `screenshot`, `wait`, `tabs.close`;
-- `a1`: `open`, `scroll`, `hover`, `handoff` (notification, no gate);
-- `a2`: `act`, `upload`, `capture_network`, `capture_console`, `record`;
+- `a1`: `open`, `handoff` (notification, no gate);
+- `a2`: `scroll`, `hover`, `act`, `upload`, `capture_network`, `capture_console`,
+  `record` (exact human approval for scroll/hover too: they can change page
+  state and return page metadata);
 - `a3`: `profile.bind` (double confirmation plus local step-up).
 
 Reading a confidential profile raises content tools to `a1`; reading a
@@ -46,12 +48,11 @@ approval is attached only by the trusted coordinator via `invoke_typed`.
 - `SessionGrant`: explicit `(grant_id, bot, run, profile, origins, verbs,
   expiry, revocation, approval_id)` record. A handoff also requires
   `BrowserGrant::allow_authenticated_sessions`.
-- `ContentTaint` and `ToolCall` intentionally remain owned by this family
-  instead of importing `sheeps-web-tools` types: browser authorization carries
-  browser-session provenance, and `ToolCall` is the canonical browser MCP
-  envelope. Moving either through a neutral crate would create a new
-  cross-family API surface; neither is provider-facing, and behavior is not
-  duplicated inside this crate.
+- `ContentTaint` and `ToolCall` are provider-neutral contracts in
+  `sheeps-tools-contracts`, shared with `sheeps-web-tools` through re-exports.
+  Both families now use one definition of authenticated provenance and one
+  argument-redacting `Debug`, so the two providers cannot drift apart on
+  taint or logging safety.
 
 ## Authenticated content does not become public egress
 
@@ -77,9 +78,11 @@ id appears in a request, outcome, or audit event.
 5. Enforce egress in the browser cell (proxy/netns); pin Browse, Chromium, and
    the extension, keep `OPENCODE_BROWSER_TOOLS=plain`, auto-update off, and
    keep the relay token/profile outside the sheep sandbox.
-6. Keep `capture_network`, `capture_console`, and `record` disabled by policy
-   until F7 is closed, and close the remaining items in `GAPS.md` (F2, F3, F9,
-   F10, real Browse wire verification) before labeling the release production.
+6. `capture_network`, `capture_console`, and `record` are not dispatched: the
+   gateway refuses them with `Unavailable("capture_disabled")`, hides them from
+   the catalog, and never trusts adapter-declared redactions. Close the
+   remaining items in `GAPS.md` (F2, F3, F9, F10, real Browse wire verification)
+   before labeling the release production.
 
 ## Validation
 

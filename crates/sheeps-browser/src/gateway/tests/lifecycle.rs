@@ -240,6 +240,95 @@ fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
 }
 
 #[test]
+fn authenticated_act_and_hover_taint_the_run() {
+    let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    fixture.browse.set_handoff(HandoffOutcome::Continued);
+    let handoff = || {
+        BrowserRequest::Handoff(HandoffRequest {
+            handle: fixture.handle.clone(),
+            reason: "login".into(),
+            timeout_ms: 1_000,
+            meta: RequestMeta::new(),
+        })
+    };
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Pending,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Continued,
+            ..
+        }))
+    ));
+    fixture.gateway.tainted_runs.clear();
+
+    let act_handle = fixture.handle.clone();
+    let act_digest = fixture.digest;
+    let act = || {
+        BrowserRequest::Act(ActRequest {
+            handle: act_handle.clone(),
+            action: ActAction::Click,
+            reference: "e42".into(),
+            role: Some("button".into()),
+            name: Some("Send".into()),
+            value: None,
+            key: None,
+            page_digest: act_digest,
+            meta: RequestMeta::new(),
+        })
+    };
+    let approval = match fixture.gateway.invoke(&fixture.principal, act()).unwrap() {
+        ToolOutcome::NeedsApproval(approval) => approval,
+        other => panic!("expected act approval, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture
+            .gateway
+            .invoke(&fixture.principal, with_proof(act(), proof)),
+        Ok(ToolOutcome::Action(_))
+    ));
+    assert!(
+        fixture
+            .gateway
+            .tainted_runs
+            .contains(&(fixture.principal.bot_id, fixture.principal.run_id))
+    );
+
+    fixture.gateway.tainted_runs.clear();
+    let handle = fixture.handle.clone();
+    let hover = || {
+        BrowserRequest::Hover(HoverRequest {
+            handle: handle.clone(),
+            reference: "e42".into(),
+            meta: RequestMeta::new(),
+        })
+    };
+    let approval = match fixture.gateway.invoke(&fixture.principal, hover()).unwrap() {
+        ToolOutcome::NeedsApproval(approval) => approval,
+        other => panic!("expected hover approval, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture
+            .gateway
+            .invoke(&fixture.principal, with_proof(hover(), proof)),
+        Ok(ToolOutcome::Action(_))
+    ));
+    assert!(
+        fixture
+            .gateway
+            .tainted_runs
+            .contains(&(fixture.principal.bot_id, fixture.principal.run_id))
+    );
+}
+
+#[test]
 fn authenticated_content_taints_the_run_and_blocks_later_urls() {
     let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
     fixture.browse.set_handoff(HandoffOutcome::Continued);

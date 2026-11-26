@@ -24,26 +24,28 @@ below are open.
   the run, so a later `browser.open` URL is refused with `E_TAINTED_URL` before
   DNS or approval; a handoff also requires the explicit
   `BrowserGrant::allow_authenticated_sessions` decision.
-- **F2 (high) — credential rejection is heuristic.** `browser.act` refuses
-  `fill`/`type` only when the reference/role/name matches a short hint list or
-  the value is 6–8 digits. A password typed into a generically named field, a
-  passphrase, an alphanumeric OTP, or a value sent through `press`/`select`
-  bypasses it. The real fix is field classification from the accessibility
-  tree and keeping all credential entry in `browser.handoff`.
-- **F3 (high) — approval summary omits key and values.** `press` does not show
-  its `key`, and `fill`/`type` show only a truncated value digest, so the human
-  cannot verify the exact keystroke or value. A redacted but reversible preview
-  (or operator-side entry) is required.
+- **F2 (mitigated) — all model-side text entry is refused.** `browser.act`
+  rejects `fill`, `type`, `select`, `drag`, and free-form `press` with
+  `E_HUMAN_INPUT_REQUIRED`; only named navigation keys (`Enter`, `Tab`, arrows,
+  `Escape`) remain. Credentials and page-derived input belong in
+  `browser.handoff`, where the operator types into their own browser.
+- **F3 (fixed) — no typed value reaches the approval summary.** The summary
+  shows a navigation key when one is used and never serializes a `value`. A
+  human verifies credentials by performing them in the handoff surface.
+  Reversible value previews are intentionally not implemented.
+
 - **F4 (fixed) — scroll/hover failures are ambiguous.** Both scroll and hover
   now go through `mutation_failed`: a post-send failure marks the tab `unknown`
   and returns `E_UNKNOWN_RESULT` instead of a plain error.
 - **F5 (fixed) — `fec0::/10` is private.** `classify_v6` now treats deprecated
   IPv6 site-local addresses as private, with tests for both `fec0::1` and a
   non-zero prefix form.
-- **F6 (fixed) — an `open` URL no longer reaches the CLI argv with a secret.**
-  The diagnostic CLI wire refuses `navigate` when the URL carries a query,
-  fragment, userinfo, or encoded `?`, before spawning any process. Plain
-  URLs still work for diagnostics; token-bearing URLs belong on the MCP wire.
+- **F6 (fixed) — the CLI wire accepts only fixed primitives.** It refuses every
+  URL-bearing or free-form call (navigation, waits, typed actions, handoff,
+  capture) before spawn, because `--json` serializes all arguments into the
+  process-visible argv. Waits with `url`/`selector`, token-bearing URLs, and
+  value-bearing fields are all rejected; those operations belong on the MCP
+  wire.
 - **F7 (blocked) — capture tools fail closed.** The gateway does not dispatch
   network/console capture or recording and omits them from its catalog. They
   remain unavailable until the gateway has a locally verifiable sanitizer;
@@ -87,17 +89,20 @@ absent and must be done before any sheep can call `browser.*`:
 6. Enforce egress on the browser cell (proxy/netns), pin the Browse/Chromium
    versions, keep `OPENCODE_BROWSER_TOOLS=plain`, and keep the relay token and
    profile outside every sheep sandbox.
-7. Close F2/F3 credential classification and approval previews, F9 artifact
-   keying, add proven isolation to the real Browse adapter, and verify its wire.
-   Until then capture tools remain unavailable and the crate is not production.
+7. Close F9 artifact keying, add proven isolation to the real Browse adapter,
+   and verify its wire. Capture tools stay unavailable: `capture_outcome`
+   forwards adapter-declared redaction labels without a local verifier, so even
+   if the tool were re-enabled the gateway could not prove that a secret was
+   removed. Never trust those claims.
 
 ## Production labeling
 
 - The merge is **not production**: no composition-root wiring, no real Browse
-  end-to-end validation, and the open gaps above (F1 residual, F2/F3, F9).
-  F2/F3 are high; F1 residual and F9 are medium. F6/F7/F10 are blocked
-  fail-closed. Do not enable it for a real sheep or label the release
-  production until high/medium gaps are closed and this file is updated.
+  end-to-end validation, and the open gaps above (F1 residual, F9).
+  F1 residual and F9 are medium. F2/F3 are mitigated in code, and F6/F7/F10
+  are blocked fail-closed. Do not enable it for a real sheep or label the
+  release production until the remaining gaps are closed and this file is
+  updated.
 
 ## Network egress
 
@@ -113,8 +118,8 @@ absent and must be done before any sheep can call `browser.*`:
 - `allowedOrigins` only limits top-level navigations. **Subresource egress is
   not isolated by this crate**: a page can still fetch a private address from
   the browser. The deployment must force Chrome through a proxy or a network
-  namespace that applies the same allowlist. Until that exists, network and
-  console capture are disabled by coordinator policy until fixed.
+  namespace that applies the same allowlist. Until that exists, capture tools
+  fail closed in the gateway with `Unavailable("capture_disabled")`.
 - A cross-origin redirect is refused when the landing page is observed, but
   Browse may already have fetched one or more intermediate hops (and sent
   cookies to them) before the gateway sees the result. Redirect chains are
@@ -187,8 +192,9 @@ absent and must be done before any sheep can call `browser.*`:
   verified end-to-end. F0 and F1 are partial: the catalog, typed requests,
   policy checks, and offline tests exist, while the real Browse wire, its group
   close, and its cancel/handoff primitives are unverified. Network, console and
-  recording support are unverified and are disabled by coordinator policy until
-  fixed.
+  recording support are unverified and fail closed with
+  `Unavailable("capture_disabled")`; the gateway never trusts adapter-declared
+  redactions.
 - Page metadata (URL, title, digest, text, artifacts) requires the provider
   clearance to cover the profile class for every tool that returns it, not only
   bulk reads; there is no partial redaction mode.

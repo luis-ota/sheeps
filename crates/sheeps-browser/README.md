@@ -30,9 +30,11 @@ Only canonical `browser.*` tools with a typed request:
 
 `browser.status`, `browser.open`, `browser.read`, `browser.find`,
 `browser.screenshot`, `browser.wait`, `browser.scroll`, `browser.hover`,
-`browser.act`, `browser.upload`, `browser.handoff`,
-`browser.capture_network`, `browser.capture_console`, `browser.record`,
-`browser.tabs.close`, `browser.profile.bind`.
+`browser.act`, `browser.upload`, `browser.handoff`, `browser.tabs.close`,
+`browser.profile.bind`. `browser.capture_network`, `browser.capture_console`,
+and `browser.record` are recognized but never dispatched: they fail closed with
+`Unavailable("capture_disabled")` and are omitted from the catalog until a
+local sanitizer exists.
 
 `download` and the pastor lending stub are not part of the catalog: a bot
 cannot turn a page into arbitrary bytes, and lending a profile needs its own
@@ -47,8 +49,8 @@ directly. Reading uses one fixed expression owned by the adapter.
 | Class | Meaning | Examples |
 |---|---|---|
 | `a0` | read/reversible, no notification | status, read, find, screenshot, wait |
-| `a1` | reversible mutation, notified | open, scroll, hover, handoff |
-| `a2` | exact human approval | act, upload, network, console, record |
+| `a1` | reversible mutation, notified | open, handoff |
+| `a2` | exact human approval | scroll, hover, act, upload, network, console, record |
 | `a3` | double confirmation + local step-up | profile.bind |
 
 A gate is bound to `(op_hash, profile, handle, page_digest, policy_version,
