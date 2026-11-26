@@ -1,9 +1,8 @@
 //! Gates: the human decision over an action with an external effect.
 //!
 //! A gate protects structured, mediated actions; it is not a sandbox. `enter`
-//! alone never decides: a decision needs a scope key, and only after the exact
-//! command was fully shown to the human. That fact is a typed proof
-//! ([`CommandEvidence`]), not a boolean anyone can pass.
+//! alone never decides: a decision needs a scope key and a human actor. The
+//! store separately requires render evidence from the trusted view boundary.
 
 use serde::{Deserialize, Serialize};
 
@@ -253,52 +252,6 @@ impl GateState {
     }
 }
 
-/// Proof that the exact command of one approval was fully rendered to the
-/// human. It carries the approval identity and the whole [`ActionCommand`]
-/// (argv, cwd, paths and env refs); the store cross-checks it against the
-/// stored approval before deciding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandEvidence {
-    approval_id: ChatApprovalId,
-    command: ActionCommand,
-}
-
-impl CommandEvidence {
-    /// Built only inside the domain after the view attests that it rendered the
-    /// complete command. The constructor is crate-private.
-    #[cfg(any(test, feature = "chat-view-proof", feature = "test-utils"))]
-    pub(crate) fn shown(approval_id: ChatApprovalId, command: ActionCommand) -> Self {
-        Self {
-            approval_id,
-            command,
-        }
-    }
-
-    /// Production entry point for the chat view crate. It is compiled only when
-    /// that crate explicitly enables `chat-view-proof`; default consumers have
-    /// no public constructor.
-    #[cfg(feature = "chat-view-proof")]
-    pub fn shown_by_view(approval_id: ChatApprovalId, command: ActionCommand) -> Self {
-        Self::shown(approval_id, command)
-    }
-
-    /// Constructor for store integration tests only.
-    #[cfg(feature = "test-utils")]
-    pub fn for_test(approval_id: ChatApprovalId, command: ActionCommand) -> Self {
-        Self::shown(approval_id, command)
-    }
-
-    /// Whether this proof is about exactly this approval and command.
-    pub fn matches(&self, approval: &ChatApproval) -> bool {
-        self.approval_id == approval.id && self.command == approval.command
-    }
-
-    /// The exact command the human saw.
-    pub fn command(&self) -> &ActionCommand {
-        &self.command
-    }
-}
-
 /// Human decision request. One gate per session is visible; the others wait.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatApproval {
@@ -380,18 +333,18 @@ impl ChatApproval {
         self.state == GateState::Pending && now < self.expires_at
     }
 
-    /// Decides with scope. Requires a human, visible command and pending
-    /// request. `once` and `turn` grants are bound to the turn that asked for
-    /// the action; only a `flock` grant may outlive that turn.
+    /// Decides with scope. Requires a human and a pending request. `once` and
+    /// `turn` grants are bound to the turn that asked for the action; only a
+    /// `flock` grant may outlive that turn. The store verifies render evidence
+    /// before calling this transition.
     pub fn approve(
         &mut self,
         grant_id: GrantId,
         scope: DecisionScope,
         actor: &HumanActor,
-        evidence: &CommandEvidence,
         now: Timestamp,
     ) -> Result<Grant, GateError> {
-        self.require_decidable(evidence, actor, now)?;
+        self.require_decidable(actor, now)?;
         if scope != DecisionScope::Once
             && (self.risk_class == RiskClass::Destructive || self.command.kind.is_always_gated())
         {
@@ -430,10 +383,9 @@ impl ChatApproval {
         &mut self,
         actor: &HumanActor,
         reason: Option<String>,
-        evidence: &CommandEvidence,
         now: Timestamp,
     ) -> Result<(), GateError> {
-        self.require_decidable(evidence, actor, now)?;
+        self.require_decidable(actor, now)?;
         self.state = GateState::Denied;
         self.decided_at = Some(now);
         self.decided_by = Some(actor.id.clone());
@@ -462,15 +414,7 @@ impl ChatApproval {
         false
     }
 
-    fn require_decidable(
-        &self,
-        evidence: &CommandEvidence,
-        actor: &HumanActor,
-        now: Timestamp,
-    ) -> Result<(), GateError> {
-        if !evidence.matches(self) {
-            return Err(GateError::CommandNotVisible);
-        }
+    fn require_decidable(&self, actor: &HumanActor, now: Timestamp) -> Result<(), GateError> {
         if actor.id.trim().is_empty() {
             return Err(GateError::NotHuman);
         }
@@ -587,8 +531,6 @@ impl Grant {
 /// Gate decision errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateError {
-    /// The exact command was not proven visible.
-    CommandNotVisible,
     /// A sheep does not decide.
     NotHuman,
     /// A decision already exists.
@@ -610,7 +552,6 @@ pub enum GateError {
 impl std::fmt::Display for GateError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::CommandNotVisible => "the exact command is not visible",
             Self::NotHuman => "only a human can decide",
             Self::AlreadyDecided => "the gate already has a decision",
             Self::Expired => "the gate expired",
@@ -696,10 +637,6 @@ mod tests {
         .unwrap()
     }
 
-    fn evidence(gate: &ChatApproval) -> CommandEvidence {
-        CommandEvidence::shown(gate.id, gate.command.clone())
-    }
-
     /// A reusable scope is allowed for this family and risk, so the turn
     /// binding is the only thing the test exercises.
     fn turn_command() -> ActionCommand {
@@ -710,14 +647,6 @@ mod tests {
             Vec::new(),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn evidence_constructor_is_not_part_of_the_default_public_api() {
-        let source = include_str!("gate.rs");
-        assert!(source.contains("pub(crate) fn shown("));
-        assert!(!source.contains("\n    pub fn shown("));
-        assert!(source.contains("#[cfg(feature = \"chat-view-proof\")]\n    pub fn shown_by_view"));
     }
 
     #[test]
@@ -732,28 +661,14 @@ mod tests {
     }
 
     #[test]
-    fn decision_requires_proven_visibility_and_human() {
+    fn decision_requires_a_human() {
         let human = HumanActor::new("luis");
         let mut gate = approval();
-        let mut changed = command();
-        changed.argv.push("--force".into());
-        let wrong_command = CommandEvidence::shown(gate.id, changed);
-        assert_eq!(
-            gate.approve(
-                GrantId::from_ulid(Ulid::new()),
-                DecisionScope::Once,
-                &human,
-                &wrong_command,
-                Timestamp::from_millis(2_000),
-            ),
-            Err(GateError::CommandNotVisible)
-        );
         assert_eq!(
             gate.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &HumanActor::new(""),
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             ),
             Err(GateError::NotHuman)
@@ -763,7 +678,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .is_ok()
@@ -778,7 +692,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Flock,
                 &HumanActor::new("tester"),
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             ),
             Err(GateError::ReusableScopeForbidden)
@@ -795,7 +708,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .unwrap();
@@ -817,7 +729,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .unwrap();
@@ -851,13 +762,11 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap();
-        let proof = evidence(&unbound);
         assert_eq!(
             unbound.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &proof,
                 now,
             ),
             Err(GateError::TurnRequired)
@@ -878,13 +787,11 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap();
-        let proof = evidence(&bound);
         let mut grant = bound
             .approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &proof,
                 now,
             )
             .unwrap();
@@ -895,28 +802,6 @@ mod tests {
         assert!(grant.is_available(now));
         grant.consume(turn, now).unwrap();
         assert_eq!(grant.used_turn_id, Some(turn));
-    }
-
-    #[test]
-    fn changing_only_env_refs_invalidates_visibility_evidence() {
-        let human = HumanActor::new("luis");
-        let mut gate = approval();
-        let proof = evidence(&gate);
-        let mut changed = gate.command.clone();
-        changed.env_refs.push("DEPLOY_ENV".into());
-        let changed_proof = CommandEvidence::shown(gate.id, changed);
-        assert_eq!(
-            gate.approve(
-                GrantId::from_ulid(Ulid::new()),
-                DecisionScope::Once,
-                &human,
-                &changed_proof,
-                Timestamp::from_millis(2_000),
-            ),
-            Err(GateError::CommandNotVisible)
-        );
-        assert!(proof.matches(&gate));
-        assert_eq!(gate.state, GateState::Pending);
     }
 
     #[test]
@@ -938,13 +823,11 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap();
-        let proof = evidence(&unbound);
         assert_eq!(
             unbound.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Turn,
                 &human,
-                &proof,
                 now,
             ),
             Err(GateError::TurnRequired)
@@ -963,13 +846,11 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap();
-        let proof = evidence(&bound);
         let mut grant = bound
             .approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Turn,
                 &human,
-                &proof,
                 now,
             )
             .unwrap();
@@ -986,11 +867,9 @@ mod tests {
     fn deny_records_reason_and_is_not_cancel() {
         let human = HumanActor::new("luis");
         let mut gate = approval();
-        let proof = evidence(&gate);
         gate.deny(
             &human,
             Some("not this branch".into()),
-            &proof,
             Timestamp::from_millis(2_000),
         )
         .unwrap();
@@ -998,7 +877,7 @@ mod tests {
         assert_eq!(gate.state.word(), "denied");
         assert_eq!(gate.decision_note.as_deref(), Some("not this branch"));
         assert_eq!(
-            gate.deny(&human, None, &proof, Timestamp::from_millis(3_000)),
+            gate.deny(&human, None, Timestamp::from_millis(3_000)),
             Err(GateError::AlreadyDecided)
         );
     }

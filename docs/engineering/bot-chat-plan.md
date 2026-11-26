@@ -80,6 +80,7 @@ Every step after step 2 is recoverable from the store alone. Nothing depends on 
 |---|---|
 | `sheeps` (binary) | chat route, chat widgets, gate widget, palette entries, keymap, terminal guard |
 | `sheeps-core` | `chat` module: queue engine, turn lifecycle, approval engine, policy, reconciler, audit |
+| `sheeps-chat-proof` | sealed render capability and `CommandEvidence`, created only by the trusted gate drawing boundary |
 | `sheeps-herdr` | `ChatAdapter` trait implementation, capability manifest loading, terminal binding, event normalization |
 | `sheeps-store` | migrations, repositories, sequence allocation, event log, backups |
 
@@ -1029,8 +1030,16 @@ Resolution summary:
   shared command semantics reject destructive/executable allowlist rules.
 - The fence refuses shell indirection and attached short-option values, and it
   resolves dangling symlinks before appending missing suffixes.
-- `CommandEvidence` has no default public constructor. The view renders and
-  fit-checks `env_refs` before creating the proof.
+- `CommandEvidence` has no public constructor under any feature. The trusted
+  `sheeps-chat-proof::draw_gate` boundary creates a private render capability
+  only after rendering and fit-checking `env_refs`.
+- Executable identity is an authenticated canonical path, never a basename;
+  relative paths, `/tmp/cat` and symlinked programs fail closed.
+- Program/subcommand/option semantics are shared by fence, risk and rules.
+  Unknown arguments and executable forms such as `git difftool --extcmd`,
+  `cargo test`, `busybox sh` and `find -exec` gate or deny.
+- Evaluation is turn-aware and grant consumption is a single conditional
+  `UPDATE ... RETURNING`. Mediation must use `active_grants_for_turn`.
 - Decision identity comes from `geteuid`; an unavailable identity refuses and
   audits the decision without changing the gate or issuing a grant.
 - Action mediation is still not wired and the live allowlist is still empty.

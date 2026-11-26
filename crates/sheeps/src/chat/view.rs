@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use sheeps_core::chat::{
-    ActionCommand, ActionStatus, ChatApproval, ChatApprovalId, Manifest, Part, QueueState,
-    SessionId, SessionState,
+    ActionStatus, ChatApproval, Manifest, Part, QueueState, SessionId, SessionState,
 };
 
 use sheeps_core::time::Timestamp;
@@ -84,20 +83,7 @@ pub struct RenderMessage {
     pub is_human: bool,
 }
 
-/// Visible gate: replaces the composer.
-///
-/// It carries the typed command, never a proof. The proof is built by `draw`
-/// only when every command line really fits on screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GateView {
-    pub id: ChatApprovalId,
-    pub command: ActionCommand,
-    pub risk: String,
-    pub reason: Option<String>,
-    pub expires_in: String,
-    pub index: u32,
-    pub total: u32,
-}
+pub use sheeps_chat_proof::GateView;
 
 /// Queue row.
 #[derive(Debug, Clone, PartialEq, Eq)]

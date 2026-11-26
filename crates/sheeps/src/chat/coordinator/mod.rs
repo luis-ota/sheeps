@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use sheeps_core::chat::{
     ChatApproval, ChatApprovalId, Fence, FencePolicy, GateState, Manifest, MessageId, Origin, Part,
-    PartId, QueueState, SessionId, SessionState, TurnId,
+    PartId, QueueState, SessionId, SessionState, TrustedExecutables, TurnId,
 };
 use sheeps_core::ports::{Clock, IdGenerator, UlidIdGenerator};
 use sheeps_core::time::Timestamp;
@@ -171,8 +171,10 @@ impl ChatCoordinator {
             .cwd
             .canonicalize()
             .map_err(|error| format!("working directory: {error}"))?;
-        let fence =
-            Fence::new(cwd.display().to_string()).map_err(|error| format!("fence: {error}"))?;
+        let executables = TrustedExecutables::system()
+            .map_err(|error| format!("trusted executables: {error}"))?;
+        let fence = Fence::new(cwd.display().to_string(), executables.clone())
+            .map_err(|error| format!("fence: {error}"))?;
         let actor = real_actor();
         let mut coordinator = Self {
             store,
@@ -185,7 +187,7 @@ impl ChatCoordinator {
             cwd,
             command: options.command,
             adapter_id: options.adapter_id,
-            policy: FencePolicy::restrictive("policy-1"),
+            policy: FencePolicy::restrictive("policy-1", executables),
             fence,
             actor,
             session,

@@ -4,9 +4,8 @@
 //! certifies the path. A gate is decided only when its exact command was
 //! proven visible and the effective uid is available.
 
-use sheeps_core::chat::{
-    ActionCommand, ChatApproval, ChatApprovalId, CommandEvidence, DecisionKey, FenceVerdict,
-};
+use sheeps_chat_proof::CommandEvidence;
+use sheeps_core::chat::{ActionCommand, ChatApproval, ChatApprovalId, DecisionKey, FenceVerdict};
 use sheeps_store::chat_model::{DecideChatApproval, DenyChatApproval};
 
 use super::ChatCoordinator;

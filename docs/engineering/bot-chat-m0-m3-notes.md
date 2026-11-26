@@ -26,23 +26,27 @@ following decisions where the schema could have been read two ways.
   `unknown` and never re-dispatches it. Deadline expiry is a separate sweep.
 - **gates.** Decision keys are `a`, `t`, `f` and `d` only. `enter` has no decision path in the keymap. A decision
   requires a typed `CommandEvidence` carrying the approval id and the whole `ActionCommand` (argv, cwd, paths and
-  env refs); the store compares it with the persisted approval, so changing any field invalidates it. The default
-  core API has no public evidence constructor: only the chat-view feature can create one, after `draw` renders and
-  fit-checks every field, including `env_refs`.
+  env refs); the store compares it with the persisted approval, so changing any field invalidates it.
+  `sheeps-chat-proof` owns the evidence type and its private render capability: only `draw_gate` can create a
+  proof, after it renders and fit-checks every field, including `env_refs`. A compile-fail test verifies that no
+  constructor is public with all features enabled.
 - **grants.** A grant is inserted in the same transaction as the approval and is single-use: `used_at` and
   `used_turn_id` are written by an atomic conditional update before the action is allowed. `once` and `turn` grants
   are bound to the approval turn and unused rows are revoked when that turn closes; only `flock` grants outlive it.
   Reusing a grant is a replay and fails; `active_grants` only returns unused, unrevoked, unexpired rows for an open
-  bound turn or a flock grant.
+  bound turn or a flock grant. Mediation must query `active_grants_for_turn`; `consume_grant_for` uses one
+  conditional `UPDATE ... RETURNING` to filter by turn and consume atomically.
 - **queue barrier.** A pending gate holds the queue and blocks the composer: `gate` outranks `working` in
   `derive_state`, so `claim` and `submit` both stop. After `approve`/`deny` the next tick recomputes the state
   and resumes dispatch of the already queued items. `fail` or `unknown` is written on every post-claim path, so
   an item never stays stuck in `dispatching`.
-- **policy.** The MVP policy has no allowlist entries and no persistent configuration yet. Read is a positive
-  classification from shared program semantics; unknown programs and executable-bearing options fail closed to
-  `Execute` or `Destructive`. Rule validation and risk derivation use the same tables, and a rule cannot match
-  dangerous trailing arguments. The fence refuses opaque shell strings and attached short-option values, and it
-  resolves dangling symlinks before adding a missing suffix.
+- **policy.** The MVP policy has no allowlist entries and no persistent configuration yet. `argv[0]` must be an
+  absolute, non-symlink executable authenticated against canonical trusted paths; basename matches such as
+  `/tmp/cat` or `./cat` never classify risk. The semantic table is compartmentalized by program, subcommand and
+  option. Unknown programs, unknown read arguments and executable-bearing forms fail closed to `Execute` or
+  `Destructive`. Rules are exact and read-only, so they cannot authorize `git difftool --extcmd`, `cargo test`,
+  `rg --pre` or trailing arguments. The fence reuses the same semantics and refuses opaque indirection such as
+  `busybox sh` and `find -exec`. Policy code is split into `fence`, `semantics` and `evaluation` modules.
 - **decision identity.** The actor is the effective uid from `geteuid`, never `$USER`, `/proc` or a placeholder.
   If identity is unavailable, approve/deny fail closed, leave the gate pending and append an `approval.refused`
   audit event with the reason and no actor id.

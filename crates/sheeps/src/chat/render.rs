@@ -165,56 +165,6 @@ fn header_line(active: &ActiveView, plain: bool, compact: bool) -> Line<'static>
     Line::from(Span::styled(text, accent(plain, Color::White)))
 }
 
-/// Every line that carries the exact command, its cwd and its affected paths.
-/// The same text is drawn and checked before a decision is proven possible.
-fn gate_command_lines(gate: &super::view::GateView) -> Vec<String> {
-    let mut lines = vec![
-        format!("$ {}", gate.command.display()),
-        format!(
-            "{} · risk: {} · expires in {}",
-            gate.command.cwd, gate.risk, gate.expires_in
-        ),
-    ];
-    if let Some(reason) = &gate.reason {
-        lines.push(format!("reason: {reason}"));
-    }
-    if !gate.command.paths.is_empty() {
-        lines.push(format!("touches: {}", gate.command.paths.join(", ")));
-    }
-    if !gate.command.env_refs.is_empty() {
-        lines.push(format!("env: {}", gate.command.env_refs.join(", ")));
-    }
-    lines
-}
-
-fn gate_lines(
-    active: &ActiveView,
-    gate: &super::view::GateView,
-    plain: bool,
-) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = gate_command_lines(gate)
-        .into_iter()
-        .enumerate()
-        .map(|(index, text)| {
-            if index == 1 {
-                Line::from(Span::styled(text, muted(plain)))
-            } else {
-                Line::from(text)
-            }
-        })
-        .collect();
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "[a] approve once   [t] this turn   [f] this flock   [d] deny",
-        accent(plain, Color::Yellow),
-    )));
-    lines.push(Line::from(Span::styled(
-        format!("{} · trusted local session, not a sandbox", active.id),
-        muted(plain),
-    )));
-    lines
-}
-
 fn overlay_rect(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
@@ -378,7 +328,7 @@ pub fn draw(
     snapshot: &ChatSnapshot,
     ui: &UiState,
     frame: &mut Frame,
-) -> Option<sheeps_core::chat::CommandEvidence> {
+) -> Option<sheeps_chat_proof::CommandEvidence> {
     let area = frame.area();
     frame.render_widget(Block::default().style(base(ui.plain)), area);
     let wide = ui.sidebar && area.width >= 100;
@@ -433,9 +383,11 @@ pub fn draw(
     }
 
     let compact = main_area.width < 100;
-    let gate_height = snapshot.active.gate.as_ref().map_or(0, |gate| {
-        (gate_lines(&snapshot.active, gate, ui.plain).len() as u16).saturating_add(2)
-    });
+    let gate_height = snapshot
+        .active
+        .gate
+        .as_ref()
+        .map_or(0, sheeps_chat_proof::gate_height);
     let composer_height = if gate_height > 0 {
         8
     } else {
@@ -455,28 +407,6 @@ pub fn draw(
     let timeline_area = chunks[1];
     let input_area = chunks[2];
     let hint_area = chunks[3];
-    // The proof exists only when every command line was drawn whole: the argv,
-    // the cwd, the risk/expiry line, affected paths and environment references.
-    // A truncated line means the human did not see the command, so no decision
-    // is possible.
-    let visible_gate = snapshot.active.gate.as_ref().and_then(|gate| {
-        if ui.mode != Mode::Gate {
-            return None;
-        }
-        let inner_width = usize::from(input_area.width.saturating_sub(2));
-        let inner_height = usize::from(input_area.height.saturating_sub(2));
-        let lines = gate_command_lines(gate);
-        let fits = lines.len() <= inner_height
-            && lines.iter().all(|text| {
-                // `Line::width` is the same width ratatui uses to draw, so a
-                // proof is only emitted for text that really fits whole.
-                !text.chars().any(char::is_control)
-                    && Line::from(text.as_str()).width() <= inner_width
-            });
-        fits.then(|| {
-            sheeps_core::chat::CommandEvidence::shown_by_view(gate.id, gate.command.clone())
-        })
-    });
 
     frame.render_widget(
         Paragraph::new(header_line(&snapshot.active, ui.plain, compact)),
@@ -499,19 +429,17 @@ pub fn draw(
         timeline_area,
     );
 
+    let mut visible_gate = None;
     if let Some(gate) = &snapshot.active.gate {
-        let title = format!(
-            " gate {} · {} · {} · {} of {} ",
-            gate.id, snapshot.active.bot, gate.risk, gate.index, gate.total
-        );
-        frame.render_widget(
-            Paragraph::new(gate_lines(&snapshot.active, gate, ui.plain)).block(
-                Block::bordered()
-                    .title(title)
-                    .border_type(BorderType::Thick),
-            ),
+        let rendered = sheeps_chat_proof::draw_gate(
+            frame,
             input_area,
+            snapshot.active.id,
+            &snapshot.active.bot,
+            gate,
+            ui.plain,
         );
+        visible_gate = (ui.mode == Mode::Gate).then_some(rendered).flatten();
         if let Some(notice) = &ui.notice {
             let notice_area = Rect {
                 x: hint_area.x,

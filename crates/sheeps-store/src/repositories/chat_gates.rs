@@ -361,14 +361,13 @@ impl Store {
         ensure_same_flock(&transaction, &approval, flock_id)?;
         let grant_id = GrantId::from_ulid(Ulid::new());
         let actor = HumanActor::new(decision.decided_by.clone());
+        if !decision.evidence.matches(&approval) {
+            return Err(StoreError::InvalidValue(
+                "the exact command is not visible".to_owned(),
+            ));
+        }
         let grant = approval
-            .approve(
-                grant_id,
-                decision.scope,
-                &actor,
-                &decision.evidence,
-                decision.decided_at,
-            )
+            .approve(grant_id, decision.scope, &actor, decision.decided_at)
             .map_err(gate_error)?;
         persist_decision(&transaction, &approval)?;
         transaction.execute(
@@ -451,13 +450,13 @@ impl Store {
         let mut approval = load_approval(&transaction, decision.approval_id)?;
         ensure_same_flock(&transaction, &approval, flock_id)?;
         let actor = HumanActor::new(decision.decided_by.clone());
+        if !decision.evidence.matches(&approval) {
+            return Err(StoreError::InvalidValue(
+                "the exact command is not visible".to_owned(),
+            ));
+        }
         approval
-            .deny(
-                &actor,
-                decision.note.clone(),
-                &decision.evidence,
-                decision.decided_at,
-            )
+            .deny(&actor, decision.note.clone(), decision.decided_at)
             .map_err(gate_error)?;
         persist_decision(&transaction, &approval)?;
         let seq = next_seq(&transaction, approval.session_id, decision.decided_at)?;
@@ -521,6 +520,41 @@ impl Store {
             .map_err(StoreError::from_sqlite)
     }
 
+    /// Active grants applicable to one specific turn. Mediation must use this
+    /// query rather than the broader diagnostics list.
+    pub fn active_grants_for_turn(
+        &mut self,
+        flock_id: &str,
+        session: SessionId,
+        turn: TurnId,
+        now: Timestamp,
+    ) -> Result<Vec<Grant>, StoreError> {
+        validate_text(flock_id, "flock_id", 128)?;
+        let sql = format!(
+            "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND revoked_at_ms IS NULL
+             AND used_at_ms IS NULL AND expires_at_ms > ?2
+             AND (session_id = ?3 OR scope = 'flock')
+             AND (scope = 'flock' OR turn_id = ?4)
+             AND EXISTS (
+                 SELECT 1 FROM turns WHERE id = ?4
+                 AND state IN ('pending', 'running', 'waiting_human')
+             )
+             ORDER BY issued_at_ms"
+        );
+        let mut statement = self
+            .connection()
+            .prepare(&sql)
+            .map_err(StoreError::from_sqlite)?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![flock_id, ms(now), session.to_string(), turn.to_string()],
+                map_grant,
+            )
+            .map_err(StoreError::from_sqlite)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(StoreError::from_sqlite)
+    }
+
     /// Active (unused, unrevoked, unexpired) grants of a session or flock.
     pub fn active_grants(
         &mut self,
@@ -566,17 +600,31 @@ impl Store {
             .hash()
             .map_err(|_| StoreError::InvalidValue("command hash".to_owned()))?;
         let transaction = self.transaction()?;
-        // Both `once` and `turn` grants are eligible only in the turn they
-        // were bound to. Flock grants are the sole cross-turn scope. The
-        // domain `consume` repeats the binding check after the row is loaded.
+        // One conditional UPDATE ... RETURNING both selects and consumes the
+        // grant. Turn binding, expiry, revocation and single-use are enforced
+        // in the same atomic statement.
         let sql = format!(
-            "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND command_hash = ?2
-             AND revoked_at_ms IS NULL AND used_at_ms IS NULL AND expires_at_ms > ?3
-             AND (session_id = ?4 OR scope = 'flock')
+            "UPDATE grants SET used_at_ms = ?3, used_turn_id = ?5
+             WHERE id = (
+                 SELECT id FROM grants WHERE flock_id = ?1 AND command_hash = ?2
+                 AND revoked_at_ms IS NULL AND used_at_ms IS NULL AND expires_at_ms > ?3
+                 AND (session_id = ?4 OR scope = 'flock')
+                 AND (scope = 'flock' OR turn_id = ?5)
+                 AND EXISTS (
+                     SELECT 1 FROM turns WHERE id = ?5
+                     AND state IN ('pending', 'running', 'waiting_human')
+                 )
+                 ORDER BY issued_at_ms LIMIT 1
+             )
+             AND used_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ?3
              AND (scope = 'flock' OR turn_id = ?5)
-             ORDER BY issued_at_ms LIMIT 1"
+             AND EXISTS (
+                 SELECT 1 FROM turns WHERE id = ?5
+                 AND state IN ('pending', 'running', 'waiting_human')
+             )
+             RETURNING {GRANT_COLUMNS}"
         );
-        let Some(mut record) = super::find_optional(
+        let Some(record) = super::find_optional(
             &transaction,
             &sql,
             &[
@@ -591,17 +639,6 @@ impl Store {
         else {
             return Ok(None);
         };
-        record.consume(turn, now).map_err(gate_error)?;
-        let changed = transaction.execute(
-            "UPDATE grants SET used_at_ms = ?2, used_turn_id = ?3
-             WHERE id = ?1 AND used_at_ms IS NULL AND revoked_at_ms IS NULL
-             AND expires_at_ms > ?2
-             AND (scope = 'flock' OR turn_id = ?3)",
-            rusqlite::params![record.id.to_string(), ms(now), turn.to_string()],
-        )?;
-        if changed != 1 {
-            return Ok(None);
-        }
         append_audit(
             &transaction,
             format!("aud_{}", Ulid::new()),

@@ -2,12 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use sheeps_chat_proof::{CommandEvidence, GateView, draw_gate};
 use sheeps_core::chat::{
     AckEvidence, AckKind, ActionCommand, ActionKind, AdapterError, AdapterErrorClass,
-    AdapterHealth, AdapterObservation, ChatAdapter, ChatApproval, ChatApprovalId, CommandEvidence,
-    DecisionKey, DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, Manifest, MessageId,
-    Origin, Part, PartId, QueueItemId, RequestedAction, RiskClass, SessionId, SessionState,
-    TerminalBinding, TurnState,
+    AdapterHealth, AdapterObservation, ChatAdapter, ChatApproval, ChatApprovalId, DecisionKey,
+    DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, Manifest, MessageId, Origin, Part,
+    PartId, QueueItemId, RequestedAction, RiskClass, SessionId, SessionState, TerminalBinding,
+    TurnState,
 };
 use sheeps_core::time::Timestamp;
 use sheeps_store::Store;
@@ -103,6 +104,34 @@ impl ChatAdapter for FakeAdapter {
         self.state.lock().unwrap().action_polls += 1;
         Vec::new()
     }
+}
+
+fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
+    let gate = GateView {
+        id: approval.id,
+        command: approval.command.clone(),
+        risk: approval.risk_class.word().to_owned(),
+        reason: approval.reason.clone(),
+        expires_in: "10m".into(),
+        index: 1,
+        total: 1,
+    };
+    let backend = ratatui::backend::TestBackend::new(120, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let mut evidence = None;
+    terminal
+        .draw(|frame| {
+            evidence = draw_gate(
+                frame,
+                frame.area(),
+                approval.session_id,
+                "mimosa",
+                &gate,
+                true,
+            );
+        })
+        .unwrap();
+    evidence.expect("the complete gate fits the test backend")
 }
 
 fn seed_queued(store: &mut Store, session: SessionId, now: Timestamp) {
@@ -258,13 +287,13 @@ fn unavailable_identity_refuses_gate_decisions_without_a_grant() {
         .store
         .request_chat_approval(
             NewChatApproval {
-                approval,
+                approval: approval.clone(),
                 flock_id: "flock_test".into(),
             },
             now,
         )
         .unwrap();
-    let proof = CommandEvidence::shown_by_view(approval_id, command);
+    let proof = render_evidence(&approval);
     coordinator.actor = Err("effective uid unavailable");
 
     for key in [DecisionKey::ApproveOnce, DecisionKey::Deny] {

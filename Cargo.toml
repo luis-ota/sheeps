@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/sheeps",
     "crates/sheeps-browser",
+    "crates/sheeps-chat-proof",
     "crates/sheeps-core",
     "crates/sheeps-herdr",
     "crates/sheeps-server",
@@ -22,6 +23,7 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 # Crates internos — composition root fica no binário `sheeps`;
 # sheeps-core NÃO depende de sheeps-herdr nem de sheeps-store.
+sheeps-chat-proof = { path = "crates/sheeps-chat-proof" }
 sheeps-core = { path = "crates/sheeps-core" }
 sheeps-herdr = { path = "crates/sheeps-herdr" }
 sheeps-store = { path = "crates/sheeps-store" }

@@ -1,0 +1,223 @@
+//! Filesystem fence and path resolution.
+
+use std::path::{Component, Path, PathBuf};
+
+use crate::chat::gate::ActionCommand;
+use crate::error::{DomainError, DomainResult};
+
+use super::semantics::TrustedExecutables;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FenceVerdict {
+    Inside,
+    Outside,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fence {
+    root: PathBuf,
+    root_display: String,
+    executables: TrustedExecutables,
+}
+
+const NON_PATH_REF_KINDS: &[&str] = &[
+    "branch", "env", "host", "url", "ref", "commit", "tag", "sha", "command",
+];
+
+impl Fence {
+    pub fn new(root: impl Into<String>, executables: TrustedExecutables) -> DomainResult<Self> {
+        let raw = root.into();
+        let path = Path::new(&raw);
+        if raw.is_empty()
+            || raw.contains('\0')
+            || !path.is_absolute()
+            || path.components().any(|part| part == Component::ParentDir)
+        {
+            return Err(DomainError::invalid_value("fence root"));
+        }
+        let canonical =
+            std::fs::canonicalize(path).map_err(|_| DomainError::invalid_value("fence root"))?;
+        let root_display = canonical.to_string_lossy().into_owned();
+        Ok(Self {
+            root: canonical,
+            root_display,
+            executables,
+        })
+    }
+
+    pub fn root(&self) -> &str {
+        &self.root_display
+    }
+
+    pub fn check(&self, command: &ActionCommand) -> FenceVerdict {
+        let cwd = Path::new(&command.cwd);
+        if command.cwd.is_empty()
+            || command.cwd.contains('\0')
+            || !cwd.is_absolute()
+            || cwd.components().any(|part| part == Component::ParentDir)
+        {
+            return FenceVerdict::Outside;
+        }
+        let Ok(cwd) = std::fs::canonicalize(cwd) else {
+            return FenceVerdict::Outside;
+        };
+        if !cwd.starts_with(&self.root) {
+            return FenceVerdict::Outside;
+        }
+        let Some(program) = command
+            .argv
+            .first()
+            .and_then(|argv0| self.executables.resolve(argv0))
+        else {
+            return FenceVerdict::Outside;
+        };
+        // Opaque executable programs can hide effects that argv cannot prove.
+        // This includes shells, busybox applets, find -exec, interpreters and
+        // wrappers such as env/sudo/xargs.
+        if program.semantics.executable {
+            return FenceVerdict::Outside;
+        }
+        for token in command.argv.iter().skip(1) {
+            if has_attached_short_options(token) {
+                return FenceVerdict::Outside;
+            }
+            let Some(candidate) = argv_path(token) else {
+                continue;
+            };
+            let Some(resolved) = resolve_from(&cwd, candidate) else {
+                return FenceVerdict::Outside;
+            };
+            if !resolved.starts_with(&self.root) {
+                return FenceVerdict::Outside;
+            }
+        }
+        for raw in &command.paths {
+            let Some(candidate) = path_ref_value(raw) else {
+                continue;
+            };
+            let Some(resolved) = resolve_from(&cwd, candidate) else {
+                return FenceVerdict::Outside;
+            };
+            if !resolved.starts_with(&self.root) {
+                return FenceVerdict::Outside;
+            }
+        }
+        FenceVerdict::Inside
+    }
+}
+
+fn argv_path(token: &str) -> Option<&str> {
+    if token.is_empty() || token == "-" || token.contains("://") {
+        return None;
+    }
+    let candidate = if let Some((flags, value)) = token.split_once('=') {
+        if flags.starts_with('-') { value } else { token }
+    } else {
+        token
+    };
+    looks_like_path(candidate).then_some(candidate)
+}
+
+fn has_attached_short_options(token: &str) -> bool {
+    token
+        .strip_prefix('-')
+        .is_some_and(|flags| !flags.starts_with('-') && flags.chars().count() > 1)
+}
+
+fn path_ref_value(raw: &str) -> Option<&str> {
+    let (kind, value) = match raw.split_once(':') {
+        Some((kind, value)) => (kind, value),
+        None => ("", raw),
+    };
+    if NON_PATH_REF_KINDS.contains(&kind) {
+        return None;
+    }
+    looks_like_path(value).then_some(value)
+}
+
+fn looks_like_path(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('-')
+}
+
+fn resolve_from(base: &Path, raw: &str) -> Option<PathBuf> {
+    if raw.contains('\0') {
+        return None;
+    }
+    let candidate = Path::new(raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base.join(candidate)
+    };
+    resolve_path(joined, 0)
+}
+
+fn path_parts(path: &Path) -> Vec<std::ffi::OsString> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(std::ffi::OsString::from("..")),
+            Component::RootDir => Some(std::ffi::OsString::from("/")),
+            Component::Prefix(prefix) => Some(prefix.as_os_str().to_os_string()),
+            Component::CurDir => None,
+        })
+        .collect()
+}
+
+fn push_resolved_part(resolved: &mut PathBuf, part: std::ffi::OsString) -> Option<()> {
+    if part.as_os_str() == std::ffi::OsStr::new("..") {
+        if !resolved.pop() {
+            return None;
+        }
+    } else if part.as_os_str() == std::ffi::OsStr::new("/") {
+        resolved.push(Path::new("/"));
+    } else {
+        resolved.push(part);
+    }
+    Some(())
+}
+
+fn resolve_path(path: PathBuf, links: usize) -> Option<PathBuf> {
+    resolve_pending(path_parts(&path).into(), PathBuf::new(), links)
+}
+
+fn resolve_pending(
+    mut pending: std::collections::VecDeque<std::ffi::OsString>,
+    mut resolved: PathBuf,
+    links: usize,
+) -> Option<PathBuf> {
+    if links > 40 {
+        return None;
+    }
+    while let Some(part) = pending.pop_front() {
+        push_resolved_part(&mut resolved, part)?;
+        match std::fs::symlink_metadata(&resolved) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&resolved).ok()?;
+                resolved.pop();
+                for component in path_parts(&target).into_iter().rev() {
+                    pending.push_front(component);
+                }
+                return resolve_pending(pending, resolved, links + 1);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if pending
+                    .iter()
+                    .any(|part| part.as_os_str() == std::ffi::OsStr::new(".."))
+                {
+                    return None;
+                }
+                for remaining in pending {
+                    push_resolved_part(&mut resolved, remaining)?;
+                }
+                return Some(resolved);
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(resolved)
+}
+
+#[cfg(test)]
+mod tests;

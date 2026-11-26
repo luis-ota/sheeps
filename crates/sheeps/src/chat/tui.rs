@@ -7,7 +7,8 @@ use base64::Engine;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use sheeps_core::chat::{CommandEvidence, DecisionKey, SessionId};
+use sheeps_chat_proof::CommandEvidence;
+use sheeps_core::chat::{DecisionKey, SessionId};
 
 use super::coordinator::{ChatCoordinator, SubmitResult};
 use super::keys::{ComposerAction, Mode, UiAction, edit_composer, map_key};
