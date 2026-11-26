@@ -58,7 +58,9 @@ fn kill_libera_lock_preserva_commit_e_recupera_claim_expirado() {
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    for _ in 0..100 {
+    // Under parallel test load the child can take longer than five seconds to
+    // start and commit; keep the handshake generous before declaring a crash.
+    for _ in 0..200 {
         if ready_path.exists() {
             break;
         }

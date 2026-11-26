@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+use crate::accounts::{AccountsCommand, PoolsCommand};
+
 /// Control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
 #[command(
@@ -55,6 +57,10 @@ pub enum Command {
     },
     /// print a basic environment diagnostic
     Doctor,
+    /// manage nonsecret codex/openai account enrollments and capacity routing
+    Accounts(AccountsCommand),
+    /// inspect account pools and coordinated capacity waits
+    Pools(PoolsCommand),
     /// open the interactive TUI (the default when no subcommand is given)
     Tui {
         /// plain text: disables color, animation and unicode ornaments
@@ -158,6 +164,8 @@ mod tests {
             "init",
             "onboarding",
             "doctor",
+            "accounts",
+            "pools",
             "tui",
             "chat",
             "bench",
