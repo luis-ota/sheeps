@@ -1,0 +1,9 @@
+error[E0451]: fields `approval_id` and `command` of struct `RenderCapability` are private
+  --> tests/compile_fail/render_capability_private.rs:16:9
+   |
+15 |     let _ = RenderCapability {
+   |             ---------------- in this type
+16 |         approval_id,
+   |         ^^^^^^^^^^^ private field
+17 |         command,
+   |         ^^^^^^^ private field

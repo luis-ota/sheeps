@@ -430,6 +430,106 @@ fn gate_approval_issues_grant_and_chained_audit() {
 }
 
 #[test]
+fn typed_actor_names_cannot_approve_or_deny_a_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let item = submit(&mut store, session, "push", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let turn = turn_for(&mut store, session, item, 4);
+    // A turn-bound gate, so a `once` approval is otherwise valid: any refusal
+    // below comes from the actor check, not from the scope rules.
+    let command = ActionCommand::new(
+        ActionKind::Push,
+        vec!["git".into(), "push".into(), "origin".into(), "fix".into()],
+        "/repo",
+        vec!["branch:fix".into()],
+    )
+    .unwrap();
+    let approval = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session,
+        Some(turn),
+        command,
+        RiskClass::Network,
+        None,
+        "policy-1",
+        ts(5),
+        600_000,
+    )
+    .unwrap();
+    let approval_id = approval.id;
+    let stored = store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(5),
+        )
+        .unwrap();
+
+    // Typed names and a neighbouring uid are never the authenticated actor.
+    let neighbour_uid = format!(
+        "uid:{}",
+        rustix::process::geteuid().as_raw().wrapping_add(1)
+    );
+    for typed in ["luis", "human", neighbour_uid.as_str()] {
+        let approved = store.approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Once,
+                decided_by: typed.to_owned(),
+                evidence: render_evidence(&stored),
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        );
+        assert!(approved.is_err(), "approve accepted typed actor {typed:?}");
+        let denied = store.deny_chat_gate(
+            DenyChatApproval {
+                approval_id,
+                decided_by: typed.to_owned(),
+                evidence: render_evidence(&stored),
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        );
+        assert!(denied.is_err(), "deny accepted typed actor {typed:?}");
+    }
+    // A refused decision leaves the gate pending and issues no grant.
+    assert_eq!(store.pending_chat_approvals(session).unwrap().len(), 1);
+    assert!(
+        store
+            .active_grants("test-flock", Some(session), ts(4))
+            .unwrap()
+            .is_empty()
+    );
+
+    // The authenticated uid still decides normally.
+    let outcome = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Once,
+                decided_by: actor(),
+                evidence: render_evidence(&stored),
+                note: None,
+                decided_at: ts(7),
+            },
+            "test-flock",
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.approval.state,
+        sheeps_core::chat::GateState::Approved
+    );
+    assert!(outcome.grant.is_some());
+}
+
+#[test]
 fn gate_denied_without_grant_and_gate_expired() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);

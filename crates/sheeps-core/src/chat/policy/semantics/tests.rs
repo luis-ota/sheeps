@@ -209,3 +209,97 @@ fn destructive_examples_fail_closed() {
         );
     }
 }
+
+/// Production source of the policy modules, read at compile time so the drift
+/// guard below inspects the code that actually ships.
+const SEMANTICS_SOURCE: &str = include_str!("../semantics.rs");
+const EVALUATION_SOURCE: &str = include_str!("../evaluation.rs");
+
+fn production_part(source: &str) -> &str {
+    let marker = "#[cfg(test)]\nmod tests;";
+    &source[..source.find(marker).expect("test module marker")]
+}
+
+fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source.find(signature).expect("function signature");
+    let rest = &source[start..];
+    let end = rest.find("\n}\n").expect("function end");
+    &rest[..end]
+}
+
+#[test]
+fn risk_and_rule_validation_share_one_source_of_truth() {
+    // Behavioural: every program in the table and every destructive verb, in
+    // each spelling the classifier understands, is seen as destructive by the
+    // risk derivation AND by the rule validator. A divergent copy of either
+    // table would make one of these assertions fail for some entry.
+    let names: Vec<&str> = PROGRAM_SEMANTICS
+        .iter()
+        .map(|program| program.name)
+        .collect();
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "duplicate program name");
+    let (trust, _directory, root) = trusted(&names);
+    for semantics in PROGRAM_SEMANTICS {
+        // `PROGRAM_SEMANTICS` is a const, so compare by value, not address.
+        let found = semantics_by_name(semantics.name).expect("program by name");
+        assert_eq!(found, semantics);
+        let program = root.join(semantics.name).display().to_string();
+        for verb in DESTRUCTIVE_VERBS {
+            for token in [(*verb).to_owned(), format!("--{verb}"), format!("{verb}=x")] {
+                assert!(token_is_destructive(&token), "{token}");
+                let argv = vec![program.clone(), token.clone()];
+                assert_eq!(
+                    derive_risk(&argv, RiskClass::Read, &trust),
+                    RiskClass::Destructive,
+                    "risk: {} {token}",
+                    semantics.name
+                );
+                assert!(
+                    argv_has_forbidden_rule_semantics(&argv, &trust),
+                    "rule: {} {token}",
+                    semantics.name
+                );
+            }
+        }
+    }
+
+    // Structural: both consumers reach the tables only through the shared
+    // helpers, so a new hand-written list cannot silently fork the policy.
+    let production = production_part(SEMANTICS_SOURCE);
+    assert_eq!(
+        production.matches("DESTRUCTIVE_VERBS").count(),
+        2,
+        "DESTRUCTIVE_VERBS must be defined once and read only by token_is_destructive"
+    );
+    assert_eq!(
+        production.matches("PROGRAM_SEMANTICS").count(),
+        3,
+        "PROGRAM_SEMANTICS must be defined once and read by resolve and semantics_by_name"
+    );
+    let risk = function_body(production, "pub fn derive_risk(");
+    let rules = function_body(
+        production,
+        "pub(crate) fn argv_has_forbidden_rule_semantics(",
+    );
+    for body in [risk, rules] {
+        assert!(body.contains("token_is_destructive("));
+        assert!(body.contains("trust.resolve("));
+        assert!(!body.contains("DESTRUCTIVE_VERBS"));
+        assert!(!body.contains("PROGRAM_SEMANTICS"));
+    }
+    let verbs_helper = function_body(production, "fn token_is_destructive(");
+    assert!(verbs_helper.contains("DESTRUCTIVE_VERBS"));
+
+    // Rule validation and matching both go through the same validator.
+    let evaluation = production_part(EVALUATION_SOURCE);
+    assert_eq!(
+        evaluation
+            .matches("argv_has_forbidden_rule_semantics(")
+            .count(),
+        2,
+        "CommandRule::validate and CommandRule::matches must share one check"
+    );
+}
