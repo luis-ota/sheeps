@@ -190,10 +190,7 @@ pub(crate) fn chain_ok_against(
         }
         previous = hash;
     }
-    if anchor.is_some_and(|anchor| anchor != previous) {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(!anchor.is_some_and(|anchor| anchor != previous))
 }
 
 /// Returns the current audit head hash, suitable for storing as an external
