@@ -92,8 +92,20 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn connection(&self) -> &Connection {
+    /// Read access to the single writer connection.
+    ///
+    /// Adapters that run inside the coordinator process (the HTTP edge, the
+    /// autonomy worker and the `StorePort` adapter) must use this connection.
+    /// Opening a second connection to the same file would create a second
+    /// writer and defeat the writer lock held by this handle.
+    pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// Mutable access to the single writer connection, for in-process
+    /// adapters that own a transaction through it.
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.connection
     }
 
     pub(crate) fn transaction(&mut self) -> Result<rusqlite::Transaction<'_>, StoreError> {

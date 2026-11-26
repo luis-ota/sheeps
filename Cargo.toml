@@ -27,6 +27,7 @@ unsafe_code = "forbid"
 sheeps-chat-proof = { path = "crates/sheeps-chat-proof" }
 sheeps-core = { path = "crates/sheeps-core" }
 sheeps-herdr = { path = "crates/sheeps-herdr" }
+sheeps-server = { path = "crates/sheeps-server" }
 sheeps-store = { path = "crates/sheeps-store" }
 
 # CLI e runtime

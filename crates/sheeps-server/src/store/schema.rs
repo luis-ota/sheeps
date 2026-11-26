@@ -1,11 +1,12 @@
-//! Durable schema of the automation edge prototype.
+//! Durable schema of the automation edge.
 //!
 //! The tables use the domain prefix (`webhook_deliveries`, `work_items`,
-//! `schedule_occurrences`, `wake_requests`, `automation_*`) and live in a
-//! separate automation database. This crate is not integrable with the
-//! coordinator yet: `ServerStore` refuses the coordinator's `state.sqlite3`
-//! so it cannot become a second writer. The schema is idempotent for repeated
-//! prototype startup.
+//! `schedule_occurrences`, `wake_requests`, `automation_*`) and live in the
+//! canonical coordinator database through migration 0008 of `sheeps-store`.
+//! This in-memory copy is used only by the edge's contract tests; production
+//! startup applies the migration once on the single writer connection. The
+//! domain tables (`runs`, `approvals`, `outbox`, `audit_events`) are never
+//! duplicated here.
 
 pub(crate) const SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;

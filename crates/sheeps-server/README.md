@@ -1,11 +1,14 @@
 # sheeps-server
 
-Sheeps HTTP edge and autonomy runtime, shipped here as an isolated prototype.
+Sheeps HTTP edge and autonomy runtime, wired into the coordinator composition root.
 
-> **Not integrable yet.** This crate opens its own `automation.sqlite3` and
-> refuses the coordinator's `state.sqlite3`, so it cannot become a second
-> writer on the coordinator store. Production integration must replace this
-> store and run creation with `StorePort`/`DomainService` adapters.
+The crate contains no file-opening constructor. The composition root lends it
+the canonical store's single writer connection through `EdgeBackend`; the edge
+schema is migration 0008 of `sheeps-store`, so there is no `automation.sqlite3`
+and no second writer. Runs and attempts are created only through
+`CoordinatorApi`, implemented in the composition root with
+`sheeps_core::DomainService` + `sheeps_store::DomainStore` (`StorePort`) on the
+canonical `runs`, `outbox` and `audit_events` tables.
 
 ## What goes in
 
@@ -17,8 +20,9 @@ Sheeps HTTP edge and autonomy runtime, shipped here as an isolated prototype.
 | queue/claim | `store::queue` | `work_items` per workspace, lease, fencing token, recovery |
 | schedule | `cron`, `store::schedule` | `(schedule_id, scheduled_for)` ledger, explicit catch-up and overlap |
 | wakes | `store::wake` | durable event per workspace, coalescing with cursor + count |
-| approvals | `store::approvals` | exact digest, TTL, ordering, first decision wins, human-only |
-| audit | `store::audit` | append-only, hash-chained; external head anchor required to detect tail truncation |
+| gates | `store::approvals` | exact digest, TTL, ordering, first decision wins, human-only |
+| edge audit | `store::audit` | append-only, hash-chained edge projection |
+| canonical domain | `runtime::CoordinatorApi` | run/attempt/approval/outbox/audit via `StorePort` in the composition root |
 | runtime | `runtime`, `worker` | persisted coordinator identities + `RuntimePort` with typed `argv`; no shell |
 
 ## Tested guarantees
@@ -39,24 +43,24 @@ Sheeps HTTP edge and autonomy runtime, shipped here as an isolated prototype.
 ## Limits of this lean edge
 
 - Five-field cron in `UTC` only; IANA timezones stay in the calendar adapter.
-- Tokens, hooks, automations and sheep come from the in-memory composition;
-  secrets are references (`SecretValue`) and are never persisted.
+- Tokens, hooks, automations and sheep come from the composition's in-memory
+  configuration; secrets are references (`SecretValue`) and are never persisted.
 - The gate decision route is loopback-only, without `Authorization`, and is
-  disabled outside local mode.
+  disabled unless the composition root enables it explicitly.
 - `ListenerPolicy::LoopbackOnly` refuses a non-loopback bind. Exposing the
   listener requires `ListenerPolicy::OperatorToken`; signed hook ingress keeps
   its HMAC, while remote management routes require the operator bearer token.
 - `Debug` for HTTP headers redacts credentials/signatures and request bodies are
   shown only as lengths.
-- Audit completeness needs an external anchor: `audit_head_hash()` must be
+- Edge audit completeness needs an external anchor: `audit_head_hash()` must be
   stored outside the database and later checked with `audit_chain_ok_against`.
 - There is no SSE at this stage; event reads use `GET /v1/events?after=N`.
-- The schema uses its own prefix and is idempotent, in a separate
-  `automation.sqlite3`; opening `state.sqlite3` is rejected.
+- Action mediation, tool allowlists, Browser and WebTools are not wired here.
 
 ## Tests
 
 ```bash
 cargo test -p sheeps-server
+cargo test -p sheeps --bin sheeps
 cargo clippy --workspace --all-targets -- -D warnings
 ```

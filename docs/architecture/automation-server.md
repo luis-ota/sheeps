@@ -176,7 +176,7 @@ The HTTP edge and the autonomy runtime share the coordinator's store and service
 
 - `sheep server start` starts the coordinator with the server edge and autonomy runtime enabled. If another coordinator owns the state directory, it fails with `E_STATE_LOCKED`.
 - `sheep serve` without the server command keeps the coordinator local-only; autonomy can still be enabled for cron and event wakes. A `--server` alias on `sheep serve` is an open implementation detail, not a second mode.
-- Proposed crate layout, not implemented: `crates/sheeps-server` as a transport and runtime adapter that depends on `sheeps-core`, with a `CoordinatorApi` trait implemented by the composition root. `sheeps-core` stays independent of `sheeps-herdr` and `sheeps-store`.
+- `crates/sheeps-server` is a transport and runtime adapter that depends on `sheeps-core` only. Its `CoordinatorApi` is implemented by the composition root (`crates/sheeps/src/automation.rs`) with `sheeps_core::DomainService` over `sheeps_store::DomainStore` (`StorePort`). `sheeps-core` stays independent of `sheeps-herdr` and `sheeps-store`. The edge runs on the canonical writer connection through `EdgeBackend`: no `automation.sqlite3` and no second writer. The listener is off by default and a non-loopback bind requires an operator token.
 - For v1, co-location is mandatory. Splitting the HTTP edge into another host is allowed later only behind the private coordinator socket; it never gets a second writable store.
 
 ### 2.4 Single-writer rule

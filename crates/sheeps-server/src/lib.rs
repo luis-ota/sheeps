@@ -16,16 +16,17 @@
 //!   structured `argv`. There is no shell, `sh -c`, host file read or raw `hc`
 //!   client in this crate.
 //!
-//! **Prototype boundary:** this crate is intentionally isolated and is not yet
-//! integrable with the coordinator. It opens its own automation database and
-//! refuses the coordinator's `state.sqlite3`; it never creates a second writer
-//! on the coordinator store. Production integration must replace the store and
-//! run creation with `StorePort`/`DomainService` adapters instead of weakening
-//! this guard.
+//! **Integration boundary:** the edge is an in-process adapter of the
+//! coordinator. It runs its SQL on the canonical store's single writer
+//! connection through [`store::EdgeBackend`], supplied by the composition root;
+//! it never opens `automation.sqlite3` and never creates a second writer.
+//! Domain runs, attempts, approvals, outbox and audit are created by
+//! [`CoordinatorApi`] over `sheeps_core::DomainService` and `StorePort` on the
+//! canonical store. The listener is configurable and authenticated, and stays
+//! disabled by default in the composition root.
 //!
-//! Everything is isolated: the edge uses one write connection and
-//! `BEGIN IMMEDIATE` transactions in its prototype database. The schema is
-//! idempotent and lives in a separate `automation.sqlite3`.
+//! All edge decisions (`delivery` + `work_item` + `audit`) use one
+//! `BEGIN IMMEDIATE` transaction on that connection.
 
 pub mod auth;
 pub mod automation;
@@ -47,5 +48,5 @@ pub use runtime::{
     CoordinatorApi, Fence, PersistedRun, RuntimePortInvoker, SheepRegistry, SheepSpec,
 };
 pub use server::{ListenerPolicy, ServerConfig, ServerState, WebhookReceipt, serve};
-pub use store::ServerStore;
+pub use store::{EdgeBackend, ServerStore};
 pub use worker::TickReport;

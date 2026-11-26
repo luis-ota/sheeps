@@ -153,36 +153,41 @@ fn transient_failure_requeues_and_keeps_the_item() {
 }
 
 #[test]
-fn queue_survives_reopen_and_keeps_fence() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("automation.sqlite3");
-    let id = {
-        let mut store = sheeps_server::ServerStore::open(&path).unwrap();
-        let outcome = queue::enqueue(
-            &mut store,
-            NewWorkItem {
-                workspace_id: "ws",
-                automation_id: "auto",
-                kind: "manual",
-                priority: 1,
-                dedupe_key: "durable",
-                available_at_ms: 100,
-                start_deadline_at_ms: Some(200_000),
-                deadline_at_ms: None,
-                max_attempts: 2,
-                payload: &serde_json::json!({"ok": true}),
-                now_ms: 100,
-            },
-        )
-        .unwrap();
-        outcome.id().to_owned()
-    };
-    let mut store = sheeps_server::ServerStore::open(&path).unwrap();
+fn queue_keeps_fence_after_lease_recovery() {
+    let mut store = sheeps_server::ServerStore::open_memory().unwrap();
+    // The start deadline must still be in the future when the recovered item
+    // is claimed again; a queued item past its deadline fails with
+    // `queue_timeout` instead of being claimed.
+    let outcome = queue::enqueue(
+        &mut store,
+        NewWorkItem {
+            workspace_id: "ws",
+            automation_id: "auto",
+            kind: "manual",
+            priority: 1,
+            dedupe_key: "durable",
+            available_at_ms: 100,
+            start_deadline_at_ms: Some(1_000_000),
+            deadline_at_ms: None,
+            max_attempts: 2,
+            payload: &serde_json::json!({"ok": true}),
+            now_ms: 100,
+        },
+    )
+    .unwrap();
+    let id = outcome.id().to_owned();
     let claimed = queue::claim(&mut store, "worker", 110, 30_000)
         .unwrap()
         .unwrap();
     assert_eq!(claimed.item.work_item_id, id);
     assert_eq!(claimed.fencing_token, 1);
+
+    queue::recover_expired(&mut store, 200_000).unwrap();
+    let recovered = queue::claim(&mut store, "worker-2", 200_001, 30_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.item.work_item_id, id);
+    assert_eq!(recovered.fencing_token, 2);
     assert_eq!(store.count(Table::WorkItems).unwrap(), 1);
 }
 

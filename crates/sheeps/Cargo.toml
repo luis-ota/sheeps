@@ -14,11 +14,13 @@ path = "src/main.rs"
 sheeps-chat-proof = { workspace = true, features = ["render"] }
 sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
+sheeps-server = { workspace = true }
 sheeps-store = { workspace = true }
 base64 = "0.22"
 clap = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 ratatui = { workspace = true }
+rusqlite = { workspace = true }
 crossterm = { workspace = true, features = ["bracketed-paste"] }
 vt100 = { workspace = true }
 directories = { workspace = true }

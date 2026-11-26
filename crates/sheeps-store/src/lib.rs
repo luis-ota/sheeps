@@ -9,6 +9,7 @@ pub mod account_model;
 pub mod backup;
 pub mod chat_model;
 pub mod connection;
+pub mod domain_port;
 pub mod error;
 pub mod health;
 pub mod idempotency;
@@ -23,6 +24,7 @@ pub mod writer;
 
 pub use account_model::*;
 pub use chat_model::*;
+pub use domain_port::DomainStore;
 pub use error::StoreError;
 pub use health::HealthReport;
 pub use memory::{DEFAULT_CORE_BUDGET_TOKENS, MemoryProjectionReport};

@@ -5,6 +5,7 @@
 //! docs/engineering/foundation.md and docs/architecture/target.md.
 
 mod accounts;
+mod automation;
 mod chat;
 mod cli;
 mod onboarding;
@@ -191,6 +192,17 @@ async fn main() -> ExitCode {
                 }
             }
         }
+        Some(Command::Server {
+            enable,
+            bind,
+            tick_ms,
+        }) => match automation::run_cli(enable, bind, tick_ms).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("🐑 {}", crate::sanitize::text(&message));
+                ExitCode::from(2)
+            }
+        },
         Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain)).await,
     }
 }

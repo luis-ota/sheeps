@@ -160,6 +160,17 @@ impl ServerState {
         self.store.lock().map_err(|_| ServerError::Unavailable)
     }
 
+    /// Runs an operation on the single writer connection.
+    ///
+    /// The composition root uses this boundary for its `CoordinatorApi`: the
+    /// domain service opens a `StorePort` transaction on the very connection
+    /// that owns the edge tables, so run creation and edge state share one
+    /// commit path.
+    pub fn with_store<R>(&self, operation: impl FnOnce(&mut ServerStore) -> R) -> R {
+        let mut store = self.store.lock().expect("edge store lock poisoned");
+        operation(&mut store)
+    }
+
     /// Webhook acceptance: verification, JSON, idempotency and commit.
     pub fn accept_webhook(
         &self,
