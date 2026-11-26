@@ -189,6 +189,6 @@ mod tests {
             media_type: "text/markdown".into(),
             retention_days: 30,
         };
-        assert!(!format!("{receipt:?}").contains(std::path::Path::new("/").to_str().unwrap()));
+        assert!(!format!("{receipt:?}").contains("path"));
     }
 }

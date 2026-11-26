@@ -81,7 +81,7 @@ impl FixedClock {
 
 impl Default for FixedClock {
     fn default() -> Self {
-        Self::new()
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(NOW)))
     }
 }
 
@@ -134,7 +134,7 @@ fn firecrawl(server: &MockServer) -> FirecrawlClient {
     .unwrap()
 }
 
-fn gateway(
+fn build_gateway(
     exa: ExaClient,
     firecrawl: FirecrawlClient,
     audit: Arc<Audit>,
@@ -232,7 +232,7 @@ async fn exa_search_uses_fake_http_settles_cost_and_audits_only_hashes() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -277,7 +277,7 @@ async fn search_cache_hit_and_workspace_isolation_are_enforced() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -308,7 +308,7 @@ async fn search_cache_hit_and_workspace_isolation_are_enforced() {
 async fn local_validation_dlp_taint_and_budget_never_send_http() {
     let server = MockServer::start().await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -381,11 +381,12 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         .await;
     let audit = Arc::new(Audit::default());
     let clock = FixedClock::new();
+    let audit_sink: Arc<dyn AuditSink> = audit.clone();
     let mut gateway = WebToolsGateway::new(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         clock.clone(),
-        Arc::clone(&audit),
+        audit_sink,
         Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
         Arc::new(Artifacts::default()),
         Arc::new(PublicResolver),
@@ -446,7 +447,7 @@ async fn exa_402_and_403_are_not_retried() {
             .mount(&server)
             .await;
         let audit = Arc::new(Audit::default());
-        let mut gateway = gateway(
+        let mut gateway = build_gateway(
             exa(&server, SearchRegion::Us),
             firecrawl(&server),
             audit,
@@ -483,7 +484,7 @@ async fn eu_region_uses_eu_path_and_refuses_wrong_processing_region() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Eu),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -540,7 +541,7 @@ async fn firecrawl_read_sanitizes_truncates_and_never_audits_page_body() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -562,7 +563,10 @@ async fn firecrawl_read_sanitizes_truncates_and_never_audits_page_body() {
     assert!(result.markdown.len() <= 64);
     assert!(!result.markdown.contains('\u{1b}'));
     assert!(result.artifact.is_some());
-    let rendered = format!("{audit.events().last().unwrap():?}");
+    let rendered = {
+        let event = audit.events().last().unwrap();
+        format!("{event:?}")
+    };
     assert!(!rendered.contains("secret-page-body"));
     assert!(!rendered.contains("fake-local-token"));
 }
@@ -571,7 +575,7 @@ async fn firecrawl_read_sanitizes_truncates_and_never_audits_page_body() {
 async fn web_credentials_private_dns_and_cloud_fallback_fail_before_content_leaks() {
     let server = MockServer::start().await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -592,7 +596,7 @@ async fn web_credentials_private_dns_and_cloud_fallback_fail_before_content_leak
     );
     assert!(server.received_requests().await.unwrap().is_empty());
 
-    let mut private_gateway = gateway(
+    let mut private_gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -664,7 +668,7 @@ async fn crawl_cap_raise_is_a3_step_up_and_handles_are_owner_scoped() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -782,7 +786,7 @@ async fn batch_is_a1_notified_and_returns_an_artifact() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -817,7 +821,7 @@ async fn cache_purge_is_a2_and_unknown_tools_are_audited() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
@@ -883,7 +887,7 @@ async fn malformed_provider_json_and_missing_cost_are_handled_without_raw_errors
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = gateway(
+    let mut gateway = build_gateway(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         audit,
