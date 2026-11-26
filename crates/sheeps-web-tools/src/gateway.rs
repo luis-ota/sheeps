@@ -106,7 +106,7 @@ pub trait ToolGateway {
 pub struct WebToolsGateway {
     exa: ExaClient,
     firecrawl: FirecrawlClient,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock + Send + Sync>,
     audit: Arc<dyn AuditSink>,
     l1: L1SearchCache,
     l2: Box<dyn SearchCacheStore>,
@@ -126,7 +126,7 @@ impl WebToolsGateway {
     pub fn new(
         exa: ExaClient,
         firecrawl: FirecrawlClient,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn Clock + Send + Sync>,
         audit: Arc<dyn AuditSink>,
         cache: Box<dyn SearchCacheStore>,
         artifacts: Arc<dyn ArtifactSink>,
@@ -174,6 +174,7 @@ impl WebToolsGateway {
             .approve(principal, request, step_up, self.clock.now())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn authorize(
         &mut self,
         principal: &Principal,

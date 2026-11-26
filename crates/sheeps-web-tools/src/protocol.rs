@@ -244,6 +244,7 @@ pub struct WebCrawlHandleArgs {
 
 /// Parsed typed request. The gateway never dispatches a raw provider primitive.
 #[derive(Debug, Clone, Serialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum ToolRequest {
     /// `search.query`.
     SearchQuery(SearchQueryArgs),
@@ -590,6 +591,7 @@ pub struct CrawlCancelOutcome {
 /// Every gateway outcome.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "tool", content = "result", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum ToolOutcome {
     /// A human decision is required before dispatch.
     #[serde(rename = "approval")]

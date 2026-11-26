@@ -605,6 +605,7 @@ fn hash_value<T: Serialize>(value: &T) -> ToolResult<ContentHash> {
     ContentHash::compute_json(value).map_err(|_| ToolError::Internal("query_hash"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_common(
     query: &str,
     _objective: Option<&str>,
@@ -845,6 +846,7 @@ fn sanitize_json(value: &Value) -> Value {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn response_outcome(
     response: ExaResponse,
     payload: CachedSearchPayload,

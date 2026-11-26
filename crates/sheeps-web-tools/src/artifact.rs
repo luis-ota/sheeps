@@ -111,10 +111,12 @@ impl ArtifactSink for LocalArtifactStore {
 
 /// In-memory artifact sink used only by tests.
 #[cfg(test)]
+type StoredArtifact = (String, String, String, String, Vec<u8>, u32);
+
+#[cfg(test)]
 #[derive(Debug, Default)]
 pub struct MemoryArtifactSink {
-    pub(crate) objects:
-        Arc<tokio::sync::Mutex<Vec<(String, String, String, String, Vec<u8>, u32)>>>,
+    pub(crate) objects: Arc<tokio::sync::Mutex<Vec<StoredArtifact>>>,
 }
 
 #[cfg(test)]

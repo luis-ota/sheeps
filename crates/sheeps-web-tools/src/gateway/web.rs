@@ -348,6 +348,7 @@ impl WebToolsGateway {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn web_crawl_start(
         &mut self,
         principal: &Principal,
