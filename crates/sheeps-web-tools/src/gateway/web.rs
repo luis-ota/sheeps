@@ -712,7 +712,7 @@ fn normalize_links(
                 title: link
                     .title
                     .as_deref()
-                    .map(|title| sanitize_text(truncate_utf8(title, 256)).into_owned()),
+                    .map(|title| sanitize_text(truncate_utf8(title, 256))),
             });
         }
     }

@@ -824,7 +824,7 @@ fn search_result(
         title: result
             .title
             .as_deref()
-            .map(|title| sanitize_text(truncate_utf8(title, 512)).into_owned()),
+            .map(|title| sanitize_text(truncate_utf8(title, 512))),
         url: result.url.clone(),
         published_date: result.published_date.clone(),
         highlights,
