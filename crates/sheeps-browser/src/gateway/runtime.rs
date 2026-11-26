@@ -96,11 +96,27 @@ impl BrowserGateway {
                 profile_erased: false,
             };
         }
-        self.approvals.forget_run(run);
+        // Always clear this bot's run-scoped state, keyed by (bot, run).
+        self.tainted_runs.remove(&(bot, run));
+        self.approvals.forget_run(bot, run);
         self.idempotency
             .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
         let _ = self.artifacts.discard_run(run);
+        // Only refuse profile cleanup when the profile exists and belongs to a
+        // different bot. A missing profile needs no guard; skipping cleanup in
+        // that case left approvals and idempotency entries alive.
         let profile = ProfileId::for_run(run);
+        if self
+            .profiles
+            .get(&profile)
+            .is_some_and(|binding| !binding.owned_by(bot))
+        {
+            return RunEnd {
+                closed_tabs,
+                failed_tabs,
+                profile_erased: false,
+            };
+        }
         // The run's ephemeral browser profile is gone, so its authentication
         // mark cannot apply to anything else.
         self.authenticated_profiles.remove(&profile);
@@ -129,6 +145,9 @@ impl BrowserGateway {
         now: Timestamp,
     ) -> BrowserResult<ToolOutcome> {
         let binding = auth.profile()?.clone();
+        if !self.adapter.profile_isolation_proven(&binding) {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
         let origin = page.origin()?;
         let open = self.sessions.count_for_bot(principal.bot_id);
         self.quotas.check_tabs(open, self.limits.max_tabs_per_bot)?;
@@ -293,6 +312,7 @@ impl BrowserGateway {
 
     pub(super) fn handoff(
         &mut self,
+        principal: &Principal,
         request: &HandoffRequest,
         auth: &Authorized,
         now: Timestamp,
@@ -301,6 +321,12 @@ impl BrowserGateway {
         let handle = &request.handle;
         if let Some(pending) = self.handoffs.get(handle).copied() {
             return self.poll_handoff(session, pending, now);
+        }
+        // A human login lends a live session to the run. It never happens on
+        // the strength of a tool call alone: the coordinator must have granted
+        // authenticated sessions explicitly.
+        if !principal.grant.allow_authenticated_sessions {
+            return Err(BrowserError::SessionGrantRequired);
         }
         let reason = sanitize_text(&request.reason, crate::protocol::caps::REASON).text;
         let deadline = now
@@ -355,7 +381,8 @@ impl BrowserGateway {
                 // browser profile inherits it and is treated as `Restricted`.
                 self.authenticated_profiles
                     .insert(session.profile_id().clone());
-                self.sessions.mark_authenticated(&handle, now)?;
+                self.sessions
+                    .mark_profile_authenticated(session.profile_id(), now);
                 match self.observe(session, now) {
                     Ok(observed) => Ok(ToolOutcome::Handoff(HandoffReport {
                         state: HandoffState::Continued,

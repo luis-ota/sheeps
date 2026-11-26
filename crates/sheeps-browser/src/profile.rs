@@ -260,6 +260,15 @@ impl ProfileBinding {
         })
     }
 
+    /// Whether this profile is owned by `bot`, independent of workspace.
+    /// Used by cleanup, which is keyed by bot and run.
+    pub fn owned_by(&self, bot: BotId) -> bool {
+        match self.kind {
+            ProfileKind::Pastor => false,
+            _ => self.bot_id == Some(bot),
+        }
+    }
+
     /// Whether this profile belongs to the caller.
     pub fn belongs_to(&self, bot: BotId, workspace_id: &str) -> bool {
         self.workspace_id == workspace_id

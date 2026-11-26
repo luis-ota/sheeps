@@ -20,56 +20,89 @@ below are open.
   process comes back unauthenticated, and the mark does not isolate profiles
   that share one browser or profile directory. It is only as strong as the
   deployment's real browser/profile separation, which this crate still does not
-  enforce.
-- **F2 (high) — credential rejection is heuristic.** `browser.act` refuses
-  `fill`/`type` only when the reference/role/name matches a short hint list or
-  the value is 6–8 digits. A password typed into a generically named field, a
-  passphrase, an alphanumeric OTP, or a value sent through `press`/`select`
-  bypasses it. The real fix is field classification from the accessibility
-  tree and keeping all credential entry in `browser.handoff`.
-- **F3 (high) — approval summary omits key and values.** `press` does not show
-  its `key`, and `fill`/`type` show only a truncated value digest, so the human
-  cannot verify the exact keystroke or value. A redacted but reversible preview
-  (or operator-side entry) is required.
-- **F4 (low) — scroll/hover failures are not ambiguous.** Both are
-  non-idempotent page effects, but a post-send adapter failure returns a plain
-  error and does not mark the tab `unknown`; it should be
-  `E_UNKNOWN_RESULT` like `act`.
-- **F5 (medium) — `fec0::/10` is treated as public.** Deprecated IPv6
-  site-local addresses are absent from `classify_v6`, so they pass the public
-  check. They must be classified private and covered by a test.
-- **F6 (low) — an `open` URL reaches the CLI argv.** The diagnostic CLI wire
-  passes the URL as a process argument, so a query token in the URL is visible
-  to local users through the process list. The CLI is diagnostic only; product
-  traffic uses the MCP wire, which does not put the URL in argv. Do not enable
-  the CLI path beyond diagnostics until this is fixed or token-bearing URLs are
-  refused.
-- **F7 (medium) — `capture_network` has no local denylist.** The gateway
-  returns Browse-provided text and trusts adapter-declared redactions; it does
-  not itself deny `Authorization`, `Cookie`, `Set-Cookie`, bearer tokens, or
-  query secrets. Capture is disabled by coordinator policy until fixed, and the
-  gateway still needs its own allowlist/redaction before it is enabled.
-- **F8 (low) — DNS answers are unbounded.** `SystemResolver` collects every
-  A/AAAA answer without a cap, and validation walks all of them, so a hostile
-  resolver can force large allocations and long classification. A hard answer
-  cap must fail closed.
-- **F9 (medium) — `end_run` deletes by run id across bots.** It closes only the
-  caller bot's tabs, but approvals, artifacts, and the ephemeral profile are
-  keyed and deleted by `run` alone. A mismatched `(bot, run)` can delete another
-  bot's run state; cleanup must verify ownership and key every store by
-  `(bot, run)`.
-- **F10 (medium) — `open_run_profile` is unusable.** It requires
-  `with_profile_files`, which no composition-root caller sets, and no crate
-  calls it. Even when called, the directory is never passed to Browse, so it
-  only creates an unused directory.
+  enforce. What is fixed here: content read from an authenticated tab taints
+  the run, so a later `browser.open` URL is refused with `E_TAINTED_URL` before
+  DNS or approval; a handoff also requires the explicit
+  `BrowserGrant::allow_authenticated_sessions` decision.
+- **F2 (mitigated) — all model-side text entry is refused.** `browser.act`
+  rejects `fill`, `type`, `select`, `drag`, and free-form `press` with
+  `E_HUMAN_INPUT_REQUIRED`; only named navigation keys (`Enter`, `Tab`, arrows,
+  `Escape`) remain. Credentials and page-derived input belong in
+  `browser.handoff`, where the operator types into their own browser.
+- **F3 (fixed) — no typed value reaches the approval summary.** The summary
+  shows a navigation key when one is used and never serializes a `value`. A
+  human verifies credentials by performing them in the handoff surface.
+  Reversible value previews are intentionally not implemented.
+
+- **F4 (fixed) — scroll/hover failures are ambiguous.** Both scroll and hover
+  now go through `mutation_failed`: a post-send failure marks the tab `unknown`
+  and returns `E_UNKNOWN_RESULT` instead of a plain error.
+- **F5 (fixed) — `fec0::/10` is private.** `classify_v6` now treats deprecated
+  IPv6 site-local addresses as private, with tests for both `fec0::1` and a
+  non-zero prefix form.
+- **F6 (fixed) — the CLI wire accepts only fixed primitives.** It refuses every
+  URL-bearing or free-form call (navigation, waits, typed actions, handoff,
+  capture) before spawn, because `--json` serializes all arguments into the
+  process-visible argv. Waits with `url`/`selector`, token-bearing URLs, and
+  value-bearing fields are all rejected; those operations belong on the MCP
+  wire.
+- **F7 (blocked) — capture tools fail closed.** The gateway does not dispatch
+  network/console capture or recording and omits them from its catalog. They
+  remain unavailable until the gateway has a locally verifiable sanitizer;
+  adapter-declared redaction claims are never trusted.
+- **F8 (fixed) — DNS answers are capped.** `MAX_DNS_ANSWERS` is 16; both
+  `SystemResolver` and `validate_resolved` fail closed above it. A hostile
+  resolver can no longer force unbounded allocations.
+- **F9 (partially fixed, medium) — cleanup checks `(bot, run)`.** The approval
+  ledger is now removed by both ids and cleanup refuses to operate without an
+  owned run profile. Artifact APIs remain keyed by globally unique run id, so
+  converting every artifact path to `(bot, run)` remains open.
+- **F10 (blocked, medium) — real Browse profiles are unavailable without
+  isolation proof.** `BrowseAdapter::profile_isolation_proven` defaults false;
+  the gateway refuses to open any real profile unless the adapter proves an
+  exclusive browser process and storage directory. The fake explicitly opts in
+  for offline tests. The current Browse MCP/CLI adapters provide no such proof,
+  so no real session can be opened through them.
+
+## What the composition root must still do
+
+This branch exposes the tool family at `sheeps-browser::runtime::BrowserRuntime`,
+but **does not touch `crates/sheeps`**. The following wiring is deliberately
+absent and must be done before any sheep can call `browser.*`:
+
+1. Build `BrowserRuntime::composition_ready` with a real `BrowseAdapter`,
+   `ArtifactStore`, `HandleGenerator`, durable `AuditSink` backed by the
+   workspace hash chain, an `ApprovalKey` from the key store, `ProfileFiles`,
+   and a `FileGrantRepository` over the pastor's durable grant store. Never use
+   `NoSessionGrants`, `NoopAudit`, or the in-memory fake outside tests.
+2. Register the gateway's profile bindings and offered profiles through the
+   trusted side (`gateway_mut`), and put the run's granted origins and
+   `authenticated_sessions` decision on the coordinator-side `BrowserGrant`.
+3. Add `browser.*` to a sheep's fence/template explicitly: no sheep gets the
+   family by default, and the catalog returned by `BrowserRuntime::catalog`
+   is what the MCP bridge must publish.
+4. Route human gates and `a3` step-up through the coordinator's approval UI;
+   a model argument can never carry an `ApprovalProof` (`parse_call` rejects
+   the field).
+5. Revoke grants in the durable `FileGrantRepository` at run end before calling
+   `BrowserRuntime::end_run`; the port observes revocation on the next call.
+6. Enforce egress on the browser cell (proxy/netns), pin the Browse/Chromium
+   versions, keep `OPENCODE_BROWSER_TOOLS=plain`, and keep the relay token and
+   profile outside every sheep sandbox.
+7. Close F9 artifact keying, add proven isolation to the real Browse adapter,
+   and verify its wire. Capture tools stay unavailable: `capture_outcome`
+   forwards adapter-declared redaction labels without a local verifier, so even
+   if the tool were re-enabled the gateway could not prove that a secret was
+   removed. Never trust those claims.
 
 ## Production labeling
 
 - The merge is **not production**: no composition-root wiring, no real Browse
-  end-to-end validation, and the open gaps above (F1 residual, F2–F10). F2 and
-  F3 are high; F1 residual, F5, F7, F9, and F10 are medium; F4, F6, and F8 are
-  low. Do not enable it for a real sheep or label the release production until
-  the high/medium gaps are closed and this file is updated.
+  end-to-end validation, and the open gaps above (F1 residual, F9).
+  F1 residual and F9 are medium. F2/F3 are mitigated in code, and F6/F7/F10
+  are blocked fail-closed. Do not enable it for a real sheep or label the
+  release production until the remaining gaps are closed and this file is
+  updated.
 
 ## Network egress
 
@@ -85,8 +118,8 @@ below are open.
 - `allowedOrigins` only limits top-level navigations. **Subresource egress is
   not isolated by this crate**: a page can still fetch a private address from
   the browser. The deployment must force Chrome through a proxy or a network
-  namespace that applies the same allowlist. Until that exists, network and
-  console capture are disabled by coordinator policy until fixed.
+  namespace that applies the same allowlist. Until that exists, capture tools
+  fail closed in the gateway with `Unavailable("capture_disabled")`.
 - A cross-origin redirect is refused when the landing page is observed, but
   Browse may already have fetched one or more intermediate hops (and sent
   cookies to them) before the gateway sees the result. Redirect chains are
@@ -96,18 +129,17 @@ below are open.
 ## Profiles
 
 - `ProfileFiles` creates `0700` directories per run and `close_ephemeral`
-  erases them, but **the directory is never passed to Browse**: `AdapterOpen`
-  has no profile path and neither wire sends one. Browser-level profile or
-  cookie isolation is therefore not enforced, and the crate does not claim it.
-  Enforcing it needs a Browse open argument (or a per-profile browser process)
-  that the coordinator sets from `ProfileFiles`.
+  erases them. The current Browse adapter cannot prove those directories map to
+  exclusive browser storage, so runtime `open` fails closed unless an adapter
+  explicitly proves isolation. No path is sent through model arguments.
 - A profile must pin the browser it runs in. There is no single-browser
   fallback: an unpinned binding is refused with `E_PROFILE_DENIED`, so a Pastor
   profile can never silently use the operator's browser. Every open response
   must report the pinned browser id; a mismatch is refused.
-- There is no `SessionGrant` type. The grant lives in `Principal::grant`, and
-  the gateway copies the ceiling, version, and clearances into each decision;
-  it is not a separately signed, revocable session object.
+- `runtime::SessionGrant` is a distinct, revocable record. `GrantSessionPort`
+  reloads it from the injected repository on every call and checks bot, run,
+  profile, opaque handle, origin, verb, expiry, and revocation. The binary still
+  has to supply a durable repository.
 - A `Pastor` binding is coerced to `DataClass::Restricted` and must be
   read-only, so the operator's real browser is never treated as a lower class.
 - `BrowserGateway::new` requires the approval key; a test that wants an
@@ -124,9 +156,11 @@ below are open.
 - A gate is the `ToolOutcome::NeedsApproval` outcome, never an error.
 - A spent request can be approved again with a new deadline; the old proof is
   still refused by its expiry and decision.
-- Audit events are appended to an in-memory `Trace`/journal after dispatch.
-  There is no atomic audit record committed with the effect and no durable
-  write-ahead log, so a crash can lose the record of a call that happened.
+- The gateway writes a content-free durable `Pending` audit intent before
+  dispatch and a terminal event afterward. If finalization fails after an
+  effect, the tab is marked unknown and the result is ambiguous. The audit sink
+  still must provide durable append/recovery in the composition root; it is not
+  atomic with the remote browser effect.
 
 ## Artifact
 
@@ -158,8 +192,9 @@ below are open.
   verified end-to-end. F0 and F1 are partial: the catalog, typed requests,
   policy checks, and offline tests exist, while the real Browse wire, its group
   close, and its cancel/handoff primitives are unverified. Network, console and
-  recording support are unverified and are disabled by coordinator policy until
-  fixed.
+  recording support are unverified and fail closed with
+  `Unavailable("capture_disabled")`; the gateway never trusts adapter-declared
+  redactions.
 - Page metadata (URL, title, digest, text, artifacts) requires the provider
   clearance to cover the profile class for every tool that returns it, not only
   bulk reads; there is no partial redaction mode.

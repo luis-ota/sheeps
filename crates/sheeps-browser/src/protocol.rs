@@ -192,41 +192,28 @@ pub struct ActRequest {
 }
 
 impl ActRequest {
-    /// Whether a typed value looks like a password or a one-time code.
+    /// Whether this action is a human-only text-entry operation.
     ///
-    /// The gateway never asks a human to route a credential through the bot:
-    /// a login, 2FA, or OTP belongs in `browser.handoff`, where the operator
-    /// types it into their own browser.
-    fn looks_like_credential(&self) -> bool {
-        if !matches!(self.action, ActAction::Fill | ActAction::Type) {
-            return false;
+    /// The model cannot reliably classify arbitrary accessible fields as
+    /// credential fields. Therefore all value entry and free-form key input
+    /// stays in the human handoff surface; this is intentionally conservative.
+    fn requires_human_input(&self) -> bool {
+        match self.action {
+            ActAction::Fill | ActAction::Type | ActAction::Select | ActAction::Drag => true,
+            ActAction::Press => !self.key.as_deref().is_some_and(|key| {
+                matches!(
+                    key,
+                    "Enter"
+                        | "Tab"
+                        | "Escape"
+                        | "ArrowUp"
+                        | "ArrowDown"
+                        | "ArrowLeft"
+                        | "ArrowRight"
+                )
+            }),
+            ActAction::Click => false,
         }
-        let hint = format!(
-            "{} {} {}",
-            self.reference,
-            self.role.as_deref().unwrap_or_default(),
-            self.name.as_deref().unwrap_or_default()
-        )
-        .to_ascii_lowercase();
-        const CREDENTIAL_HINTS: [&str; 10] = [
-            "password",
-            "passwd",
-            "pwd",
-            "otp",
-            "one-time",
-            "one_time",
-            "2fa",
-            "totp",
-            "verification code",
-            "security code",
-        ];
-        if CREDENTIAL_HINTS.iter().any(|token| hint.contains(token)) {
-            return true;
-        }
-        self.value.as_ref().is_some_and(|value| {
-            let raw = value.expose();
-            (6..=8).contains(&raw.len()) && raw.bytes().all(|byte| byte.is_ascii_digit())
-        })
     }
 }
 
@@ -489,8 +476,8 @@ impl BrowserRequest {
                         return Err(BrowserError::InvalidRequest("value"));
                     }
                 }
-                if request.looks_like_credential() {
-                    return Err(BrowserError::CredentialInPayload);
+                if request.requires_human_input() {
+                    return Err(BrowserError::HumanInputRequired);
                 }
                 Ok(())
             }
@@ -605,11 +592,8 @@ impl BrowserRequest {
                 if let Some(role) = &request.role {
                     summary = summary.detail("role", role);
                 }
-                if let Some(value) = &request.value {
-                    // The value itself is never shown; a short digest lets a
-                    // human confirm it matches what they typed elsewhere.
-                    let digest = value.digest().to_string();
-                    summary = summary.detail("value", &format!("sha256:{}", &digest[..12]));
+                if let Some(key) = &request.key {
+                    summary = summary.detail("key", key);
                 }
                 summary
             }
@@ -877,7 +861,7 @@ mod tests {
         assert!(!rendered.contains("hunter2"));
         let summary = format!("{:?}", request.summary(None));
         assert!(!summary.contains("hunter2"));
-        assert!(summary.contains("sha256:"));
+        assert!(!summary.contains("hunter2"));
     }
 
     #[test]
@@ -962,20 +946,19 @@ mod tests {
     fn credentials_are_refused_in_fill_and_type() {
         assert_eq!(
             act("#password", None, Some("hunter2")).validate(),
-            Err(BrowserError::CredentialInPayload)
+            Err(BrowserError::HumanInputRequired)
         );
         assert_eq!(
             act("#otp", None, Some("123456")).validate(),
-            Err(BrowserError::CredentialInPayload)
+            Err(BrowserError::HumanInputRequired)
         );
         assert_eq!(
             act("e1", None, Some("654321")).validate(),
-            Err(BrowserError::CredentialInPayload)
+            Err(BrowserError::HumanInputRequired)
         );
-        assert!(
-            act("#email", Some("Email"), Some("a@example.com"))
-                .validate()
-                .is_ok()
+        assert_eq!(
+            act("#email", Some("Email"), Some("a@example.com")).validate(),
+            Err(BrowserError::HumanInputRequired)
         );
     }
 

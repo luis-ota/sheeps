@@ -259,9 +259,9 @@ impl<R: CommandRunner> Wire for CliWire<R> {
         output: Option<&Path>,
         deadline: Duration,
     ) -> WireResult<Value> {
-        if !is_public_primitive(primitive) {
+        if !cli_accepts_primitive(primitive, &arguments) {
             return Err(WireFailure::before_send(BrowserError::Unavailable(
-                "cli_primitive",
+                "cli_argv_secret",
             )));
         }
         self.execute(primitive, &arguments, output, deadline)
@@ -293,19 +293,45 @@ impl<R: CommandRunner> Wire for CliWire<R> {
 
 /// Whether a tool would place a secret or private value in argv.
 ///
-/// The name list is the act surface with a value; the argument scan is defense
-/// in depth for any primitive that gains a value field later.
-fn carries_argv_secret(tool: &str, arguments: &Value) -> bool {
-    if matches!(
-        tool,
-        "fill" | "type" | "press" | "select" | "drag" | "upload"
-    ) {
-        return true;
+/// The CLI serializes every argument into `--json`, where any local user can
+/// read it. Therefore only a small fixed surface is accepted: primitives that
+/// carry no page- or model-derived value at all. Navigation, waits, typed
+/// actions, captures, and handoff reasons are refused before spawn even when
+/// they do not match a known secret field name.
+fn carries_argv_secret(tool: &str, _arguments: &Value) -> bool {
+    !CLI_FIXED_PRIMITIVES.contains(&tool)
+}
+
+/// Primitives whose CLI arguments contain only opaque numbers and fixed
+/// keywords. `eval` is reached solely through [`Wire::fixed_text`], which uses
+/// a constant expression and never a caller-provided value.
+const CLI_FIXED_PRIMITIVES: [&str; 8] = [
+    "status",
+    "tabs",
+    "snapshot",
+    "screenshot",
+    "click",
+    "hover",
+    "scroll",
+    "eval",
+];
+
+fn cli_accepts_primitive(tool: &str, arguments: &Value) -> bool {
+    // `tabs` carries an opaque run group; `click`/`hover` carry an opaque
+    // snapshot reference. These are identifiers, not private values.
+    if !CLI_FIXED_PRIMITIVES.contains(&tool) {
+        return false;
     }
-    arguments.as_object().is_some_and(|object| {
-        object
-            .keys()
-            .any(|key| matches!(key.as_str(), "value" | "text" | "key" | "from" | "to"))
+    // Defense in depth: refuse any primitive that somehow gained a value-bearing
+    // field, including page-derived wait conditions (`url`, `selector`, `text`)
+    // and free-form coordinates or handoff reasons.
+    !arguments.as_object().is_some_and(|object| {
+        object.keys().any(|key| {
+            matches!(
+                key.as_str(),
+                "value" | "text" | "key" | "from" | "to" | "url" | "selector" | "reason"
+            )
+        })
     })
 }
 
@@ -397,10 +423,10 @@ mod tests {
     }
 
     #[test]
-    fn open_builds_a_json_call_without_a_token() {
+    fn cli_never_places_any_open_url_in_argv() {
         let runner = FakeRunner::new(r#"{"tab":7,"url":"https://example.com","title":"T"}"#);
         let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
-        let page = adapter
+        let error = adapter
             .open(&AdapterOpen {
                 url: "https://example.com".into(),
                 read_only: true,
@@ -408,13 +434,33 @@ mod tests {
                 allowed_origins: vec!["https://example.com".into()],
                 browser_id: "chrome-1".into(),
             })
-            .unwrap();
-        assert_eq!(page.tab, BrowseTab::new(7));
-        let calls = runner.calls();
-        assert_eq!(calls[0][0], "navigate");
-        assert!(calls[0].contains(&"--json".to_owned()));
-        assert!(calls[0].join(" ").contains("chrome-1"));
-        assert!(!calls[0].join(" ").contains("relay-token"));
+            .unwrap_err();
+        assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
+        assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn token_bearing_open_urls_are_refused_before_argv() {
+        for url in [
+            "https://example.com/secret-123456",
+            "https://example.com/invoices?token=abc",
+            "https://user@example.com/",
+            "https://example.com/a%3Ftoken=abc",
+        ] {
+            let runner = FakeRunner::new("{}");
+            let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
+            let error = adapter
+                .open(&AdapterOpen {
+                    url: url.into(),
+                    read_only: true,
+                    group: "run".into(),
+                    allowed_origins: vec!["https://example.com".into()],
+                    browser_id: "chrome-1".into(),
+                })
+                .unwrap_err();
+            assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
+            assert!(runner.calls().is_empty(), "spawned for {url}");
+        }
     }
 
     #[test]
@@ -469,6 +515,24 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
         assert!(runner.calls().is_empty());
+    }
+
+    #[test]
+    fn wait_for_with_a_token_bearing_url_never_reaches_argv() {
+        use crate::adapter::WaitCondition;
+        let runner = FakeRunner::new("{}");
+        let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
+        let url = "https://example.com/callback?token=sentinel-secret";
+        let error = adapter
+            .wait(
+                BrowseTab::new(1),
+                &WaitCondition::UrlContains(url.to_owned()),
+                1_000,
+            )
+            .unwrap_err();
+        assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
+        assert!(runner.calls().is_empty(), "spawned with token in argv");
+        assert!(carries_argv_secret("wait_for", &json!({"url": url})));
     }
 
     #[test]

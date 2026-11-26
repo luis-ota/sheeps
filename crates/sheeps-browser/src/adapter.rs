@@ -321,6 +321,13 @@ impl ScreenshotFormat {
 
 /// The only Browse-facing port.
 pub trait BrowseAdapter: Send {
+    /// Prove that this profile maps to an exclusive browser process and
+    /// storage directory. The default is fail-closed: ordinary Browse browser
+    /// ids do not establish profile/cookie isolation.
+    fn profile_isolation_proven(&self, _profile: &crate::profile::ProfileBinding) -> bool {
+        false
+    }
+
     /// Relay, extension, and profile status.
     fn status(&self) -> BrowserResult<BrowseStatus>;
 

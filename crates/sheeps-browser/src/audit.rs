@@ -8,13 +8,15 @@ use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
 
 use crate::class::{ApprovalClass, BrowserTool};
-use crate::origin::Origin;
+use crate::error::{BrowserError, BrowserResult};
 use crate::profile::ProfileId;
 use crate::session::TabHandle;
 
 /// Gateway decision recorded on every call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditDecision {
+    /// Durable intent written before adapter dispatch.
+    Pending,
     /// Allowed without notification.
     Allowed,
     /// Allowed and notified (`a1`).
@@ -25,11 +27,15 @@ pub enum AuditDecision {
     NeedsApproval,
     /// Refused before dispatch.
     Denied,
+    /// The operation may have happened but could not be durably finalized.
+    Unknown,
 }
 
 /// One audit record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEvent {
+    /// Opaque id shared by the `Pending` intent and its terminal event.
+    pub call_id: String,
     /// Event time.
     pub occurred_at: Timestamp,
     /// Tool name.
@@ -48,8 +54,8 @@ pub struct AuditEvent {
     pub profile_id: Option<ProfileId>,
     /// Opaque tab handle, when known.
     pub tab_handle: Option<TabHandle>,
-    /// Origin of the operation.
-    pub origin: Option<Origin>,
+    /// Opaque HMAC of the operation origin; never contains a URL or host.
+    pub origin_digest: Option<ContentHash>,
     /// Page digest at decision time.
     pub page_digest: Option<ContentHash>,
     /// HMAC of the exact operation, when an approval was consumed.
@@ -62,18 +68,34 @@ pub struct AuditEvent {
     pub bytes_out: u64,
 }
 
-/// Destination of audit records. Production writes the workspace chain.
+/// Durable audit port of the browser family. The composition root injects a
+/// sink backed by the workspace hash chain; an in-memory sink is test-only.
+///
+/// Recording is fallible and fails the call closed: a browser effect without
+/// its audit record must never be reported as a clean success. A sink that
+/// buffers in memory is not a valid production implementation.
 pub trait AuditSink: Send {
-    /// Record one event. Audit failure never rolls back the browser effect.
-    fn record(&mut self, event: AuditEvent);
+    /// Append one event, returning only after the record is durable. A
+    /// `Pending` intent is recorded before any adapter effect and a terminal
+    /// event follows it; implementations must preserve both across restart.
+    fn record(&mut self, event: AuditEvent) -> BrowserResult<()>;
+
+    /// Return durable `Pending` intents that have no terminal event with the
+    /// same `call_id`. A production sink must implement this from its own
+    /// durable index; the default is only for sinks that cannot recover.
+    fn pending_intents(&mut self) -> BrowserResult<Vec<AuditEvent>> {
+        Ok(Vec::new())
+    }
 }
 
-/// Audit sink used when no coordinator store is wired in.
+/// Audit sink used only in tests and diagnostics; never in production.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopAudit;
 
 impl AuditSink for NoopAudit {
-    fn record(&mut self, _event: AuditEvent) {}
+    fn record(&mut self, _event: AuditEvent) -> BrowserResult<()> {
+        Err(BrowserError::Internal("durable_audit_required"))
+    }
 }
 
 #[cfg(test)]
@@ -84,6 +106,7 @@ mod tests {
     #[test]
     fn event_renders_without_content_fields() {
         let event = AuditEvent {
+            call_id: "call-1".into(),
             occurred_at: Timestamp::from_millis(1),
             tool: BrowserTool::Read,
             class: ApprovalClass::A0,
@@ -93,7 +116,7 @@ mod tests {
             workspace_id: "ws".into(),
             profile_id: None,
             tab_handle: None,
-            origin: Some(Origin::parse("https://example.com").unwrap()),
+            origin_digest: None,
             page_digest: Some(ContentHash::compute_bytes(b"page")),
             op_hash: None,
             action: None,
@@ -101,7 +124,7 @@ mod tests {
             bytes_out: 42,
         };
         let rendered = format!("{event:?}");
-        assert!(rendered.contains("example.com"));
+        assert!(!rendered.contains("example.com"));
         assert!(!rendered.contains("cookie"));
         assert!(!rendered.contains("token"));
     }

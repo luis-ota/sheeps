@@ -158,7 +158,7 @@ impl BrowserTool {
             | Self::Screenshot
             | Self::Wait
             | Self::TabsClose => ApprovalClass::A0,
-            Self::Open | Self::Scroll | Self::Hover | Self::Handoff => ApprovalClass::A1,
+            Self::Open | Self::Handoff => ApprovalClass::A1,
             // Console capture can expose credentials, tokens, and page data;
             // recording and network capture always need a human. None of them
             // is a1 "notify only".
@@ -166,7 +166,9 @@ impl BrowserTool {
             | Self::Upload
             | Self::CaptureNetwork
             | Self::CaptureConsole
-            | Self::Record => ApprovalClass::A2,
+            | Self::Record
+            | Self::Scroll
+            | Self::Hover => ApprovalClass::A2,
             Self::ProfileBind => ApprovalClass::A3,
         }
     }
@@ -213,7 +215,7 @@ impl BrowserTool {
 
     /// Whether the tool changes page or remote state and so needs a writable tab.
     pub const fn writes(self) -> bool {
-        matches!(self, Self::Act | Self::Upload)
+        matches!(self, Self::Scroll | Self::Hover | Self::Act | Self::Upload)
     }
 
     /// Whether the live page digest must be re-verified right before dispatch.
@@ -312,11 +314,35 @@ impl fmt::Display for BrowserTool {
     }
 }
 
+/// Tool family recorded with catalog entries, as for `web.*` and `search.*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BrowserFamily {
+    /// Every tool backed by the Browse adapter behind the gateway.
+    Browser,
+}
+
+impl BrowserFamily {
+    /// Stable lowercase name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+        }
+    }
+}
+
+impl fmt::Display for BrowserFamily {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Description of one granted tool, safe to send to an MCP bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolDescriptor {
     /// Canonical `browser.*` name.
     pub name: String,
+    /// Family.
+    pub family: BrowserFamily,
     /// Effective class for the bound profile.
     pub class: ApprovalClass,
     /// Whether the gateway may replay it safely.
@@ -330,6 +356,7 @@ impl ToolDescriptor {
     pub fn new(tool: BrowserTool, class: ApprovalClass) -> Self {
         Self {
             name: tool.as_str().to_owned(),
+            family: BrowserFamily::Browser,
             class,
             idempotent: tool.idempotent(),
             description: description(tool),

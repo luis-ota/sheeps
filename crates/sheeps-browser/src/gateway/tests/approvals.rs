@@ -41,7 +41,7 @@ fn a3_profile_bind_requires_step_up() {
             fixture.principal.bot_id,
             fixture.principal.run_id,
             approval.op_hash,
-            false,
+            None,
         ),
         Err(BrowserError::ApprovalMismatch)
     );
@@ -94,7 +94,7 @@ fn expired_approval_is_refused() {
             fixture.principal.bot_id,
             fixture.principal.run_id,
             approval.op_hash,
-            false,
+            None,
         )
         .unwrap();
     let proof = ApprovalProof {

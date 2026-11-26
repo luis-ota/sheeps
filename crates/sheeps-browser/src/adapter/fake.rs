@@ -239,6 +239,10 @@ impl FakeBrowse {
 }
 
 impl BrowseAdapter for FakeBrowse {
+    fn profile_isolation_proven(&self, _profile: &crate::profile::ProfileBinding) -> bool {
+        true
+    }
+
     fn status(&self) -> BrowserResult<BrowseStatus> {
         let mut state = self.lock();
         Self::record(&mut state, "status");

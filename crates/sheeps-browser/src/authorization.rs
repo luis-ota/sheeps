@@ -16,6 +16,14 @@ use crate::origin::Origin;
 use crate::profile::{DataClass, ProfileId};
 use crate::session::TabHandle;
 
+/// Provenance of text supplied to the browser family by the coordinator.
+///
+/// Shared with the public-web family through `sheeps-tools-contracts`: a URL
+/// derived from an authenticated read must never be reused as public egress,
+/// whichever family produced it. The coordinator sets this explicitly; a
+/// model argument never can.
+pub use sheeps_tools_contracts::ContentTaint;
+
 /// Caller identity for one tool invocation.
 #[derive(Debug, Clone)]
 pub struct Principal {
@@ -27,6 +35,8 @@ pub struct Principal {
     pub workspace_id: String,
     /// Effective browser grant.
     pub grant: BrowserGrant,
+    /// Trusted provenance of URLs supplied to `browser.open`.
+    pub taint: ContentTaint,
 }
 
 impl Principal {
@@ -46,7 +56,15 @@ impl Principal {
             run_id,
             workspace_id,
             grant,
+            taint: ContentTaint::DEFAULT,
         })
+    }
+
+    /// Set trusted content provenance. A model-supplied value can never reach
+    /// this field: the coordinator owns it.
+    pub const fn with_taint(mut self, taint: ContentTaint) -> Self {
+        self.taint = taint;
+        self
     }
 }
 
@@ -71,6 +89,9 @@ pub struct BrowserGrant {
     /// Per-destination upload policy. A destination absent here refuses every
     /// upload, whatever `upload_clearance` says.
     pub upload_destinations: BTreeMap<Origin, DataClass>,
+    /// Whether the pastor explicitly granted an authenticated browser session
+    /// for this run. A handoff never authenticates a profile without it.
+    pub allow_authenticated_sessions: bool,
     /// Monotonic grant version used in approvals.
     pub version: u64,
 }
@@ -87,8 +108,16 @@ impl BrowserGrant {
             allow_new_origins: false,
             upload_clearance: DataClass::Public,
             upload_destinations: BTreeMap::new(),
+            allow_authenticated_sessions: false,
             version: 1,
         }
+    }
+
+    /// Permit authenticated sessions after an explicit pastor grant. This is
+    /// a coordinator-side decision, never a tool argument.
+    pub const fn authenticated_sessions(mut self, allowed: bool) -> Self {
+        self.allow_authenticated_sessions = allowed;
+        self
     }
 
     /// Grant a set of tools.

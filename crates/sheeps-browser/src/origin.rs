@@ -386,6 +386,9 @@ impl OriginPolicy {
         let addresses = resolver
             .resolve(host, origin.effective_port())
             .map_err(|_| BrowserError::DeniedOrigin("unresolved".to_owned()))?;
+        if addresses.len() > MAX_DNS_ANSWERS {
+            return Err(BrowserError::DeniedOrigin("dns_answers".to_owned()));
+        }
         self.validate_addresses(origin, &addresses)?;
         Ok(addresses)
     }
@@ -429,6 +432,10 @@ pub struct SystemResolver;
 /// Most time one DNS lookup may take before the open fails closed.
 const DNS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Hard cap on A/AAAA answers accepted from one lookup. A hostile resolver
+/// cannot force unbounded allocations or classification work (F8).
+pub const MAX_DNS_ANSWERS: usize = 16;
+
 impl AddressResolver for SystemResolver {
     fn resolve(&self, host: &str, port: u16) -> BrowserResult<Vec<IpAddr>> {
         use std::net::ToSocketAddrs;
@@ -437,11 +444,14 @@ impl AddressResolver for SystemResolver {
             let addresses = (host.as_str(), port)
                 .to_socket_addrs()
                 .map_err(|_| BrowserError::Unavailable("dns"))?;
-            Ok(addresses
-                .map(|address| address.ip())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect())
+            let mut seen = BTreeSet::new();
+            for address in addresses {
+                if seen.len() >= MAX_DNS_ANSWERS {
+                    return Err(BrowserError::Unavailable("dns_answers"));
+                }
+                seen.insert(address.ip());
+            }
+            Ok(seen.into_iter().collect())
         })
     }
 }
@@ -586,9 +596,10 @@ fn classify_v6(address: Ipv6Addr) -> AddressScope {
     }
     let special = address.is_unspecified()
         || address.is_multicast()
-        // fc00::/7 unique local, fe80::/10 link local.
+        // fc00::/7 unique local, fe80::/10 link local, fec0::/10 site local.
         || (segments[0] & 0xfe00) == 0xfc00
         || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] & 0xffc0) == 0xfec0
         // 2001::/32 Teredo and 2001:db8::/32 documentation.
         || (segments[0] == 0x2001 && (segments[1] == 0x0000 || segments[1] == 0x0db8));
     if special {
@@ -758,6 +769,28 @@ mod tests {
         );
         let public = Origin::parse("http://[64:ff9b::808:808]").unwrap();
         assert!(policy.validate(&public).is_ok());
+    }
+
+    #[test]
+    fn deprecated_ipv6_site_local_addresses_are_private() {
+        let policy = OriginPolicy::public_web();
+        for raw in ["http://[fec0::1]", "http://[fec0:1234::abcd]"] {
+            let origin = Origin::parse(raw).unwrap();
+            assert!(policy.validate(&origin).is_err(), "allowed {raw}");
+        }
+    }
+
+    #[test]
+    fn unbounded_dns_answers_fail_closed() {
+        let policy = OriginPolicy::public_web();
+        let origin = Origin::parse("https://example.com").unwrap();
+        let many = (1..=MAX_DNS_ANSWERS + 1)
+            .map(|last| address(&format!("93.184.216.{last}")))
+            .collect();
+        assert_eq!(
+            policy.validate_resolved(&origin, &Fixed(many)),
+            Err(BrowserError::DeniedOrigin("dns_answers".to_owned()))
+        );
     }
 
     #[test]

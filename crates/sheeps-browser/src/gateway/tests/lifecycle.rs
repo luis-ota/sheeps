@@ -177,6 +177,7 @@ fn a_handoff_polls_pending_then_continues() {
 #[test]
 fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
     let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    let second = fixture.open("https://example.com/two");
     fixture.browse.set_handoff(HandoffOutcome::Continued);
     let request = || {
         BrowserRequest::Handoff(HandoffRequest {
@@ -204,15 +205,27 @@ fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
             ..
         })
     ));
-    // A second tab of the same profile inherits authentication without
-    // another handoff, because the mark belongs to the profile.
-    let second = fixture.open("https://example.com/two");
+    // A tab already open in the same profile inherits authentication, because
+    // the mark belongs to the profile. Further navigation is blocked by taint.
     assert_eq!(
         second.profile_id,
         ProfileId::for_run(fixture.principal.run_id)
     );
     assert!(fixture.gateway.sessions.is_authenticated(&fixture.handle));
     assert!(fixture.gateway.sessions.is_authenticated(&second.handle));
+    assert_eq!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Open(OpenRequest {
+                url: "https://example.com/three".into(),
+                read_only: true,
+                group: None,
+                profile_id: None,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::TaintedUrl)
+    );
     // Its content is Restricted, so a read is gated instead of returning text.
     assert!(matches!(
         fixture.gateway.invoke(
@@ -224,6 +237,224 @@ fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
         ),
         Ok(ToolOutcome::NeedsApproval(_))
     ));
+}
+
+#[test]
+fn authenticated_act_and_hover_taint_the_run() {
+    let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    fixture.browse.set_handoff(HandoffOutcome::Continued);
+    let handoff = || {
+        BrowserRequest::Handoff(HandoffRequest {
+            handle: fixture.handle.clone(),
+            reason: "login".into(),
+            timeout_ms: 1_000,
+            meta: RequestMeta::new(),
+        })
+    };
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Pending,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Continued,
+            ..
+        }))
+    ));
+    fixture.gateway.tainted_runs.clear();
+
+    let act_handle = fixture.handle.clone();
+    let act_digest = fixture.digest;
+    let act = || {
+        BrowserRequest::Act(ActRequest {
+            handle: act_handle.clone(),
+            action: ActAction::Click,
+            reference: "e42".into(),
+            role: Some("button".into()),
+            name: Some("Send".into()),
+            value: None,
+            key: None,
+            page_digest: act_digest,
+            meta: RequestMeta::new(),
+        })
+    };
+    let approval = match fixture.gateway.invoke(&fixture.principal, act()).unwrap() {
+        ToolOutcome::NeedsApproval(approval) => approval,
+        other => panic!("expected act approval, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture
+            .gateway
+            .invoke(&fixture.principal, with_proof(act(), proof)),
+        Ok(ToolOutcome::Action(_))
+    ));
+    assert!(
+        fixture
+            .gateway
+            .tainted_runs
+            .contains(&(fixture.principal.bot_id, fixture.principal.run_id))
+    );
+
+    fixture.gateway.tainted_runs.clear();
+    let handle = fixture.handle.clone();
+    let hover = || {
+        BrowserRequest::Hover(HoverRequest {
+            handle: handle.clone(),
+            reference: "e42".into(),
+            meta: RequestMeta::new(),
+        })
+    };
+    let approval = match fixture.gateway.invoke(&fixture.principal, hover()).unwrap() {
+        ToolOutcome::NeedsApproval(approval) => approval,
+        other => panic!("expected hover approval, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture
+            .gateway
+            .invoke(&fixture.principal, with_proof(hover(), proof)),
+        Ok(ToolOutcome::Action(_))
+    ));
+    assert!(
+        fixture
+            .gateway
+            .tainted_runs
+            .contains(&(fixture.principal.bot_id, fixture.principal.run_id))
+    );
+}
+
+#[test]
+fn authenticated_content_taints_the_run_and_blocks_later_urls() {
+    let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    fixture.browse.set_handoff(HandoffOutcome::Continued);
+    let handoff = || {
+        BrowserRequest::Handoff(HandoffRequest {
+            handle: fixture.handle.clone(),
+            reason: "login".into(),
+            timeout_ms: 1_000,
+            meta: RequestMeta::new(),
+        })
+    };
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Pending,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Continued,
+            ..
+        }))
+    ));
+    let scroll_handle = fixture.handle.clone();
+    let scroll = || {
+        BrowserRequest::Scroll(ScrollRequest {
+            handle: scroll_handle.clone(),
+            delta_x: 0,
+            delta_y: 10,
+            meta: RequestMeta::new(),
+        })
+    };
+    let approval = match fixture
+        .gateway
+        .invoke(&fixture.principal, scroll())
+        .unwrap()
+    {
+        ToolOutcome::NeedsApproval(approval) => approval,
+        other => panic!("expected scroll approval, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture
+            .gateway
+            .invoke(&fixture.principal, with_proof(scroll(), proof)),
+        Ok(ToolOutcome::Action(_))
+    ));
+    assert!(
+        fixture
+            .gateway
+            .tainted_runs
+            .contains(&(fixture.principal.bot_id, fixture.principal.run_id))
+    );
+    // The human-approved read returns content to the model; the run is now
+    // tainted, even though the profile declared Public.
+    let approval = match fixture
+        .gateway
+        .invoke(&fixture.principal, read_request(&fixture))
+        .unwrap()
+    {
+        ToolOutcome::NeedsApproval(request) => request,
+        other => panic!("expected gate, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            with_proof(read_request(&fixture), proof)
+        ),
+        Ok(ToolOutcome::Text(_))
+    ));
+    // A URL derived from that content cannot become a new public navigation,
+    // whatever its host is. The refusal happens before DNS and before a gate.
+    assert_eq!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Open(OpenRequest {
+                url: "https://example.com/next".into(),
+                read_only: true,
+                group: None,
+                profile_id: None,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::TaintedUrl)
+    );
+    // Coordinator-supplied taint is checked on a fresh principal too.
+    let tainted = fixture
+        .principal
+        .clone()
+        .with_taint(crate::authorization::ContentTaint::Authenticated);
+    assert_eq!(
+        fixture.gateway.invoke(
+            &tainted,
+            BrowserRequest::Open(OpenRequest {
+                url: "https://example.com/next".into(),
+                read_only: true,
+                group: None,
+                profile_id: None,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::TaintedUrl)
+    );
+}
+
+#[test]
+fn handoff_requires_an_explicit_authenticated_session_grant() {
+    let mut fixture = fixture_with(|grant| BrowserGrant {
+        allow_authenticated_sessions: false,
+        ..grant
+    });
+    assert_eq!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Handoff(HandoffRequest {
+                handle: fixture.handle.clone(),
+                reason: "login".into(),
+                timeout_ms: 1_000,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::SessionGrantRequired)
+    );
 }
 
 #[test]

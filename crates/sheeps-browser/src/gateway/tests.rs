@@ -17,6 +17,7 @@ use crate::origin::{AddressResolver, Origin};
 
 use crate::profile::{DataClass, ProfileBinding, ProfileId, ProfileKind};
 use crate::protocol::*;
+use crate::runtime::{NoSessionGrants, ToolCall};
 use crate::session::{SequenceHandleGenerator, SessionState, TabHandle};
 
 mod approvals;
@@ -39,12 +40,56 @@ impl AddressResolver for TestResolver {
         ))])
     }
 }
+
+#[derive(Default)]
+struct TestStepUp {
+    used: std::collections::BTreeMap<ContentHash, String>,
+}
+
+impl StepUpVerifier for TestStepUp {
+    fn verify(
+        &mut self,
+        _human: &str,
+        _bot: BotId,
+        _run: RunId,
+        op_hash: ContentHash,
+        assertion: &str,
+        _now: sheeps_core::time::Timestamp,
+    ) -> BrowserResult<()> {
+        if assertion != "test-local-step-up" {
+            return Err(BrowserError::ApprovalMismatch);
+        }
+        // Single use, bound to one operation: replaying the assertion for a
+        // different op_hash is refused.
+        if self.used.iter().any(|(_, value)| value == assertion) || self.used.contains_key(&op_hash)
+        {
+            return Err(BrowserError::ApprovalMismatch);
+        }
+        self.used.insert(op_hash, assertion.to_owned());
+        Ok(())
+    }
+}
 impl AuditSink for RecordingAudit {
-    fn record(&mut self, event: AuditEvent) {
+    fn record(&mut self, event: AuditEvent) -> BrowserResult<()> {
         self.0
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .push(event);
+        Ok(())
+    }
+
+    fn pending_intents(&mut self) -> BrowserResult<Vec<AuditEvent>> {
+        let events = self.events();
+        Ok(events
+            .iter()
+            .filter(|event| {
+                event.decision == AuditDecision::Pending
+                    && !events.iter().any(|other| {
+                        other.call_id == event.call_id && other.decision != AuditDecision::Pending
+                    })
+            })
+            .cloned()
+            .collect())
     }
 }
 
@@ -104,7 +149,8 @@ fn fixture_binding(
         Box::new(audit.clone()),
         ApprovalKey::from_bytes([7_u8; 32]),
     )
-    .with_resolver(Box::new(TestResolver));
+    .with_resolver(Box::new(TestResolver))
+    .with_step_up_verifier(Box::new(TestStepUp::default()));
     let bot = BotId::from_ulid(Ulid::new());
     let run = RunId::from_ulid(Ulid::new());
     let profile = ProfileBinding::new(
@@ -131,7 +177,8 @@ fn fixture_binding(
                 DataClass::Public,
             )
             .allow_profile(profile.id().clone())
-            .provider_clearance(clearance),
+            .provider_clearance(clearance)
+            .authenticated_sessions(true),
     );
     let principal = Principal::new(bot, run, "ws", grant).unwrap();
     let mut fixture = Fixture {
@@ -197,6 +244,154 @@ impl Drop for Fixture {
     }
 }
 
+fn runtime_with_sessions(
+    sessions: Box<dyn crate::runtime::BrowserSessionPort>,
+) -> (
+    crate::runtime::BrowserRuntime,
+    RecordingAudit,
+    Principal,
+    std::path::PathBuf,
+) {
+    let root = std::env::temp_dir().join(format!("sheeps-browser-rt-{}", Ulid::new()));
+    let browse = FakeBrowse::new();
+    let bot = BotId::from_ulid(Ulid::new());
+    let run = RunId::from_ulid(Ulid::new());
+    let profile = ProfileBinding::new(
+        ProfileId::for_run(run),
+        ProfileKind::EphemeralRun,
+        Some(bot),
+        "ws",
+        DataClass::Public,
+        false,
+        false,
+    )
+    .unwrap()
+    .with_browser("fake-chrome");
+    let grant = BrowserGrant::empty()
+        .tools(BrowserTool::ALL)
+        .max_class(ApprovalClass::A3)
+        .allow_origin(Origin::parse("https://example.com").unwrap())
+        .allow_profile(profile.id().clone());
+    let principal = Principal::new(bot, run, "ws", grant).unwrap();
+    let audit = RecordingAudit::default();
+    let mut gateway = BrowserGateway::new(
+        Box::new(browse),
+        Box::new(LocalArtifacts::new(root.clone())),
+        Box::new(SequenceHandleGenerator::starting_at(0)),
+        Box::new(TestClock::new(1_000)),
+        Box::new(audit.clone()),
+        ApprovalKey::from_bytes([9_u8; 32]),
+    )
+    .with_resolver(Box::new(TestResolver));
+    gateway.register_profile(profile).unwrap();
+    let runtime = crate::runtime::BrowserRuntime::new(gateway, sessions);
+    (runtime, audit, principal, root)
+}
+
+#[test]
+fn orphaned_pending_intents_reconcile_as_unknown() {
+    let mut fixture = fixture();
+    let intent = AuditEvent {
+        call_id: "orphan-1".into(),
+        occurred_at: Timestamp::from_millis(1_000),
+        tool: BrowserTool::Act,
+        class: ApprovalClass::A2,
+        decision: AuditDecision::Pending,
+        bot_id: fixture.principal.bot_id,
+        run_id: fixture.principal.run_id,
+        workspace_id: fixture.principal.workspace_id.clone(),
+        profile_id: None,
+        tab_handle: None,
+        origin_digest: None,
+        page_digest: None,
+        op_hash: None,
+        action: None,
+        error_code: None,
+        bytes_out: 0,
+    };
+    fixture
+        .gateway
+        .pending_calls
+        .insert(intent.call_id.clone(), intent);
+    assert_eq!(fixture.gateway.reconcile_pending_calls(), Ok(1));
+    assert!(
+        fixture.audit.events().iter().any(|event| {
+            event.call_id == "orphan-1" && event.decision == AuditDecision::Unknown
+        })
+    );
+    assert_eq!(fixture.gateway.reconcile_pending_calls(), Ok(0));
+}
+
+#[test]
+fn durable_pending_intent_reconciles_after_restart() {
+    let mut fixture = fixture();
+    // A crash after the Pending write but before the terminal event leaves
+    // this intent in the durable sink. It is not in the new gateway's memory.
+    fixture
+        .audit
+        .record(AuditEvent {
+            call_id: "crash-intent".into(),
+            occurred_at: Timestamp::from_millis(1_000),
+            tool: BrowserTool::Act,
+            class: ApprovalClass::A2,
+            decision: AuditDecision::Pending,
+            bot_id: fixture.principal.bot_id,
+            run_id: fixture.principal.run_id,
+            workspace_id: fixture.principal.workspace_id.clone(),
+            profile_id: None,
+            tab_handle: None,
+            origin_digest: None,
+            page_digest: None,
+            op_hash: None,
+            action: None,
+            error_code: None,
+            bytes_out: 0,
+        })
+        .unwrap();
+    assert_eq!(fixture.gateway.reconcile_durable_pending(), Ok(1));
+    assert_eq!(fixture.gateway.reconcile_durable_pending(), Ok(0));
+    let events = fixture.audit.events();
+    assert!(events.iter().any(|event| {
+        event.call_id == "crash-intent" && event.decision == AuditDecision::Unknown
+    }));
+}
+
+#[test]
+fn invoke_typed_refuses_a_call_without_a_session_grant() {
+    let (mut runtime, _audit, principal, root) =
+        runtime_with_sessions(Box::new(crate::runtime::GrantSessionPort::new(
+            std::sync::Arc::new(crate::runtime::MemoryGrantRepository::new()),
+        )));
+    let outcome = runtime.invoke_typed(
+        &principal,
+        BrowserRequest::Open(OpenRequest {
+            url: "https://example.com".into(),
+            read_only: true,
+            group: None,
+            profile_id: None,
+            meta: RequestMeta::new(),
+        }),
+    );
+    assert_eq!(outcome, Err(BrowserError::SessionGrantRequired));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_parse_denial_is_audited_with_the_named_tool() {
+    let (mut runtime, audit, principal, root) = runtime_with_sessions(Box::new(NoSessionGrants));
+    let call = ToolCall::new("browser.read", serde_json::json!({}));
+    assert_eq!(
+        runtime.invoke(&principal, call),
+        Err(BrowserError::InvalidRequest("handle"))
+    );
+    assert!(audit.events().iter().any(|event| {
+        event.decision == AuditDecision::Denied
+            && event.tool == BrowserTool::Read
+            && event.error_code == Some("E_INVALID_REQUEST")
+    }));
+    let _ = fs::remove_dir_all(root);
+}
+
 fn approve(fixture: &mut Fixture, approval: &ApprovalRequest, step_up: bool) -> ApprovalProof {
     fixture
         .gateway
@@ -204,7 +399,7 @@ fn approve(fixture: &mut Fixture, approval: &ApprovalRequest, step_up: bool) -> 
             fixture.principal.bot_id,
             fixture.principal.run_id,
             approval.op_hash,
-            step_up,
+            step_up.then_some("test-local-step-up"),
         )
         .unwrap();
     ApprovalProof {
@@ -234,6 +429,8 @@ fn with_proof(request: BrowserRequest, proof: ApprovalProof) -> BrowserRequest {
         BrowserRequest::Find(find) => find.meta = RequestMeta::new().with_approval(proof),
         BrowserRequest::Screenshot(shot) => shot.meta = RequestMeta::new().with_approval(proof),
         BrowserRequest::Wait(wait) => wait.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Scroll(scroll) => scroll.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Hover(hover) => hover.meta = RequestMeta::new().with_approval(proof),
         BrowserRequest::CaptureNetwork(capture) => {
             capture.meta = RequestMeta::new().with_approval(proof);
         }

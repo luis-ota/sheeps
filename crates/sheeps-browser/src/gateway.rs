@@ -5,13 +5,16 @@
 //! names, opaque handles, artifact ids, and exact approval proofs, and no
 //! adapter type appears in an outcome.
 //!
-//! Scope: F0 (public read-only) and F1 (login by human handoff) are **partial**.
-//! The catalog, authorization matrix, and offline tests exist; the real Browse
-//! wire and its group close, cancel, and handoff contracts are not verified
-//! end-to-end. Network capture, console capture, and recording are implemented
-//! but have not been validated against a real Browse; they are disabled by
-//! coordinator policy until fixed. There is no `SessionGrant` type, no atomic
-//! audit commit, and no enforced browser-profile isolation. See `GAPS.md`.
+//! Scope: F0 (public read-only) and F1 (login by human handoff) are **partial**
+//! until the real Browse wire is validated end-to-end.
+//!
+//! `runtime::SessionGrant` is a distinct, revocable record checked from the
+//! coordinator's repository on every call. Every dispatch writes a durable
+//! content-free audit intent before the adapter call and a terminal event
+//! after it; an orphaned intent is reconciled as `Unknown`. Real profiles are
+//! opened only when the adapter proves exclusive browser storage, and capture
+//! tools fail closed with `Unavailable("capture_disabled")` until a local
+//! sanitizer exists. See `GAPS.md` for the remaining hardening items.
 
 mod clocks;
 mod guard;
@@ -33,8 +36,8 @@ use crate::adapter::{AdapterAction, AdapterSnapshot, BrowseAdapter, HandoffTicke
 use crate::approval::{ApprovalKey, ApprovalLedger};
 use crate::artifact::{ArtifactMetadata, ArtifactStore};
 use crate::audit::{AuditDecision, AuditEvent, AuditSink};
-use crate::authorization::Principal;
-use crate::class::{ApprovalClass, ToolDescriptor};
+use crate::authorization::{ContentTaint, Principal};
+use crate::class::{ApprovalClass, BrowserTool, ToolDescriptor};
 use crate::error::{BrowserError, BrowserResult};
 use crate::limits::{BrowserLimits, QuotaLedger};
 use crate::origin::{AddressResolver, OriginPolicy, PageUrl, SystemResolver};
@@ -64,6 +67,24 @@ pub trait ToolGateway {
 
     /// Tools visible to this principal, already filtered by grant and ceiling.
     fn catalog(&self, principal: &Principal) -> BrowserResult<Vec<ToolDescriptor>>;
+}
+
+/// Local step-up verifier. The gateway accepts no boolean assertion as proof;
+/// the composition root verifies an operator-authenticated assertion tied to
+/// this exact operation hash and consumes it (single use) before the `a3`
+/// decision is recorded. Replaying the same assertion for another operation
+/// must fail in the verifier.
+pub trait StepUpVerifier: Send {
+    /// Verify and consume a one-time assertion for this human, run, and op.
+    fn verify(
+        &mut self,
+        human: &str,
+        bot: BotId,
+        run: RunId,
+        op_hash: ContentHash,
+        assertion: &str,
+        now: Timestamp,
+    ) -> BrowserResult<()>;
 }
 
 /// What `end_run` cleaned up.
@@ -109,6 +130,7 @@ pub struct BrowserGateway {
     handles: Box<dyn HandleGenerator>,
     clock: Box<dyn Clock>,
     audit: Box<dyn AuditSink>,
+    step_up: Option<Box<dyn StepUpVerifier>>,
     limits: BrowserLimits,
     quotas: QuotaLedger,
     policy_version: u64,
@@ -123,7 +145,18 @@ pub struct BrowserGateway {
     /// The mark is per profile, not per tab: every tab opened later in the
     /// same profile inherits it until the profile itself is gone.
     authenticated_profiles: BTreeSet<ProfileId>,
+    /// Runs whose next URL came from authenticated content. A tainted URL is
+    /// refused before any gate, DNS lookup, or adapter call.
+    tainted_runs: BTreeSet<(BotId, RunId)>,
     open_sequence: u64,
+    /// Monotonic, content-free correlation id for audit intents.
+    call_sequence: u64,
+    /// Pending intents not yet finalized; reconciliation turns these `Unknown`.
+    pending_calls: BTreeMap<String, AuditEvent>,
+    /// Whether the durable sink has been reconciled after (re)start.
+    pending_reconciled: bool,
+    /// Durable intents already finalized as `Unknown` in this process.
+    reconciled_calls: BTreeSet<String>,
     trace: Trace,
 }
 
@@ -152,6 +185,7 @@ impl BrowserGateway {
             handles,
             clock,
             audit,
+            step_up: None,
             limits: BrowserLimits::default(),
             quotas: QuotaLedger::default(),
             policy_version: 1,
@@ -163,7 +197,12 @@ impl BrowserGateway {
             handoffs: BTreeMap::new(),
             dns_cache: BTreeMap::new(),
             authenticated_profiles: BTreeSet::new(),
+            tainted_runs: BTreeSet::new(),
             open_sequence: 0,
+            call_sequence: 0,
+            pending_calls: BTreeMap::new(),
+            pending_reconciled: false,
+            reconciled_calls: BTreeSet::new(),
             trace: Trace::default(),
         }
     }
@@ -200,6 +239,76 @@ impl BrowserGateway {
         self
     }
 
+    /// Inject the operator's local step-up verifier. Without it, every `a3`
+    /// approval fails closed.
+    pub fn with_step_up_verifier(mut self, verifier: Box<dyn StepUpVerifier>) -> Self {
+        self.step_up = Some(verifier);
+        self
+    }
+
+    /// Gateway clock for the session-grant boundary.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    /// A content-free, monotonic call id. It never contains a URL, handle, or
+    /// model value; the composition root may prefix it with a run id.
+    pub(crate) fn next_call_id(&mut self) -> String {
+        self.call_sequence = self.call_sequence.wrapping_add(1);
+        format!("call-{}", self.call_sequence)
+    }
+
+    /// Reconcile intents that never reached a terminal event (for example after
+    /// a crash). Every orphan is finalized as `Unknown`: the browser effect may
+    /// have happened, so the call must never be retried as if it were clean.
+    pub fn reconcile_pending_calls(&mut self) -> BrowserResult<usize> {
+        let orphans = std::mem::take(&mut self.pending_calls);
+        let count = orphans.len();
+        for (_call_id, mut intent) in orphans {
+            intent.decision = AuditDecision::Unknown;
+            intent.error_code = Some("E_UNKNOWN_EFFECT");
+            self.audit.record(intent)?;
+        }
+        Ok(count)
+    }
+
+    /// Reconcile durable intents left `Pending` by a crash or an unfinished
+    /// dispatch. The sink exposes them from its own durable index; each one is
+    /// finalized as `Unknown` so a retry cannot silently repeat a real effect.
+    pub fn reconcile_durable_pending(&mut self) -> BrowserResult<usize> {
+        let orphans = self.audit.pending_intents()?;
+        let mut count = 0;
+        for mut intent in orphans {
+            if self.pending_calls.contains_key(&intent.call_id)
+                || self.reconciled_calls.contains(&intent.call_id)
+            {
+                continue;
+            }
+            intent.decision = AuditDecision::Unknown;
+            intent.error_code = Some("E_UNKNOWN_EFFECT");
+            self.audit.record(intent.clone())?;
+            self.reconciled_calls.insert(intent.call_id);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Effective class known before dispatch: the tool class raised by the
+    /// highest cleared profile in this principal's grant, capped by the grant.
+    /// This is what the `Pending` intent records; dispatch may refine it from
+    /// the live tab, and the terminal event records the final class.
+    fn pending_class_for(&self, principal: &Principal, tool: BrowserTool) -> ApprovalClass {
+        let data_class = principal
+            .grant
+            .profiles
+            .iter()
+            .filter_map(|profile| self.profiles.get(profile))
+            .map(|binding| binding.class())
+            .max()
+            .unwrap_or(DataClass::Public);
+        tool.class_for(data_class).min(principal.grant.max_class)
+    }
+
     /// Register an already-approved profile binding (operator side).
     pub fn register_profile(&mut self, binding: ProfileBinding) -> BrowserResult<()> {
         self.profiles.insert(binding)
@@ -211,8 +320,18 @@ impl BrowserGateway {
         bot: BotId,
         run: RunId,
         op_hash: ContentHash,
-        step_up: bool,
+        step_up_assertion: Option<&str>,
     ) -> BrowserResult<()> {
+        let step_up = match step_up_assertion {
+            Some(assertion) => {
+                self.step_up
+                    .as_mut()
+                    .ok_or(BrowserError::Unavailable("step_up_verifier"))?
+                    .verify("pastor", bot, run, op_hash, assertion, self.clock.now())?;
+                true
+            }
+            None => false,
+        };
         self.approvals
             .record_human_decision(bot, run, op_hash, step_up, self.clock.now())
     }
@@ -250,6 +369,23 @@ impl BrowserGateway {
         if !principal.grant.allows_tool(tool) {
             return Err(BrowserError::UnknownTool);
         }
+        if matches!(
+            tool,
+            BrowserTool::CaptureNetwork | BrowserTool::CaptureConsole | BrowserTool::Record
+        ) {
+            return Err(BrowserError::Unavailable("capture_disabled"));
+        }
+        // A URL that came from an authenticated read is tainted. It is never
+        // a grant, an origin approval, or a new public navigation, whatever
+        // its host looks like. The check runs before DNS and before the gate.
+        if tool == BrowserTool::Open
+            && (principal.taint == ContentTaint::Authenticated
+                || self
+                    .tainted_runs
+                    .contains(&(principal.bot_id, principal.run_id)))
+        {
+            return Err(BrowserError::TaintedUrl);
+        }
         request.validate()?;
         let meta = request.meta();
         let cache_key = match &meta.idempotency_key {
@@ -275,6 +411,7 @@ impl BrowserGateway {
             }
         }
         let outcome = self.dispatch_inner(principal, &request)?;
+        self.note_content_taint(principal, &request, &outcome);
         if let (true, Some(key)) = (tool.idempotent(), cache_key) {
             if !matches!(outcome, ToolOutcome::NeedsApproval(_)) {
                 let class = self.trace.class.unwrap_or_else(|| tool.base_class());
@@ -290,6 +427,51 @@ impl BrowserGateway {
             }
         }
         Ok(outcome)
+    }
+
+    /// Content returned from an authenticated tab taints the run: the model
+    /// now holds data the human only approved inside the browser, so a later
+    /// `browser.open` cannot turn a URL derived from it into public egress.
+    fn note_content_taint(
+        &mut self,
+        principal: &Principal,
+        request: &BrowserRequest,
+        outcome: &ToolOutcome,
+    ) {
+        if !request.tool().exposes_page_metadata()
+            || matches!(outcome, ToolOutcome::NeedsApproval(_))
+        {
+            return;
+        }
+        let handle = request.handle().or(match outcome {
+            ToolOutcome::Opened(opened) => Some(&opened.handle),
+            _ => None,
+        });
+        let Some(handle) = handle else {
+            return;
+        };
+        let Ok(session) =
+            self.sessions
+                .resolve(handle, principal.bot_id, principal.run_id, self.clock.now())
+        else {
+            return;
+        };
+        let persistent = self
+            .profiles
+            .get(session.profile_id())
+            .is_some_and(|binding| {
+                matches!(
+                    binding.kind(),
+                    crate::profile::ProfileKind::Bot | crate::profile::ProfileKind::Pastor
+                )
+            });
+        if session.authenticated()
+            || persistent
+            || self.authenticated_profiles.contains(session.profile_id())
+        {
+            self.tainted_runs
+                .insert((principal.bot_id, principal.run_id));
+        }
     }
 
     fn gate(
@@ -325,7 +507,14 @@ impl BrowserGateway {
         binding: &ProfileBinding,
     ) -> DataClass {
         let class = binding.class();
-        if session.authenticated() || self.authenticated_profiles.contains(binding.id()) {
+        let persistent = matches!(
+            binding.kind(),
+            crate::profile::ProfileKind::Bot | crate::profile::ProfileKind::Pastor
+        );
+        if persistent
+            || session.authenticated()
+            || self.authenticated_profiles.contains(binding.id())
+        {
             class.max(DataClass::Restricted)
         } else {
             class
@@ -536,10 +725,14 @@ impl BrowserGateway {
                 let auth =
                     proceed!(self.gate(&ctx, request, Target::Tab(&scroll.handle), None, None));
                 let (session, _) = auth.tab()?;
-                let _ = self
-                    .adapter
-                    .scroll(session.browse_tab, scroll.delta_x, scroll.delta_y)
-                    .map_err(|error| self.tab_error(session.handle(), error))?;
+                // A scroll is a non-idempotent page effect: a failure after
+                // send is ambiguous, not a plain error.
+                if let Err(error) =
+                    self.adapter
+                        .scroll(session.browse_tab, scroll.delta_x, scroll.delta_y)
+                {
+                    return Err(self.mutation_failed(session.handle(), tool, error, now));
+                }
                 let observed = self.observe(session, now)?;
                 Ok(ToolOutcome::Action(ActionOutcome {
                     action: "scroll".to_owned(),
@@ -551,10 +744,11 @@ impl BrowserGateway {
                 let auth =
                     proceed!(self.gate(&ctx, request, Target::Tab(&hover.handle), None, None));
                 let (session, _) = auth.tab()?;
-                let _ = self
-                    .adapter
-                    .hover(session.browse_tab, &hover.reference)
-                    .map_err(|error| self.tab_error(session.handle(), error))?;
+                // Hover can open a menu or trigger a page effect; treat a
+                // post-send failure the same way as `act`.
+                if let Err(error) = self.adapter.hover(session.browse_tab, &hover.reference) {
+                    return Err(self.mutation_failed(session.handle(), tool, error, now));
+                }
                 let observed = self.observe(session, now)?;
                 Ok(ToolOutcome::Action(ActionOutcome {
                     action: "hover".to_owned(),
@@ -657,7 +851,7 @@ impl BrowserGateway {
             BrowserRequest::Handoff(handoff) => {
                 let auth =
                     proceed!(self.gate(&ctx, request, Target::Tab(&handoff.handle), None, None));
-                self.handoff(handoff, &auth, now)
+                self.handoff(principal, handoff, &auth, now)
             }
             BrowserRequest::CaptureNetwork(capture) => {
                 let auth =
@@ -786,6 +980,10 @@ impl ToolGateway for BrowserGateway {
         request: BrowserRequest,
     ) -> BrowserResult<ToolOutcome> {
         let tool = request.tool();
+        if !self.pending_reconciled {
+            self.pending_reconciled = true;
+            self.reconcile_durable_pending()?;
+        }
         self.trace = Trace::default();
         self.trace.handle = request.handle().cloned();
         self.trace.profile = request.profile_hint().cloned();
@@ -795,6 +993,34 @@ impl ToolGateway for BrowserGateway {
             BrowserRequest::Record(_) => Some("record".to_owned()),
             _ => None,
         };
+        // A durable, content-free intent precedes idle cleanup and dispatch.
+        // If the process crashes after a remote effect, recovery sees Pending
+        // rather than silently losing the call.
+        let call_id = self.next_call_id();
+        // The class is already the ceiling-intersected base here; dispatch may
+        // raise it from the resolved profile (effective class). The terminal
+        // event records the final class; a crash leaves this intent to
+        // reconciliation as `Unknown`.
+        let intent = AuditEvent {
+            call_id: call_id.clone(),
+            occurred_at: self.clock.now(),
+            tool,
+            class: self.pending_class_for(principal, tool),
+            decision: AuditDecision::Pending,
+            bot_id: principal.bot_id,
+            run_id: principal.run_id,
+            workspace_id: principal.workspace_id.clone(),
+            profile_id: self.trace.profile.clone(),
+            tab_handle: self.trace.handle.clone(),
+            origin_digest: None,
+            page_digest: None,
+            op_hash: None,
+            action: self.trace.action.clone(),
+            error_code: None,
+            bytes_out: 0,
+        };
+        self.audit.record(intent.clone())?;
+        self.pending_calls.insert(call_id.clone(), intent);
         // A tab that has been idle past its limit is retired before the next
         // call, so a bot cannot pin browser resources indefinitely.
         self.retire_idle_tabs(self.clock.now());
@@ -816,8 +1042,10 @@ impl ToolGateway for BrowserGateway {
             ),
             Err(error) => (AuditDecision::Denied, Some(error.code()), 0),
         };
+        let audit_handle = self.trace.handle.clone();
         let trace = std::mem::take(&mut self.trace);
-        self.audit.record(AuditEvent {
+        let audit_result = self.audit.record(AuditEvent {
+            call_id: call_id.clone(),
             occurred_at: self.clock.now(),
             tool,
             class,
@@ -827,13 +1055,47 @@ impl ToolGateway for BrowserGateway {
             workspace_id: principal.workspace_id.clone(),
             profile_id: trace.profile,
             tab_handle: trace.handle,
-            origin: trace.origin,
+            origin_digest: trace
+                .origin
+                .as_ref()
+                .map(|origin| self.approval_key.mac(origin.to_string().as_bytes())),
             page_digest: trace.page_digest,
             op_hash: trace.op_hash,
             action: trace.action,
             error_code,
             bytes_out,
         });
+        let finalized = self.pending_calls.remove(&call_id);
+        if audit_result.is_err() {
+            // The effect may already have happened. Finalize the intent as
+            // `Unknown` so a crash or retry cannot silently lose the call.
+            if let Some(mut intent) = finalized {
+                intent.decision = AuditDecision::Unknown;
+                intent.error_code = Some("E_UNKNOWN_EFFECT");
+                let _ = self.audit.record(intent);
+            }
+            if let Some(handle) = audit_handle {
+                self.mark_unknown(&handle, self.clock.now());
+            }
+            return Err(
+                if matches!(
+                    tool,
+                    BrowserTool::Open
+                        | BrowserTool::Scroll
+                        | BrowserTool::Hover
+                        | BrowserTool::Act
+                        | BrowserTool::Upload
+                        | BrowserTool::Handoff
+                        | BrowserTool::Record
+                        | BrowserTool::TabsClose
+                        | BrowserTool::ProfileBind
+                ) {
+                    BrowserError::AmbiguousResult("audit_finalize")
+                } else {
+                    BrowserError::Internal("audit_finalize")
+                },
+            );
+        }
         result
     }
 
@@ -848,6 +1110,12 @@ impl ToolGateway for BrowserGateway {
             .unwrap_or(DataClass::Public);
         let mut catalog = Vec::new();
         for tool in &principal.grant.tools {
+            if matches!(
+                tool,
+                BrowserTool::CaptureNetwork | BrowserTool::CaptureConsole | BrowserTool::Record
+            ) {
+                continue;
+            }
             let class = tool.class_for(data_class);
             if !class.fits(principal.grant.max_class) {
                 continue;

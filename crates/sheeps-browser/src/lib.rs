@@ -1,14 +1,15 @@
 //! `sheeps-browser`: Browse behind the Sheeps `ToolGateway`.
 //!
-//! **Status: not production and not wired.** This merge touches only this crate
-//! and the workspace lock entry; it does not change `crates/sheeps`, which never
-//! constructs a [`gateway::BrowserGateway`], so this crate is not part of the
-//! running composition root. The merge must not be labeled production; see the
-//! severity register (F1 residual, F2–F10) in `GAPS.md`.
+//! **Status: adapter ready for composition, not production and not wired.**
+//! This branch touches only this crate; it does not change `crates/sheeps`,
+//! which never constructs a [`gateway::BrowserGateway`] or a
+//! [`runtime::BrowserRuntime`]. The binary must still inject the durable audit
+//! sink, session grant port, profile files, and approval key. See
+//! `RUNTIME.md` and the severity register in `GAPS.md`.
 //!
-//! **F6 (low):** the diagnostic CLI carries the `open` URL in argv, so a query
-//! token can be visible in the process list. The CLI is diagnostic only;
-//! product traffic uses the MCP wire, which does not put the URL in argv.
+//! **F6 (fixed):** the diagnostic CLI refuses `open` URLs with a query,
+//! fragment, userinfo, or encoded `?` before spawning a process, so a token
+//! never reaches argv. Product traffic uses the MCP wire.
 //!
 //! Handoff authentication is per profile but kept in memory: it is lost on
 //! restart, a persistent profile comes back unauthenticated, and it does not
@@ -28,10 +29,11 @@
 //! Scope is a **partial** F0 (public read-only) and F1 (login by human
 //! handoff). The typed catalog, policy checks, and offline tests exist; the
 //! real Browse wire, group close, and handoff/cancel contracts are not verified
-//! end-to-end. There is no `SessionGrant` type (the grant lives in
-//! [`authorization::Principal`]), the audit is an in-memory append rather than
-//! an atomic durable record, and the ephemeral profile directory is not yet
-//! passed to Browse, so browser-level profile isolation is **not** enforced.
+//! end-to-end. The explicit [`runtime::SessionGrant`] is supplied by an
+//! injected [`runtime::BrowserSessionPort`]; the audit port is fallible and
+//! must be backed by a durable store in production, and the ephemeral profile
+//! directory is not yet passed to Browse, so browser-level profile isolation
+//! is **not** enforced.
 //! See `GAPS.md` for these and subresource egress, which needs an
 //! operator-enforced browser proxy.
 //!
@@ -52,6 +54,7 @@ pub mod limits;
 pub mod origin;
 pub mod profile;
 pub mod protocol;
+pub mod runtime;
 pub mod session;
 pub mod text;
 
@@ -69,14 +72,16 @@ pub use artifact::{
     LocalArtifacts, SealedUpload,
 };
 pub use audit::{AuditDecision, AuditEvent, AuditSink, NoopAudit};
-pub use authorization::{ApprovalProof, ApprovalRequest, ApprovalSummary, BrowserGrant, Principal};
-pub use class::{ApprovalClass, BrowserTool, ToolDescriptor};
+pub use authorization::{
+    ApprovalProof, ApprovalRequest, ApprovalSummary, BrowserGrant, ContentTaint, Principal,
+};
+pub use class::{ApprovalClass, BrowserFamily, BrowserTool, ToolDescriptor};
 pub use detect::{
     BrowseDetector, DetectedBrowse, MINIMUM_VERSION, PINNED_VERSION, VersionVerdict, check_version,
     parse_version_output,
 };
 pub use error::{BrowserError, BrowserResult};
-pub use gateway::{BrowserGateway, RunEnd, SystemClock, TestClock, ToolGateway};
+pub use gateway::{BrowserGateway, RunEnd, StepUpVerifier, SystemClock, TestClock, ToolGateway};
 pub use limits::{BrowserLimits, QuotaLedger};
 pub use origin::{AddressResolver, Origin, OriginPolicy, PageUrl, SystemResolver};
 pub use profile::{
@@ -89,6 +94,10 @@ pub use protocol::{
     OpenRequest, OpenResult, ProfileBindRequest, ReadOutcome, ReadRequest, RecordRequest,
     RequestMeta, ScreenshotRequest, ScrollRequest, SnapshotResult, StatusReport, StatusRequest,
     TabsCloseRequest, ToolOutcome, UploadRequest, WaitOutcome, WaitRequest,
+};
+pub use runtime::{
+    BrowserRuntime, BrowserSessionPort, FileGrantRepository, GrantSessionPort, NoSessionGrants,
+    SessionGrant, SessionGrantRepository, SessionVerb, ToolCall, parse_call,
 };
 pub use session::{
     BrowseTab, BrowserSession, HandleGenerator, SequenceHandleGenerator, SessionDraft,

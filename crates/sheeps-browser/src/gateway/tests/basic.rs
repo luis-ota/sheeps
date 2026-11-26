@@ -152,7 +152,7 @@ fn act_requires_exact_approval_and_updates_the_page() {
             fixture.principal.bot_id,
             fixture.principal.run_id,
             approval.op_hash,
-            false,
+            None,
         )
         .unwrap();
     let proof = ApprovalProof {
