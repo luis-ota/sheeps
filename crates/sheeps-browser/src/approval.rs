@@ -206,8 +206,9 @@ impl ApprovalLedger {
     }
 
     /// Drop everything issued to a finished run.
-    pub fn forget_run(&mut self, run: RunId) {
-        self.issued.retain(|_, issued| issued.run_id != run);
+    pub fn forget_run(&mut self, bot: BotId, run: RunId) {
+        self.issued
+            .retain(|_, issued| issued.run_id != run || issued.bot_id != bot);
     }
 
     /// Number of tracked requests.
@@ -382,7 +383,7 @@ mod tests {
         let now = Timestamp::from_millis(10);
         let _ = ledger.issue(bot, run, request(run, b"a", now), now);
         assert!(!ledger.is_empty());
-        ledger.forget_run(run);
+        ledger.forget_run(bot, run);
         assert!(ledger.is_empty());
     }
 

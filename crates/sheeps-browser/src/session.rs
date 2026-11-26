@@ -408,6 +408,15 @@ impl SessionRegistry {
         Ok(())
     }
 
+    /// Mark every live tab in a profile authenticated after a human handoff.
+    pub fn mark_profile_authenticated(&mut self, profile: &ProfileId, now: Timestamp) {
+        for session in self.sessions.values_mut().filter(|session| {
+            session.profile_id() == profile && session.state != SessionState::Closed
+        }) {
+            session.mark_authenticated(now);
+        }
+    }
+
     /// Whether a live session inherited or received authentication.
     pub fn is_authenticated(&self, handle: &TabHandle) -> bool {
         self.sessions

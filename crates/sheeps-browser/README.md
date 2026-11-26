@@ -5,7 +5,8 @@
 > `crates/sheeps-browser` and the workspace lock entry: **it does not change
 > `crates/sheeps`**, which never constructs a `BrowserGateway`, calls
 > `open_run_profile`, or supplies `ProfileFiles`. F0/F1 are only partial, and
-> the gaps in `GAPS.md` (F1 residual and F2–F10, with F2/F3 high) remain open.
+> the remaining gaps in `GAPS.md` (F1 residual and F2/F3, among others) remain
+> open. Real Browse use is blocked until profile isolation is proven.
 >
 > **F6 (fixed):** the diagnostic CLI refuses `open` URLs with a query,
 > fragment, userinfo, or encoded `?` before spawning a process, so a token
@@ -78,21 +79,21 @@ a retry of a gated `open` never opens a second tab from cache.
   to the single connected browser, so an unpinned profile (including a Pastor
   one) never lands on somebody else's browser. Every open response must report
   the chosen browser id, and a page that reports another id is refused.
-- Profile directories are created per run and erased at the end, but they are
-  **not yet passed to Browse**: `AdapterOpen` has no profile path, so
-  browser-level profile isolation is not enforced. Persistent profiles are
-  encrypted, `a3`, and bound to one bot and one workspace; a Pastor binding is
-  always `restricted` and read-only. A binding can be read-only, and `open` then
-  makes the tab read-only even when the request asks for writes.
+- Profile directories are created per run and erased at the end. The current
+  Browse adapter cannot prove exclusive browser storage, so real `open` fails
+  closed unless an adapter explicitly proves profile isolation. Persistent
+  profiles are encrypted, `a3`, and bound to one bot and one workspace; a Pastor
+  binding is always `restricted` and read-only. `open` preserves a binding's
+  read-only setting.
 - Page metadata is page data: `open`, `read`, `find`, `screenshot`, `wait`,
   `scroll`, `hover`, `act`, `upload`, `handoff`, and captures all require the
   provider clearance to cover the profile's class, not only bulk reads.
-- Screenshots, recordings, and uploads use gateway `artifact_id`s and staging,
+- Screenshots and uploads use gateway `artifact_id`s and staging,
   never model-supplied paths. Stored artifacts are write-once; an upload is
   sealed into a private copy whose hash, size, and data class are bound into
   the approval and re-checked before Browse receives the file, and the
-  destination origin must be declared for that class in the grant. Recordings
-  are always stored as `restricted`. Artifact directories are `0700`, files are
+  destination origin must be declared for that class in the grant. Capture and
+  recording tools are currently unavailable. Artifact directories are `0700`, files are
   `0600` and then read-only, each run has an artifact/byte quota, staging is
   capped and swept with the retention window, and every failed capture discards
   only its own staging file.
@@ -107,11 +108,10 @@ a retry of a gated `open` never opens a second tab from cache.
   `connect`, and the child runs in its own process group so closing it kills the
   whole Browse tree.
 - `adapter::cli::CliBrowseAdapter` is the diagnostic fallback through an
-  injected `CommandRunner`; tests never spawn Browse. Because its arguments are
-  argv-visible, it refuses value-bearing tools (`fill`, `type`, `press`,
-  `select`, `drag`, `upload`); those exist only on the MCP wire. The `open` URL
-  itself still travels in argv, so a query token is visible in the process list
-  (F6, low). The CLI path is diagnostic only; product traffic uses MCP.
+  injected `CommandRunner`; tests never spawn Browse. It refuses all navigation
+  because every URL may contain a secret in its path or query and argv is
+  process-visible. Value-bearing actions are also refused; product calls use
+  MCP only.
 - Both wires share one primitive table in `adapter.rs`; `eval` and the other
   forbidden primitives are absent from every public path.
 - The in-memory `adapter::fake::FakeBrowse` is compiled only under `#[cfg(test)]`.

@@ -177,6 +177,7 @@ fn a_handoff_polls_pending_then_continues() {
 #[test]
 fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
     let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    let second = fixture.open("https://example.com/two");
     fixture.browse.set_handoff(HandoffOutcome::Continued);
     let request = || {
         BrowserRequest::Handoff(HandoffRequest {
@@ -204,15 +205,27 @@ fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
             ..
         })
     ));
-    // A second tab of the same profile inherits authentication without
-    // another handoff, because the mark belongs to the profile.
-    let second = fixture.open("https://example.com/two");
+    // A tab already open in the same profile inherits authentication, because
+    // the mark belongs to the profile. Further navigation is blocked by taint.
     assert_eq!(
         second.profile_id,
         ProfileId::for_run(fixture.principal.run_id)
     );
     assert!(fixture.gateway.sessions.is_authenticated(&fixture.handle));
     assert!(fixture.gateway.sessions.is_authenticated(&second.handle));
+    assert_eq!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Open(OpenRequest {
+                url: "https://example.com/three".into(),
+                read_only: true,
+                group: None,
+                profile_id: None,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::TaintedUrl)
+    );
     // Its content is Restricted, so a read is gated instead of returning text.
     assert!(matches!(
         fixture.gateway.invoke(
@@ -252,6 +265,36 @@ fn authenticated_content_taints_the_run_and_blocks_later_urls() {
             ..
         }))
     ));
+    let scroll_handle = fixture.handle.clone();
+    let scroll = || {
+        BrowserRequest::Scroll(ScrollRequest {
+            handle: scroll_handle.clone(),
+            delta_x: 0,
+            delta_y: 10,
+            meta: RequestMeta::new(),
+        })
+    };
+    let approval = match fixture
+        .gateway
+        .invoke(&fixture.principal, scroll())
+        .unwrap()
+    {
+        ToolOutcome::NeedsApproval(approval) => approval,
+        other => panic!("expected scroll approval, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture
+            .gateway
+            .invoke(&fixture.principal, with_proof(scroll(), proof)),
+        Ok(ToolOutcome::Action(_))
+    ));
+    assert!(
+        fixture
+            .gateway
+            .tainted_runs
+            .contains(&(fixture.principal.bot_id, fixture.principal.run_id))
+    );
     // The human-approved read returns content to the model; the run is now
     // tainted, even though the profile declared Public.
     let approval = match fixture

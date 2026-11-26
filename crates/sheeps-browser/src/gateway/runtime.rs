@@ -100,10 +100,10 @@ impl BrowserGateway {
         // Cleanup must never delete another bot's run state: the stores that
         // are still keyed by run alone are guarded by profile ownership.
         let profile = ProfileId::for_run(run);
-        if self
+        if !self
             .profiles
             .get(&profile)
-            .is_some_and(|binding| !binding.owned_by(bot))
+            .is_some_and(|binding| binding.owned_by(bot))
         {
             return RunEnd {
                 closed_tabs,
@@ -111,7 +111,7 @@ impl BrowserGateway {
                 profile_erased: false,
             };
         }
-        self.approvals.forget_run(run);
+        self.approvals.forget_run(bot, run);
         self.idempotency
             .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
         let _ = self.artifacts.discard_run(run);
@@ -143,6 +143,9 @@ impl BrowserGateway {
         now: Timestamp,
     ) -> BrowserResult<ToolOutcome> {
         let binding = auth.profile()?.clone();
+        if !self.adapter.profile_isolation_proven(&binding) {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
         let origin = page.origin()?;
         let open = self.sessions.count_for_bot(principal.bot_id);
         self.quotas.check_tabs(open, self.limits.max_tabs_per_bot)?;
@@ -376,7 +379,8 @@ impl BrowserGateway {
                 // browser profile inherits it and is treated as `Restricted`.
                 self.authenticated_profiles
                     .insert(session.profile_id().clone());
-                self.sessions.mark_authenticated(&handle, now)?;
+                self.sessions
+                    .mark_profile_authenticated(session.profile_id(), now);
                 match self.observe(session, now) {
                     Ok(observed) => Ok(ToolOutcome::Handoff(HandoffReport {
                         state: HandoffState::Continued,

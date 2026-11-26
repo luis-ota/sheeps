@@ -12,6 +12,7 @@
 //! approvals never enter `arguments`.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use sheeps_core::hash::ContentHash;
@@ -32,12 +33,21 @@ use crate::protocol::*;
 use crate::session::{HandleGenerator, TabHandle};
 
 /// One model-facing call: a canonical tool name and a JSON argument object.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ToolCall {
     /// Canonical `browser.*` name.
     pub name: String,
     /// Allowlisted arguments. Never carries a credential or an approval.
     pub arguments: Value,
+}
+
+impl std::fmt::Debug for ToolCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolCall")
+            .field("name", &self.name)
+            .field("arguments", &"<redacted>")
+            .finish()
+    }
 }
 
 impl ToolCall {
@@ -66,6 +76,9 @@ pub struct SessionGrant {
     pub run_id: RunId,
     /// Profile that holds the live session.
     pub profile_id: ProfileId,
+    /// Optional opaque handle pin. When present, calls must match it exactly;
+    /// when absent, profile and origin still scope the grant.
+    pub tab_handle: Option<TabHandle>,
     /// Origins the model may read or act on under this grant.
     pub origins: BTreeSet<Origin>,
     /// Verbs the pastor approved. `read` is never implied by `act` or vice
@@ -103,16 +116,24 @@ impl SessionGrant {
     ///
     /// A revoked, expired, foreign, or out-of-scope grant is simply absent;
     /// the caller fails closed rather than widening the session.
+    #[allow(clippy::too_many_arguments)]
     pub fn covers(
         &self,
         now: Timestamp,
         bot: BotId,
         run: RunId,
+        profile: &ProfileId,
+        handle: Option<&TabHandle>,
         tool: BrowserTool,
         origin: &Origin,
     ) -> bool {
         self.bot_id == bot
             && self.run_id == run
+            && &self.profile_id == profile
+            && self
+                .tab_handle
+                .as_ref()
+                .is_none_or(|expected| Some(expected) == handle)
             && self.revoked_at.is_none()
             && now <= self.expires_at
             && self.origins.contains(origin)
@@ -131,13 +152,16 @@ impl SessionGrant {
 /// a sheep never inherits a session just because its profile is connected.
 pub trait BrowserSessionPort: Send {
     /// Authorize one call against the grants that are live right now.
-    /// `origin` is present for `browser.open`; other calls carry only opaque
-    /// handles that the gateway resolves separately.
+    /// Profile, origin, and any handle are resolved from gateway-owned state
+    /// before this port is called; model-supplied hints are never trusted.
     fn authorize(
         &self,
         principal: &Principal,
         tool: BrowserTool,
+        _handle: Option<&TabHandle>,
+        profile: Option<&ProfileId>,
         origin: Option<&Origin>,
+        now: Timestamp,
     ) -> BrowserResult<()>;
 
     /// Active grant for one run and profile, when one exists. Used by the
@@ -150,6 +174,75 @@ pub trait BrowserSessionPort: Send {
     ) -> BrowserResult<Option<SessionGrant>>;
 }
 
+/// Storage boundary for session grants. Production implements this with its
+/// durable coordinator store; this adapter never caches grants, so revocation
+/// and expiry are observed on every call.
+pub trait SessionGrantRepository: Send + Sync {
+    /// Load the current record for exactly this principal and profile.
+    fn load(
+        &self,
+        bot: BotId,
+        run: RunId,
+        profile: &ProfileId,
+    ) -> BrowserResult<Option<SessionGrant>>;
+}
+
+/// Grant-checking implementation for the runtime session port.
+pub struct GrantSessionPort {
+    repository: Arc<dyn SessionGrantRepository>,
+}
+
+impl GrantSessionPort {
+    /// Build over the coordinator's durable grant repository.
+    pub fn new(repository: Arc<dyn SessionGrantRepository>) -> Self {
+        Self { repository }
+    }
+}
+
+impl BrowserSessionPort for GrantSessionPort {
+    fn authorize(
+        &self,
+        principal: &Principal,
+        tool: BrowserTool,
+        handle: Option<&TabHandle>,
+        profile: Option<&ProfileId>,
+        origin: Option<&Origin>,
+        now: Timestamp,
+    ) -> BrowserResult<()> {
+        let (Some(profile), Some(origin)) = (profile, origin) else {
+            // Non-session tools (status and profile binding) are governed by
+            // the standing capability fence, not a borrowed-session grant.
+            return Ok(());
+        };
+        let grant = self
+            .repository
+            .load(principal.bot_id, principal.run_id, profile)?
+            .ok_or(BrowserError::SessionGrantRequired)?;
+        if grant.covers(
+            now,
+            principal.bot_id,
+            principal.run_id,
+            profile,
+            handle,
+            tool,
+            origin,
+        ) {
+            Ok(())
+        } else {
+            Err(BrowserError::SessionGrantRequired)
+        }
+    }
+
+    fn grant(
+        &self,
+        bot: BotId,
+        run: RunId,
+        profile: &ProfileId,
+    ) -> BrowserResult<Option<SessionGrant>> {
+        self.repository.load(bot, run, profile)
+    }
+}
+
 /// Fail-closed port for composition tests and for placements with no grants.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoSessionGrants;
@@ -159,7 +252,10 @@ impl BrowserSessionPort for NoSessionGrants {
         &self,
         _principal: &Principal,
         _tool: BrowserTool,
+        _handle: Option<&TabHandle>,
+        _profile: Option<&ProfileId>,
         _origin: Option<&Origin>,
+        _now: Timestamp,
     ) -> BrowserResult<()> {
         Err(BrowserError::SessionGrantRequired)
     }
@@ -225,7 +321,14 @@ impl BrowserRuntime {
 
     /// Dispatch one model-facing call.
     pub fn invoke(&mut self, principal: &Principal, call: ToolCall) -> BrowserResult<ToolOutcome> {
-        let request = parse_call(&call)?;
+        let request = match parse_call(&call) {
+            Ok(request) => request,
+            Err(error) => {
+                self.gateway
+                    .record_runtime_denial(principal, BrowserTool::Status, error.code())?;
+                return Err(error);
+            }
+        };
         self.invoke_typed(principal, request)
     }
 
@@ -235,12 +338,26 @@ impl BrowserRuntime {
         principal: &Principal,
         request: BrowserRequest,
     ) -> BrowserResult<ToolOutcome> {
-        let origin = match &request {
-            BrowserRequest::Open(open) => Origin::parse(&open.url).ok(),
-            _ => None,
+        let (profile, origin) = match self.gateway.resolve_runtime_target(principal, &request) {
+            Ok(target) => target,
+            Err(error) => {
+                self.gateway
+                    .record_runtime_denial(principal, request.tool(), error.code())?;
+                return Err(error);
+            }
         };
-        self.sessions
-            .authorize(principal, request.tool(), origin.as_ref())?;
+        if let Err(error) = self.sessions.authorize(
+            principal,
+            request.tool(),
+            request.handle(),
+            profile.as_ref(),
+            origin.as_ref(),
+            self.gateway.now(),
+        ) {
+            self.gateway
+                .record_runtime_denial(principal, request.tool(), error.code())?;
+            return Err(error);
+        }
         self.gateway.invoke(principal, request)
     }
 
@@ -657,8 +774,90 @@ mod tests {
         let principal =
             Principal::new(bot, run, "ws", crate::authorization::BrowserGrant::empty()).unwrap();
         assert_eq!(
-            NoSessionGrants.authorize(&principal, BrowserTool::Read, None),
+            NoSessionGrants.authorize(
+                &principal,
+                BrowserTool::Read,
+                None,
+                None,
+                None,
+                Timestamp::from_millis(1)
+            ),
             Err(BrowserError::SessionGrantRequired)
         );
+    }
+
+    #[test]
+    fn tool_call_debug_never_formats_arguments() {
+        let call = ToolCall::new("browser.act", json!({"value": "sentinel-secret"}));
+        let rendered = format!("{call:?}");
+        assert!(rendered.contains("<redacted>"));
+        assert!(!rendered.contains("sentinel-secret"));
+    }
+
+    #[test]
+    fn session_grant_is_bound_to_profile_and_scope() {
+        let bot = BotId::from_ulid(ulid::Ulid::new());
+        let run = RunId::from_ulid(ulid::Ulid::new());
+        let profile = ProfileId::for_run(run);
+        let other_profile = ProfileId::for_bot(bot);
+        let origin = Origin::parse("https://example.com").unwrap();
+        let pinned_handle = TabHandle::from_u128(1);
+        let grant = SessionGrant {
+            grant_id: "grant-1".into(),
+            bot_id: bot,
+            run_id: run,
+            profile_id: profile.clone(),
+            tab_handle: Some(pinned_handle.clone()),
+            origins: [origin.clone()].into_iter().collect(),
+            verbs: [SessionVerb::Read].into_iter().collect(),
+            expires_at: Timestamp::from_millis(100),
+            revoked_at: None,
+            approval_id: "approval-1".into(),
+        };
+        assert!(grant.covers(
+            Timestamp::from_millis(50),
+            bot,
+            run,
+            &profile,
+            Some(&pinned_handle),
+            BrowserTool::Read,
+            &origin
+        ));
+        assert!(!grant.covers(
+            Timestamp::from_millis(50),
+            bot,
+            run,
+            &other_profile,
+            Some(&pinned_handle),
+            BrowserTool::Read,
+            &origin
+        ));
+        assert!(!grant.covers(
+            Timestamp::from_millis(101),
+            bot,
+            run,
+            &profile,
+            Some(&pinned_handle),
+            BrowserTool::Read,
+            &origin
+        ));
+        assert!(!grant.covers(
+            Timestamp::from_millis(50),
+            bot,
+            run,
+            &profile,
+            Some(&pinned_handle),
+            BrowserTool::Act,
+            &origin
+        ));
+        assert!(!grant.covers(
+            Timestamp::from_millis(50),
+            bot,
+            run,
+            &profile,
+            None,
+            BrowserTool::Read,
+            &origin
+        ));
     }
 }

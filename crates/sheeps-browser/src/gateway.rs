@@ -66,6 +66,21 @@ pub trait ToolGateway {
     fn catalog(&self, principal: &Principal) -> BrowserResult<Vec<ToolDescriptor>>;
 }
 
+/// Local step-up verifier. The gateway accepts no boolean assertion as proof;
+/// the composition root verifies an operator-authenticated, one-time assertion
+/// (for example a TUI unlock challenge) before the `a3` decision is recorded.
+pub trait StepUpVerifier: Send {
+    /// Verify a one-time assertion for this human and exact run.
+    fn verify(
+        &mut self,
+        human: &str,
+        bot: BotId,
+        run: RunId,
+        assertion: &str,
+        now: Timestamp,
+    ) -> BrowserResult<()>;
+}
+
 /// What `end_run` cleaned up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunEnd {
@@ -109,6 +124,7 @@ pub struct BrowserGateway {
     handles: Box<dyn HandleGenerator>,
     clock: Box<dyn Clock>,
     audit: Box<dyn AuditSink>,
+    step_up: Option<Box<dyn StepUpVerifier>>,
     limits: BrowserLimits,
     quotas: QuotaLedger,
     policy_version: u64,
@@ -155,6 +171,7 @@ impl BrowserGateway {
             handles,
             clock,
             audit,
+            step_up: None,
             limits: BrowserLimits::default(),
             quotas: QuotaLedger::default(),
             policy_version: 1,
@@ -204,6 +221,18 @@ impl BrowserGateway {
         self
     }
 
+    /// Inject the operator's local step-up verifier. Without it, every `a3`
+    /// approval fails closed.
+    pub fn with_step_up_verifier(mut self, verifier: Box<dyn StepUpVerifier>) -> Self {
+        self.step_up = Some(verifier);
+        self
+    }
+
+    /// Gateway clock for the session-grant boundary.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     /// Register an already-approved profile binding (operator side).
     pub fn register_profile(&mut self, binding: ProfileBinding) -> BrowserResult<()> {
         self.profiles.insert(binding)
@@ -215,8 +244,18 @@ impl BrowserGateway {
         bot: BotId,
         run: RunId,
         op_hash: ContentHash,
-        step_up: bool,
+        step_up_assertion: Option<&str>,
     ) -> BrowserResult<()> {
+        let step_up = match step_up_assertion {
+            Some(assertion) => {
+                self.step_up
+                    .as_mut()
+                    .ok_or(BrowserError::Unavailable("step_up_verifier"))?
+                    .verify("pastor", bot, run, assertion, self.clock.now())?;
+                true
+            }
+            None => false,
+        };
         self.approvals
             .record_human_decision(bot, run, op_hash, step_up, self.clock.now())
     }
@@ -253,6 +292,12 @@ impl BrowserGateway {
         let tool = request.tool();
         if !principal.grant.allows_tool(tool) {
             return Err(BrowserError::UnknownTool);
+        }
+        if matches!(
+            tool,
+            BrowserTool::CaptureNetwork | BrowserTool::CaptureConsole | BrowserTool::Record
+        ) {
+            return Err(BrowserError::Unavailable("capture_disabled"));
         }
         // A URL that came from an authenticated read is tainted. It is never
         // a grant, an origin approval, or a new public navigation, whatever
@@ -317,10 +362,16 @@ impl BrowserGateway {
         request: &BrowserRequest,
         outcome: &ToolOutcome,
     ) {
-        if !request.tool().reads_content() || matches!(outcome, ToolOutcome::NeedsApproval(_)) {
+        if !request.tool().exposes_page_metadata()
+            || matches!(outcome, ToolOutcome::NeedsApproval(_))
+        {
             return;
         }
-        let Some(handle) = request.handle() else {
+        let handle = request.handle().or(match outcome {
+            ToolOutcome::Opened(opened) => Some(&opened.handle),
+            _ => None,
+        });
+        let Some(handle) = handle else {
             return;
         };
         let Ok(session) =
@@ -329,7 +380,19 @@ impl BrowserGateway {
         else {
             return;
         };
-        if session.authenticated() || self.authenticated_profiles.contains(session.profile_id()) {
+        let persistent = self
+            .profiles
+            .get(session.profile_id())
+            .is_some_and(|binding| {
+                matches!(
+                    binding.kind(),
+                    crate::profile::ProfileKind::Bot | crate::profile::ProfileKind::Pastor
+                )
+            });
+        if session.authenticated()
+            || persistent
+            || self.authenticated_profiles.contains(session.profile_id())
+        {
             self.tainted_runs
                 .insert((principal.bot_id, principal.run_id));
         }
@@ -368,7 +431,14 @@ impl BrowserGateway {
         binding: &ProfileBinding,
     ) -> DataClass {
         let class = binding.class();
-        if session.authenticated() || self.authenticated_profiles.contains(binding.id()) {
+        let persistent = matches!(
+            binding.kind(),
+            crate::profile::ProfileKind::Bot | crate::profile::ProfileKind::Pastor
+        );
+        if persistent
+            || session.authenticated()
+            || self.authenticated_profiles.contains(binding.id())
+        {
             class.max(DataClass::Restricted)
         } else {
             class
@@ -843,6 +913,26 @@ impl ToolGateway for BrowserGateway {
             BrowserRequest::Record(_) => Some("record".to_owned()),
             _ => None,
         };
+        // A durable, content-free intent precedes idle cleanup and dispatch.
+        // If the process crashes after a remote effect, recovery sees Pending
+        // rather than silently losing the call.
+        self.audit.record(AuditEvent {
+            occurred_at: self.clock.now(),
+            tool,
+            class: tool.base_class(),
+            decision: AuditDecision::Pending,
+            bot_id: principal.bot_id,
+            run_id: principal.run_id,
+            workspace_id: principal.workspace_id.clone(),
+            profile_id: self.trace.profile.clone(),
+            tab_handle: self.trace.handle.clone(),
+            origin_digest: None,
+            page_digest: None,
+            op_hash: None,
+            action: self.trace.action.clone(),
+            error_code: None,
+            bytes_out: 0,
+        })?;
         // A tab that has been idle past its limit is retired before the next
         // call, so a bot cannot pin browser resources indefinitely.
         self.retire_idle_tabs(self.clock.now());
@@ -864,8 +954,9 @@ impl ToolGateway for BrowserGateway {
             ),
             Err(error) => (AuditDecision::Denied, Some(error.code()), 0),
         };
+        let audit_handle = self.trace.handle.clone();
         let trace = std::mem::take(&mut self.trace);
-        self.audit.record(AuditEvent {
+        let audit_result = self.audit.record(AuditEvent {
             occurred_at: self.clock.now(),
             tool,
             class,
@@ -875,13 +966,39 @@ impl ToolGateway for BrowserGateway {
             workspace_id: principal.workspace_id.clone(),
             profile_id: trace.profile,
             tab_handle: trace.handle,
-            origin: trace.origin,
+            origin_digest: trace
+                .origin
+                .as_ref()
+                .map(|origin| self.approval_key.mac(origin.to_string().as_bytes())),
             page_digest: trace.page_digest,
             op_hash: trace.op_hash,
             action: trace.action,
             error_code,
             bytes_out,
-        })?;
+        });
+        if audit_result.is_err() {
+            if let Some(handle) = audit_handle {
+                self.mark_unknown(&handle, self.clock.now());
+            }
+            return Err(
+                if matches!(
+                    tool,
+                    BrowserTool::Open
+                        | BrowserTool::Scroll
+                        | BrowserTool::Hover
+                        | BrowserTool::Act
+                        | BrowserTool::Upload
+                        | BrowserTool::Handoff
+                        | BrowserTool::Record
+                        | BrowserTool::TabsClose
+                        | BrowserTool::ProfileBind
+                ) {
+                    BrowserError::AmbiguousResult("audit_finalize")
+                } else {
+                    BrowserError::Internal("audit_finalize")
+                },
+            );
+        }
         result
     }
 
@@ -896,6 +1013,12 @@ impl ToolGateway for BrowserGateway {
             .unwrap_or(DataClass::Public);
         let mut catalog = Vec::new();
         for tool in &principal.grant.tools {
+            if matches!(
+                tool,
+                BrowserTool::CaptureNetwork | BrowserTool::CaptureConsole | BrowserTool::Record
+            ) {
+                continue;
+            }
             let class = tool.class_for(data_class);
             if !class.fits(principal.grant.max_class) {
                 continue;

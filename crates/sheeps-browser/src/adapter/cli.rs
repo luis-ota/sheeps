@@ -296,17 +296,10 @@ impl<R: CommandRunner> Wire for CliWire<R> {
 /// The name list is the act surface with a value; the argument scan is defense
 /// in depth for any primitive that gains a value field later.
 fn carries_argv_secret(tool: &str, arguments: &Value) -> bool {
-    // F6: a query string or userinfo in an `open` URL would put a token in
-    // argv, where every local user can read it. The diagnostic wire refuses
-    // those URLs before spawning; token-bearing opens belong on the MCP wire.
+    // F6: every URL is private input. Even a path-only URL may embed a token,
+    // so navigation is disabled on the argv-based diagnostic transport.
     if tool == "navigate" {
-        return arguments
-            .get("url")
-            .and_then(Value::as_str)
-            .is_some_and(|url| {
-                url.chars().any(|ch| matches!(ch, '?' | '#' | '@'))
-                    || url.to_ascii_lowercase().contains("%3f")
-            });
+        return true;
     }
     if matches!(
         tool,
@@ -409,10 +402,10 @@ mod tests {
     }
 
     #[test]
-    fn open_builds_a_json_call_without_a_token() {
+    fn cli_never_places_any_open_url_in_argv() {
         let runner = FakeRunner::new(r#"{"tab":7,"url":"https://example.com","title":"T"}"#);
         let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
-        let page = adapter
+        let error = adapter
             .open(&AdapterOpen {
                 url: "https://example.com".into(),
                 read_only: true,
@@ -420,18 +413,15 @@ mod tests {
                 allowed_origins: vec!["https://example.com".into()],
                 browser_id: "chrome-1".into(),
             })
-            .unwrap();
-        assert_eq!(page.tab, BrowseTab::new(7));
-        let calls = runner.calls();
-        assert_eq!(calls[0][0], "navigate");
-        assert!(calls[0].contains(&"--json".to_owned()));
-        assert!(calls[0].join(" ").contains("chrome-1"));
-        assert!(!calls[0].join(" ").contains("relay-token"));
+            .unwrap_err();
+        assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
+        assert!(runner.calls().is_empty());
     }
 
     #[test]
     fn token_bearing_open_urls_are_refused_before_argv() {
         for url in [
+            "https://example.com/secret-123456",
             "https://example.com/invoices?token=abc",
             "https://user@example.com/",
             "https://example.com/a%3Ftoken=abc",

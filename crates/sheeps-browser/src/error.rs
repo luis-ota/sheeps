@@ -73,6 +73,10 @@ pub enum BrowserError {
     #[error("no explicit browser session grant is active for this call")]
     SessionGrantRequired,
 
+    /// Text-entry primitives are reserved for the human handoff surface.
+    #[error("text entry must be completed by a human in browser.handoff")]
+    HumanInputRequired,
+
     /// A configured browser quota would be exceeded.
     #[error("browser quota exceeded: {0}")]
     Quota(&'static str),
@@ -163,6 +167,7 @@ impl BrowserError {
             Self::CredentialInPayload => "E_CREDENTIAL_IN_PAYLOAD",
             Self::TaintedUrl => "E_TAINTED_URL",
             Self::SessionGrantRequired => "E_SESSION_GRANT",
+            Self::HumanInputRequired => "E_HUMAN_INPUT_REQUIRED",
             Self::Quota(_) => "E_QUOTA",
             Self::RateLimit(_) => "E_RATE_LIMIT",
             Self::UnsupportedVersion { .. } => "E_UNSUPPORTED_VERSION",

@@ -39,6 +39,25 @@ impl AddressResolver for TestResolver {
         ))])
     }
 }
+
+struct TestStepUp;
+
+impl StepUpVerifier for TestStepUp {
+    fn verify(
+        &mut self,
+        _human: &str,
+        _bot: BotId,
+        _run: RunId,
+        assertion: &str,
+        _now: sheeps_core::time::Timestamp,
+    ) -> BrowserResult<()> {
+        if assertion == "test-local-step-up" {
+            Ok(())
+        } else {
+            Err(BrowserError::ApprovalMismatch)
+        }
+    }
+}
 impl AuditSink for RecordingAudit {
     fn record(&mut self, event: AuditEvent) -> BrowserResult<()> {
         self.0
@@ -105,7 +124,8 @@ fn fixture_binding(
         Box::new(audit.clone()),
         ApprovalKey::from_bytes([7_u8; 32]),
     )
-    .with_resolver(Box::new(TestResolver));
+    .with_resolver(Box::new(TestResolver))
+    .with_step_up_verifier(Box::new(TestStepUp));
     let bot = BotId::from_ulid(Ulid::new());
     let run = RunId::from_ulid(Ulid::new());
     let profile = ProfileBinding::new(
@@ -206,7 +226,7 @@ fn approve(fixture: &mut Fixture, approval: &ApprovalRequest, step_up: bool) -> 
             fixture.principal.bot_id,
             fixture.principal.run_id,
             approval.op_hash,
-            step_up,
+            step_up.then_some("test-local-step-up"),
         )
         .unwrap();
     ApprovalProof {
@@ -236,6 +256,8 @@ fn with_proof(request: BrowserRequest, proof: ApprovalProof) -> BrowserRequest {
         BrowserRequest::Find(find) => find.meta = RequestMeta::new().with_approval(proof),
         BrowserRequest::Screenshot(shot) => shot.meta = RequestMeta::new().with_approval(proof),
         BrowserRequest::Wait(wait) => wait.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Scroll(scroll) => scroll.meta = RequestMeta::new().with_approval(proof),
+        BrowserRequest::Hover(hover) => hover.meta = RequestMeta::new().with_approval(proof),
         BrowserRequest::CaptureNetwork(capture) => {
             capture.meta = RequestMeta::new().with_approval(proof);
         }

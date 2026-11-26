@@ -17,7 +17,7 @@ use crate::error::{BrowserError, BrowserResult};
 use crate::gateway::BrowserGateway;
 use crate::origin::{Origin, PageUrl};
 use crate::profile::{DataClass, ProfileBinding, ProfileId};
-use crate::protocol::{CaptureOutcome, StatusReport};
+use crate::protocol::{BrowserRequest, CaptureOutcome, StatusReport};
 use crate::session::{BrowserSession, SessionState, TabHandle};
 use crate::text::{OpaqueText, sanitize_text};
 
@@ -115,6 +115,62 @@ struct Resolved {
 }
 
 impl BrowserGateway {
+    /// Resolve the port authorization target from gateway-owned state. Model
+    /// handles and profile hints are never treated as proof of ownership.
+    pub(crate) fn resolve_runtime_target(
+        &mut self,
+        principal: &Principal,
+        request: &BrowserRequest,
+    ) -> BrowserResult<(Option<ProfileId>, Option<Origin>)> {
+        match request {
+            BrowserRequest::Open(open) => {
+                let binding = self.resolve_profile(principal, open.profile_id.as_ref())?;
+                Ok((
+                    Some(binding.id().clone()),
+                    Some(PageUrl::parse(&open.url)?.origin()?),
+                ))
+            }
+            BrowserRequest::ProfileBind(bind) => Ok((Some(bind.profile_id.clone()), None)),
+            BrowserRequest::Status(_) => Ok((None, None)),
+            _ => {
+                let handle = request
+                    .handle()
+                    .ok_or(BrowserError::Internal("runtime_target"))?;
+                let now = self.clock.now();
+                let (session, binding) = self.session_scope(principal, handle, now)?;
+                let origin = session_origin(&session)?.ok_or(BrowserError::Conflict)?;
+                Ok((Some(binding.id().clone()), Some(origin)))
+            }
+        }
+    }
+
+    /// Content-free audit for failures at the runtime parsing/grant boundary.
+    /// No argument, URL, handle, or model value is accepted here.
+    pub(crate) fn record_runtime_denial(
+        &mut self,
+        principal: &Principal,
+        tool: BrowserTool,
+        code: &'static str,
+    ) -> BrowserResult<()> {
+        self.audit.record(crate::audit::AuditEvent {
+            occurred_at: self.clock.now(),
+            tool,
+            class: tool.base_class(),
+            decision: crate::audit::AuditDecision::Denied,
+            bot_id: principal.bot_id,
+            run_id: principal.run_id,
+            workspace_id: principal.workspace_id.clone(),
+            profile_id: None,
+            tab_handle: None,
+            origin_digest: None,
+            page_digest: None,
+            op_hash: None,
+            action: Some("runtime_boundary".to_owned()),
+            error_code: Some(code),
+            bytes_out: 0,
+        })
+    }
+
     pub(crate) fn authorize(
         &mut self,
         principal: &Principal,
@@ -135,7 +191,14 @@ impl BrowserGateway {
         // The mark is inherited by tabs opened later, not only the tab that
         // was in front of the human.
         let mut data_class = binding.as_ref().map_or(DataClass::Public, |b| b.class());
-        let authenticated = session.as_ref().is_some_and(BrowserSession::authenticated)
+        let persistent_profile = binding.as_ref().is_some_and(|binding| {
+            matches!(
+                binding.kind(),
+                crate::profile::ProfileKind::Bot | crate::profile::ProfileKind::Pastor
+            )
+        });
+        let authenticated = persistent_profile
+            || session.as_ref().is_some_and(BrowserSession::authenticated)
             || binding
                 .as_ref()
                 .is_some_and(|b| self.authenticated_profiles.contains(b.id()));
@@ -364,7 +427,7 @@ impl BrowserGateway {
         Ok(addresses)
     }
 
-    fn resolve_profile(
+    pub(crate) fn resolve_profile(
         &self,
         principal: &Principal,
         hint: Option<&ProfileId>,
@@ -391,7 +454,7 @@ impl BrowserGateway {
             .bind(&profile, principal.bot_id, &principal.workspace_id)
     }
 
-    fn session_scope(
+    pub(crate) fn session_scope(
         &mut self,
         principal: &Principal,
         handle: &TabHandle,

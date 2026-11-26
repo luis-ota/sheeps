@@ -175,7 +175,7 @@ fn a_rejected_screenshot_discards_only_its_staging_file() {
 }
 
 #[test]
-fn a_recording_carries_before_and_after_digests() {
+fn recording_is_unavailable_without_local_capture_sanitization() {
     let mut fixture = fixture();
     let handle = fixture.handle.clone();
     let request = || {
@@ -186,24 +186,8 @@ fn a_recording_carries_before_and_after_digests() {
             meta: RequestMeta::new(),
         })
     };
-    let gate = fixture
-        .gateway
-        .invoke(&fixture.principal, request())
-        .unwrap();
-    let ToolOutcome::NeedsApproval(approval) = gate else {
-        panic!("expected approval");
-    };
-    let proof = approve(&mut fixture, &approval, false);
-    let outcome = fixture
-        .gateway
-        .invoke(&fixture.principal, with_proof(request(), proof))
-        .unwrap();
-    let ToolOutcome::Recording(receipt) = outcome else {
-        panic!("expected recording");
-    };
-    assert!(receipt.page_digest_before.is_some());
-    assert_eq!(receipt.page_digest, receipt.page_digest_before);
-    // A recording can contain an authenticated session and is always stored
-    // as the most restricted class.
-    assert_eq!(receipt.classification, DataClass::Restricted);
+    assert_eq!(
+        fixture.gateway.invoke(&fixture.principal, request()),
+        Err(BrowserError::Unavailable("capture_disabled"))
+    );
 }

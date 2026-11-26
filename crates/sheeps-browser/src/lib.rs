@@ -81,7 +81,7 @@ pub use detect::{
     parse_version_output,
 };
 pub use error::{BrowserError, BrowserResult};
-pub use gateway::{BrowserGateway, RunEnd, SystemClock, TestClock, ToolGateway};
+pub use gateway::{BrowserGateway, RunEnd, StepUpVerifier, SystemClock, TestClock, ToolGateway};
 pub use limits::{BrowserLimits, QuotaLedger};
 pub use origin::{AddressResolver, Origin, OriginPolicy, PageUrl, SystemResolver};
 pub use profile::{
@@ -96,8 +96,8 @@ pub use protocol::{
     TabsCloseRequest, ToolOutcome, UploadRequest, WaitOutcome, WaitRequest,
 };
 pub use runtime::{
-    BrowserRuntime, BrowserSessionPort, NoSessionGrants, SessionGrant, SessionVerb, ToolCall,
-    parse_call,
+    BrowserRuntime, BrowserSessionPort, GrantSessionPort, NoSessionGrants, SessionGrant,
+    SessionGrantRepository, SessionVerb, ToolCall, parse_call,
 };
 pub use session::{
     BrowseTab, BrowserSession, HandleGenerator, SequenceHandleGenerator, SessionDraft,

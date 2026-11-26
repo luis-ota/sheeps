@@ -87,23 +87,33 @@ fn a_cached_read_is_reauthorized_before_replay() {
 #[test]
 fn scroll_with_a_key_still_runs_every_time() {
     let mut fixture = fixture();
+    let handle = fixture.handle.clone();
     let scroll = || {
         BrowserRequest::Scroll(ScrollRequest {
-            handle: fixture.handle.clone(),
+            handle: handle.clone(),
             delta_x: 0,
             delta_y: 120,
             meta: RequestMeta::new().with_key("s1"),
         })
     };
     let before = fixture.browse.calls().len();
-    fixture
-        .gateway
-        .invoke(&fixture.principal, scroll())
-        .unwrap();
-    fixture
-        .gateway
-        .invoke(&fixture.principal, scroll())
-        .unwrap();
+    for _ in 0..2 {
+        let approval = match fixture
+            .gateway
+            .invoke(&fixture.principal, scroll())
+            .unwrap()
+        {
+            ToolOutcome::NeedsApproval(approval) => approval,
+            other => panic!("expected scroll approval, got {other:?}"),
+        };
+        let proof = approve(&mut fixture, &approval, false);
+        assert!(matches!(
+            fixture
+                .gateway
+                .invoke(&fixture.principal, with_proof(scroll(), proof)),
+            Ok(ToolOutcome::Action(_))
+        ));
+    }
     // Two scrolls plus the snapshot each one takes to re-observe the page.
     assert_eq!(fixture.browse.calls().len() - before, 4);
 }

@@ -9,13 +9,14 @@ use sheeps_core::time::Timestamp;
 
 use crate::class::{ApprovalClass, BrowserTool};
 use crate::error::{BrowserError, BrowserResult};
-use crate::origin::Origin;
 use crate::profile::ProfileId;
 use crate::session::TabHandle;
 
 /// Gateway decision recorded on every call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditDecision {
+    /// Durable intent written before adapter dispatch.
+    Pending,
     /// Allowed without notification.
     Allowed,
     /// Allowed and notified (`a1`).
@@ -26,6 +27,8 @@ pub enum AuditDecision {
     NeedsApproval,
     /// Refused before dispatch.
     Denied,
+    /// The operation may have happened but could not be durably finalized.
+    Unknown,
 }
 
 /// One audit record.
@@ -49,8 +52,8 @@ pub struct AuditEvent {
     pub profile_id: Option<ProfileId>,
     /// Opaque tab handle, when known.
     pub tab_handle: Option<TabHandle>,
-    /// Origin of the operation.
-    pub origin: Option<Origin>,
+    /// Opaque HMAC of the operation origin; never contains a URL or host.
+    pub origin_digest: Option<ContentHash>,
     /// Page digest at decision time.
     pub page_digest: Option<ContentHash>,
     /// HMAC of the exact operation, when an approval was consumed.
@@ -70,7 +73,9 @@ pub struct AuditEvent {
 /// its audit record must never be reported as a clean success. A sink that
 /// buffers in memory is not a valid production implementation.
 pub trait AuditSink: Send {
-    /// Append one event, returning only after the record is durable.
+    /// Append one event, returning only after the record is durable. A
+    /// `Pending` intent is recorded before any adapter effect and a terminal
+    /// event follows it; implementations must preserve both across restart.
     fn record(&mut self, event: AuditEvent) -> BrowserResult<()>;
 }
 
@@ -101,7 +106,7 @@ mod tests {
             workspace_id: "ws".into(),
             profile_id: None,
             tab_handle: None,
-            origin: Some(Origin::parse("https://example.com").unwrap()),
+            origin_digest: None,
             page_digest: Some(ContentHash::compute_bytes(b"page")),
             op_hash: None,
             action: None,
@@ -109,7 +114,7 @@ mod tests {
             bytes_out: 42,
         };
         let rendered = format!("{event:?}");
-        assert!(rendered.contains("example.com"));
+        assert!(!rendered.contains("example.com"));
         assert!(!rendered.contains("cookie"));
         assert!(!rendered.contains("token"));
     }

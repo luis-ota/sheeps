@@ -158,7 +158,7 @@ impl BrowserTool {
             | Self::Screenshot
             | Self::Wait
             | Self::TabsClose => ApprovalClass::A0,
-            Self::Open | Self::Scroll | Self::Hover | Self::Handoff => ApprovalClass::A1,
+            Self::Open | Self::Handoff => ApprovalClass::A1,
             // Console capture can expose credentials, tokens, and page data;
             // recording and network capture always need a human. None of them
             // is a1 "notify only".
@@ -166,7 +166,9 @@ impl BrowserTool {
             | Self::Upload
             | Self::CaptureNetwork
             | Self::CaptureConsole
-            | Self::Record => ApprovalClass::A2,
+            | Self::Record
+            | Self::Scroll
+            | Self::Hover => ApprovalClass::A2,
             Self::ProfileBind => ApprovalClass::A3,
         }
     }
@@ -213,7 +215,7 @@ impl BrowserTool {
 
     /// Whether the tool changes page or remote state and so needs a writable tab.
     pub const fn writes(self) -> bool {
-        matches!(self, Self::Act | Self::Upload)
+        matches!(self, Self::Scroll | Self::Hover | Self::Act | Self::Upload)
     }
 
     /// Whether the live page digest must be re-verified right before dispatch.

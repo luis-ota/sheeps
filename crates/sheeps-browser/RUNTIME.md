@@ -46,11 +46,18 @@ approval is attached only by the trusted coordinator via `invoke_typed`.
 - `SessionGrant`: explicit `(grant_id, bot, run, profile, origins, verbs,
   expiry, revocation, approval_id)` record. A handoff also requires
   `BrowserGrant::allow_authenticated_sessions`.
+- `ContentTaint` and `ToolCall` intentionally remain owned by this family
+  instead of importing `sheeps-web-tools` types: browser authorization carries
+  browser-session provenance, and `ToolCall` is the canonical browser MCP
+  envelope. Moving either through a neutral crate would create a new
+  cross-family API surface; neither is provider-facing, and behavior is not
+  duplicated inside this crate.
 
 ## Authenticated content does not become public egress
 
 The pastor types credentials into his own browser during a handoff. Once a
-read returns content from an authenticated tab, the run is tainted:
+call returns page-derived content or metadata from an authenticated or persistent
+profile, the run is tainted:
 `browser.open` is refused with `E_TAINTED_URL` before DNS, gate, or adapter
 dispatch. The coordinator can also set `Principal.taint` from its own trusted
 provenance. No cookie, header, token, password, OTP, profile path, or real tab
