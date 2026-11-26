@@ -33,8 +33,8 @@ use crate::adapter::{AdapterAction, AdapterSnapshot, BrowseAdapter, HandoffTicke
 use crate::approval::{ApprovalKey, ApprovalLedger};
 use crate::artifact::{ArtifactMetadata, ArtifactStore};
 use crate::audit::{AuditDecision, AuditEvent, AuditSink};
-use crate::authorization::Principal;
-use crate::class::{ApprovalClass, ToolDescriptor};
+use crate::authorization::{ContentTaint, Principal};
+use crate::class::{ApprovalClass, BrowserTool, ToolDescriptor};
 use crate::error::{BrowserError, BrowserResult};
 use crate::limits::{BrowserLimits, QuotaLedger};
 use crate::origin::{AddressResolver, OriginPolicy, PageUrl, SystemResolver};
@@ -123,6 +123,9 @@ pub struct BrowserGateway {
     /// The mark is per profile, not per tab: every tab opened later in the
     /// same profile inherits it until the profile itself is gone.
     authenticated_profiles: BTreeSet<ProfileId>,
+    /// Runs whose next URL came from authenticated content. A tainted URL is
+    /// refused before any gate, DNS lookup, or adapter call.
+    tainted_runs: BTreeSet<(BotId, RunId)>,
     open_sequence: u64,
     trace: Trace,
 }
@@ -163,6 +166,7 @@ impl BrowserGateway {
             handoffs: BTreeMap::new(),
             dns_cache: BTreeMap::new(),
             authenticated_profiles: BTreeSet::new(),
+            tainted_runs: BTreeSet::new(),
             open_sequence: 0,
             trace: Trace::default(),
         }
@@ -250,6 +254,17 @@ impl BrowserGateway {
         if !principal.grant.allows_tool(tool) {
             return Err(BrowserError::UnknownTool);
         }
+        // A URL that came from an authenticated read is tainted. It is never
+        // a grant, an origin approval, or a new public navigation, whatever
+        // its host looks like. The check runs before DNS and before the gate.
+        if tool == BrowserTool::Open
+            && (principal.taint == ContentTaint::Authenticated
+                || self
+                    .tainted_runs
+                    .contains(&(principal.bot_id, principal.run_id)))
+        {
+            return Err(BrowserError::TaintedUrl);
+        }
         request.validate()?;
         let meta = request.meta();
         let cache_key = match &meta.idempotency_key {
@@ -275,6 +290,7 @@ impl BrowserGateway {
             }
         }
         let outcome = self.dispatch_inner(principal, &request)?;
+        self.note_content_taint(principal, &request, &outcome);
         if let (true, Some(key)) = (tool.idempotent(), cache_key) {
             if !matches!(outcome, ToolOutcome::NeedsApproval(_)) {
                 let class = self.trace.class.unwrap_or_else(|| tool.base_class());
@@ -290,6 +306,33 @@ impl BrowserGateway {
             }
         }
         Ok(outcome)
+    }
+
+    /// Content returned from an authenticated tab taints the run: the model
+    /// now holds data the human only approved inside the browser, so a later
+    /// `browser.open` cannot turn a URL derived from it into public egress.
+    fn note_content_taint(
+        &mut self,
+        principal: &Principal,
+        request: &BrowserRequest,
+        outcome: &ToolOutcome,
+    ) {
+        if !request.tool().reads_content() || matches!(outcome, ToolOutcome::NeedsApproval(_)) {
+            return;
+        }
+        let Some(handle) = request.handle() else {
+            return;
+        };
+        let Ok(session) =
+            self.sessions
+                .resolve(handle, principal.bot_id, principal.run_id, self.clock.now())
+        else {
+            return;
+        };
+        if session.authenticated() || self.authenticated_profiles.contains(session.profile_id()) {
+            self.tainted_runs
+                .insert((principal.bot_id, principal.run_id));
+        }
     }
 
     fn gate(
@@ -536,10 +579,14 @@ impl BrowserGateway {
                 let auth =
                     proceed!(self.gate(&ctx, request, Target::Tab(&scroll.handle), None, None));
                 let (session, _) = auth.tab()?;
-                let _ = self
-                    .adapter
-                    .scroll(session.browse_tab, scroll.delta_x, scroll.delta_y)
-                    .map_err(|error| self.tab_error(session.handle(), error))?;
+                // A scroll is a non-idempotent page effect: a failure after
+                // send is ambiguous, not a plain error.
+                if let Err(error) =
+                    self.adapter
+                        .scroll(session.browse_tab, scroll.delta_x, scroll.delta_y)
+                {
+                    return Err(self.mutation_failed(session.handle(), tool, error, now));
+                }
                 let observed = self.observe(session, now)?;
                 Ok(ToolOutcome::Action(ActionOutcome {
                     action: "scroll".to_owned(),
@@ -551,10 +598,11 @@ impl BrowserGateway {
                 let auth =
                     proceed!(self.gate(&ctx, request, Target::Tab(&hover.handle), None, None));
                 let (session, _) = auth.tab()?;
-                let _ = self
-                    .adapter
-                    .hover(session.browse_tab, &hover.reference)
-                    .map_err(|error| self.tab_error(session.handle(), error))?;
+                // Hover can open a menu or trigger a page effect; treat a
+                // post-send failure the same way as `act`.
+                if let Err(error) = self.adapter.hover(session.browse_tab, &hover.reference) {
+                    return Err(self.mutation_failed(session.handle(), tool, error, now));
+                }
                 let observed = self.observe(session, now)?;
                 Ok(ToolOutcome::Action(ActionOutcome {
                     action: "hover".to_owned(),
@@ -657,7 +705,7 @@ impl BrowserGateway {
             BrowserRequest::Handoff(handoff) => {
                 let auth =
                     proceed!(self.gate(&ctx, request, Target::Tab(&handoff.handle), None, None));
-                self.handoff(handoff, &auth, now)
+                self.handoff(principal, handoff, &auth, now)
             }
             BrowserRequest::CaptureNetwork(capture) => {
                 let auth =
@@ -833,7 +881,7 @@ impl ToolGateway for BrowserGateway {
             action: trace.action,
             error_code,
             bytes_out,
-        });
+        })?;
         result
     }
 

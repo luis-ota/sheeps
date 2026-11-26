@@ -96,11 +96,25 @@ impl BrowserGateway {
                 profile_erased: false,
             };
         }
+        self.tainted_runs.remove(&(bot, run));
+        // Cleanup must never delete another bot's run state: the stores that
+        // are still keyed by run alone are guarded by profile ownership.
+        let profile = ProfileId::for_run(run);
+        if self
+            .profiles
+            .get(&profile)
+            .is_some_and(|binding| !binding.owned_by(bot))
+        {
+            return RunEnd {
+                closed_tabs,
+                failed_tabs,
+                profile_erased: false,
+            };
+        }
         self.approvals.forget_run(run);
         self.idempotency
             .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
         let _ = self.artifacts.discard_run(run);
-        let profile = ProfileId::for_run(run);
         // The run's ephemeral browser profile is gone, so its authentication
         // mark cannot apply to anything else.
         self.authenticated_profiles.remove(&profile);
@@ -293,6 +307,7 @@ impl BrowserGateway {
 
     pub(super) fn handoff(
         &mut self,
+        principal: &Principal,
         request: &HandoffRequest,
         auth: &Authorized,
         now: Timestamp,
@@ -301,6 +316,12 @@ impl BrowserGateway {
         let handle = &request.handle;
         if let Some(pending) = self.handoffs.get(handle).copied() {
             return self.poll_handoff(session, pending, now);
+        }
+        // A human login lends a live session to the run. It never happens on
+        // the strength of a tool call alone: the coordinator must have granted
+        // authenticated sessions explicitly.
+        if !principal.grant.allow_authenticated_sessions {
+            return Err(BrowserError::SessionGrantRequired);
         }
         let reason = sanitize_text(&request.reason, crate::protocol::caps::REASON).text;
         let deadline = now

@@ -8,6 +8,7 @@ use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
 
 use crate::class::{ApprovalClass, BrowserTool};
+use crate::error::{BrowserError, BrowserResult};
 use crate::origin::Origin;
 use crate::profile::ProfileId;
 use crate::session::TabHandle;
@@ -62,18 +63,25 @@ pub struct AuditEvent {
     pub bytes_out: u64,
 }
 
-/// Destination of audit records. Production writes the workspace chain.
+/// Durable audit port of the browser family. The composition root injects a
+/// sink backed by the workspace hash chain; an in-memory sink is test-only.
+///
+/// Recording is fallible and fails the call closed: a browser effect without
+/// its audit record must never be reported as a clean success. A sink that
+/// buffers in memory is not a valid production implementation.
 pub trait AuditSink: Send {
-    /// Record one event. Audit failure never rolls back the browser effect.
-    fn record(&mut self, event: AuditEvent);
+    /// Append one event, returning only after the record is durable.
+    fn record(&mut self, event: AuditEvent) -> BrowserResult<()>;
 }
 
-/// Audit sink used when no coordinator store is wired in.
+/// Audit sink used only in tests and diagnostics; never in production.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopAudit;
 
 impl AuditSink for NoopAudit {
-    fn record(&mut self, _event: AuditEvent) {}
+    fn record(&mut self, _event: AuditEvent) -> BrowserResult<()> {
+        Err(BrowserError::Internal("durable_audit_required"))
+    }
 }
 
 #[cfg(test)]

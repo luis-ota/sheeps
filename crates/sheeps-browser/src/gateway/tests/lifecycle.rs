@@ -227,6 +227,105 @@ fn a_completed_handoff_authenticates_every_tab_of_the_profile() {
 }
 
 #[test]
+fn authenticated_content_taints_the_run_and_blocks_later_urls() {
+    let mut fixture = fixture_profile(DataClass::Public, DataClass::Restricted, |grant| grant);
+    fixture.browse.set_handoff(HandoffOutcome::Continued);
+    let handoff = || {
+        BrowserRequest::Handoff(HandoffRequest {
+            handle: fixture.handle.clone(),
+            reason: "login".into(),
+            timeout_ms: 1_000,
+            meta: RequestMeta::new(),
+        })
+    };
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Pending,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        fixture.gateway.invoke(&fixture.principal, handoff()),
+        Ok(ToolOutcome::Handoff(HandoffReport {
+            state: HandoffState::Continued,
+            ..
+        }))
+    ));
+    // The human-approved read returns content to the model; the run is now
+    // tainted, even though the profile declared Public.
+    let approval = match fixture
+        .gateway
+        .invoke(&fixture.principal, read_request(&fixture))
+        .unwrap()
+    {
+        ToolOutcome::NeedsApproval(request) => request,
+        other => panic!("expected gate, got {other:?}"),
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    assert!(matches!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            with_proof(read_request(&fixture), proof)
+        ),
+        Ok(ToolOutcome::Text(_))
+    ));
+    // A URL derived from that content cannot become a new public navigation,
+    // whatever its host is. The refusal happens before DNS and before a gate.
+    assert_eq!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Open(OpenRequest {
+                url: "https://example.com/next".into(),
+                read_only: true,
+                group: None,
+                profile_id: None,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::TaintedUrl)
+    );
+    // Coordinator-supplied taint is checked on a fresh principal too.
+    let tainted = fixture
+        .principal
+        .clone()
+        .with_taint(crate::authorization::ContentTaint::Authenticated);
+    assert_eq!(
+        fixture.gateway.invoke(
+            &tainted,
+            BrowserRequest::Open(OpenRequest {
+                url: "https://example.com/next".into(),
+                read_only: true,
+                group: None,
+                profile_id: None,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::TaintedUrl)
+    );
+}
+
+#[test]
+fn handoff_requires_an_explicit_authenticated_session_grant() {
+    let mut fixture = fixture_with(|grant| BrowserGrant {
+        allow_authenticated_sessions: false,
+        ..grant
+    });
+    assert_eq!(
+        fixture.gateway.invoke(
+            &fixture.principal,
+            BrowserRequest::Handoff(HandoffRequest {
+                handle: fixture.handle.clone(),
+                reason: "login".into(),
+                timeout_ms: 1_000,
+                meta: RequestMeta::new(),
+            })
+        ),
+        Err(BrowserError::SessionGrantRequired)
+    );
+}
+
+#[test]
 fn blocked_and_unknown_tabs_refuse_reads_and_captures() {
     let mut fixture = fixture();
     fixture

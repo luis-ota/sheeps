@@ -64,6 +64,15 @@ pub enum BrowserError {
     #[error("credential material is not accepted in a browser payload")]
     CredentialInPayload,
 
+    /// A URL derived from an authenticated browser read cannot be reused as
+    /// public egress inside the same run.
+    #[error("a URL derived from an authenticated session is tainted")]
+    TaintedUrl,
+
+    /// No explicit, human-approved session grant covers this browser use.
+    #[error("no explicit browser session grant is active for this call")]
+    SessionGrantRequired,
+
     /// A configured browser quota would be exceeded.
     #[error("browser quota exceeded: {0}")]
     Quota(&'static str),
@@ -152,6 +161,8 @@ impl BrowserError {
             Self::ProfileDenied => "E_PROFILE",
             Self::DataClearance => "E_DATA_CLASS",
             Self::CredentialInPayload => "E_CREDENTIAL_IN_PAYLOAD",
+            Self::TaintedUrl => "E_TAINTED_URL",
+            Self::SessionGrantRequired => "E_SESSION_GRANT",
             Self::Quota(_) => "E_QUOTA",
             Self::RateLimit(_) => "E_RATE_LIMIT",
             Self::UnsupportedVersion { .. } => "E_UNSUPPORTED_VERSION",

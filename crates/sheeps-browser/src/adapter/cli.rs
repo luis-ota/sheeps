@@ -296,6 +296,18 @@ impl<R: CommandRunner> Wire for CliWire<R> {
 /// The name list is the act surface with a value; the argument scan is defense
 /// in depth for any primitive that gains a value field later.
 fn carries_argv_secret(tool: &str, arguments: &Value) -> bool {
+    // F6: a query string or userinfo in an `open` URL would put a token in
+    // argv, where every local user can read it. The diagnostic wire refuses
+    // those URLs before spawning; token-bearing opens belong on the MCP wire.
+    if tool == "navigate" {
+        return arguments
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|url| {
+                url.chars().any(|ch| matches!(ch, '?' | '#' | '@'))
+                    || url.to_ascii_lowercase().contains("%3f")
+            });
+    }
     if matches!(
         tool,
         "fill" | "type" | "press" | "select" | "drag" | "upload"
@@ -415,6 +427,29 @@ mod tests {
         assert!(calls[0].contains(&"--json".to_owned()));
         assert!(calls[0].join(" ").contains("chrome-1"));
         assert!(!calls[0].join(" ").contains("relay-token"));
+    }
+
+    #[test]
+    fn token_bearing_open_urls_are_refused_before_argv() {
+        for url in [
+            "https://example.com/invoices?token=abc",
+            "https://user@example.com/",
+            "https://example.com/a%3Ftoken=abc",
+        ] {
+            let runner = FakeRunner::new("{}");
+            let adapter = CliBrowseAdapter::new("/usr/bin/browse", runner.clone());
+            let error = adapter
+                .open(&AdapterOpen {
+                    url: url.into(),
+                    read_only: true,
+                    group: "run".into(),
+                    allowed_origins: vec!["https://example.com".into()],
+                    browser_id: "chrome-1".into(),
+                })
+                .unwrap_err();
+            assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
+            assert!(runner.calls().is_empty(), "spawned for {url}");
+        }
     }
 
     #[test]

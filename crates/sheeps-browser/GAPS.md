@@ -20,7 +20,10 @@ below are open.
   process comes back unauthenticated, and the mark does not isolate profiles
   that share one browser or profile directory. It is only as strong as the
   deployment's real browser/profile separation, which this crate still does not
-  enforce.
+  enforce. What is fixed here: content read from an authenticated tab taints
+  the run, so a later `browser.open` URL is refused with `E_TAINTED_URL` before
+  DNS or approval; a handoff also requires the explicit
+  `BrowserGrant::allow_authenticated_sessions` decision.
 - **F2 (high) — credential rejection is heuristic.** `browser.act` refuses
   `fill`/`type` only when the reference/role/name matches a short hint list or
   the value is 6–8 digits. A password typed into a generically named field, a
@@ -31,37 +34,65 @@ below are open.
   its `key`, and `fill`/`type` show only a truncated value digest, so the human
   cannot verify the exact keystroke or value. A redacted but reversible preview
   (or operator-side entry) is required.
-- **F4 (low) — scroll/hover failures are not ambiguous.** Both are
-  non-idempotent page effects, but a post-send adapter failure returns a plain
-  error and does not mark the tab `unknown`; it should be
-  `E_UNKNOWN_RESULT` like `act`.
-- **F5 (medium) — `fec0::/10` is treated as public.** Deprecated IPv6
-  site-local addresses are absent from `classify_v6`, so they pass the public
-  check. They must be classified private and covered by a test.
-- **F6 (low) — an `open` URL reaches the CLI argv.** The diagnostic CLI wire
-  passes the URL as a process argument, so a query token in the URL is visible
-  to local users through the process list. The CLI is diagnostic only; product
-  traffic uses the MCP wire, which does not put the URL in argv. Do not enable
-  the CLI path beyond diagnostics until this is fixed or token-bearing URLs are
-  refused.
-- **F7 (medium) — `capture_network` has no local denylist.** The gateway
+- **F4 (fixed) — scroll/hover failures are ambiguous.** Both scroll and hover
+  now go through `mutation_failed`: a post-send failure marks the tab `unknown`
+  and returns `E_UNKNOWN_RESULT` instead of a plain error.
+- **F5 (fixed) — `fec0::/10` is private.** `classify_v6` now treats deprecated
+  IPv6 site-local addresses as private, with tests for both `fec0::1` and a
+  non-zero prefix form.
+- **F6 (fixed) — an `open` URL no longer reaches the CLI argv with a secret.**
+  The diagnostic CLI wire refuses `navigate` when the URL carries a query,
+  fragment, userinfo, or encoded `?`, before spawning any process. Plain
+  URLs still work for diagnostics; token-bearing URLs belong on the MCP wire.
+- **F7 (open, medium) — `capture_network` has no local denylist.** The gateway
   returns Browse-provided text and trusts adapter-declared redactions; it does
   not itself deny `Authorization`, `Cookie`, `Set-Cookie`, bearer tokens, or
-  query secrets. Capture is disabled by coordinator policy until fixed, and the
-  gateway still needs its own allowlist/redaction before it is enabled.
-- **F8 (low) — DNS answers are unbounded.** `SystemResolver` collects every
-  A/AAAA answer without a cap, and validation walks all of them, so a hostile
-  resolver can force large allocations and long classification. A hard answer
-  cap must fail closed.
-- **F9 (medium) — `end_run` deletes by run id across bots.** It closes only the
-  caller bot's tabs, but approvals, artifacts, and the ephemeral profile are
-  keyed and deleted by `run` alone. A mismatched `(bot, run)` can delete another
-  bot's run state; cleanup must verify ownership and key every store by
-  `(bot, run)`.
-- **F10 (medium) — `open_run_profile` is unusable.** It requires
-  `with_profile_files`, which no composition-root caller sets, and no crate
-  calls it. Even when called, the directory is never passed to Browse, so it
-  only creates an unused directory.
+  query secrets. Capture stays disabled by coordinator policy until fixed.
+- **F8 (fixed) — DNS answers are capped.** `MAX_DNS_ANSWERS` is 16; both
+  `SystemResolver` and `validate_resolved` fail closed above it. A hostile
+  resolver can no longer force unbounded allocations.
+- **F9 (partially fixed, medium) — `end_run` ownership is checked.** Cleanup
+  now refuses to delete state when the run's ephemeral profile is owned by a
+  different bot, and taint is cleared by `(bot, run)`. The artifact store and
+  approval ledger are still keyed by `run` alone internally; making every
+  store key `(bot, run)` remains open.
+- **F10 (partially fixed, medium) — `open_run_profile` is reachable from the
+  composition seam.** `BrowserRuntime::composition_ready` requires
+  `ProfileFiles`, so a run profile is created and registered. The directory is
+  still **not** passed to Browse (`AdapterOpen` has no profile path), so
+  browser-level profile isolation is not enforced; a Browse open argument or a
+  per-profile browser process is still required.
+
+## What the composition root must still do
+
+This branch exposes the tool family at `sheeps-browser::runtime::BrowserRuntime`,
+but **does not touch `crates/sheeps`**. The following wiring is deliberately
+absent and must be done before any sheep can call `browser.*`:
+
+1. Build `BrowserRuntime::composition_ready` with a real `BrowseAdapter`,
+   `ArtifactStore`, `HandleGenerator`, durable `AuditSink` backed by the
+   workspace hash chain, an `ApprovalKey` from the key store, `ProfileFiles`,
+   and a `BrowserSessionPort` over the pastor's grant store. Never use
+   `NoSessionGrants`, `NoopAudit`, or the in-memory fake outside tests.
+2. Register the gateway's profile bindings and offered profiles through the
+   trusted side (`gateway_mut`), and put the run's granted origins and
+   `authenticated_sessions` decision on the coordinator-side `BrowserGrant`.
+3. Add `browser.*` to a sheep's fence/template explicitly: no sheep gets the
+   family by default, and the catalog returned by `BrowserRuntime::catalog`
+   is what the MCP bridge must publish.
+4. Route human gates and `a3` step-up through the coordinator's approval UI;
+   a model argument can never carry an `ApprovalProof` (`parse_call` rejects
+   the field).
+5. Implement `BrowserSessionPort` over a durable, revocable grant store and
+   revoke grants at run end before calling `BrowserRuntime::end_run`.
+6. Enforce egress on the browser cell (proxy/netns), pin the Browse/Chromium
+   versions, keep `OPENCODE_BROWSER_TOOLS=plain`, and keep the relay token and
+   profile outside every sheep sandbox.
+7. Close F7 (local capture denylist), the F9 run-keyed stores, F10 browser
+   profile passing, F2/F3 credential classification and approval previews, and
+   verify the real Browse wire. Until then `capture_network`,
+   `capture_console`, and `record` stay disabled by coordinator policy and the
+   crate is not production.
 
 ## Production labeling
 

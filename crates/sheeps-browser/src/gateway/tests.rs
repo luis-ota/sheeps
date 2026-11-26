@@ -40,11 +40,12 @@ impl AddressResolver for TestResolver {
     }
 }
 impl AuditSink for RecordingAudit {
-    fn record(&mut self, event: AuditEvent) {
+    fn record(&mut self, event: AuditEvent) -> BrowserResult<()> {
         self.0
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .push(event);
+        Ok(())
     }
 }
 
@@ -131,7 +132,8 @@ fn fixture_binding(
                 DataClass::Public,
             )
             .allow_profile(profile.id().clone())
-            .provider_clearance(clearance),
+            .provider_clearance(clearance)
+            .authenticated_sessions(true),
     );
     let principal = Principal::new(bot, run, "ws", grant).unwrap();
     let mut fixture = Fixture {

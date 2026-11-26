@@ -7,9 +7,14 @@
 > `open_run_profile`, or supplies `ProfileFiles`. F0/F1 are only partial, and
 > the gaps in `GAPS.md` (F1 residual and F2–F10, with F2/F3 high) remain open.
 >
-> **F6 (low):** the diagnostic CLI passes the `open` URL in argv, so a query
-> token can be visible in the process list. The CLI is diagnostic only; product
-> traffic uses the MCP wire, which does not put the URL in argv.
+> **F6 (fixed):** the diagnostic CLI refuses `open` URLs with a query,
+> fragment, userinfo, or encoded `?` before spawning a process, so a token
+> never reaches argv. Product traffic uses the MCP wire.
+>
+> The composition seam is `runtime::BrowserRuntime`: model-facing `ToolCall`s
+> become typed requests only after an injected session grant is checked, and
+> the catalog is published as `ToolDescriptor`s with `a0`–`a3` classes. The
+> binary is still not wired; see [`RUNTIME.md`](RUNTIME.md).
 
 Browse is the only browser backend for Sheeps sheep, and **no sheep talks to
 Browse directly**. This crate is the browser slice of the coordinator's
@@ -201,5 +206,6 @@ proxy or network namespace), rebinding-proof DNS pinning, durable coordinator
 approvals, persisted core artifacts, race-free artifact opens, an atomic
 page-digest precondition in Browse, MCP multiplexing (the channel is
 single-flight and fails fast), and end-to-end verification against a real Browse
-are still open. See [`GAPS.md`](GAPS.md) before wiring it into the composition
-root.
+are still open. Content read from an authenticated tab taints the run: later
+`browser.open` URLs are refused with `E_TAINTED_URL`. See [`GAPS.md`](GAPS.md)
+and [`RUNTIME.md`](RUNTIME.md) before wiring it into the composition root.

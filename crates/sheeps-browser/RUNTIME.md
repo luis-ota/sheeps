@@ -1,0 +1,85 @@
+# Browser tool family at the runtime seam
+
+**Status: adapter ready, binary not wired.** This branch exposes `browser.*`
+to the coordinator's tool runtime through `sheeps-browser::runtime`, but it
+does not change `crates/sheeps`. No sheep can call these tools until the
+composition root performs the steps below.
+
+## What is exposed
+
+`BrowserRuntime::catalog(&principal)` publishes each granted tool as a
+`ToolDescriptor` with the same shape as the web family: canonical `browser.*`
+name, family `browser`, effective `a0`–`a3` class, idempotency flag, and a
+non-sensitive description. Classes follow the capataz model:
+
+- `a0`: `status`, `read`, `find`, `screenshot`, `wait`, `tabs.close`;
+- `a1`: `open`, `scroll`, `hover`, `handoff` (notification, no gate);
+- `a2`: `act`, `upload`, `capture_network`, `capture_console`, `record`;
+- `a3`: `profile.bind` (double confirmation plus local step-up).
+
+Reading a confidential profile raises content tools to `a1`; reading a
+restricted or authenticated profile raises them to `a2`. Authentication is
+never inferred from page text.
+
+`BrowserRuntime::invoke` accepts a model-facing `ToolCall` (name plus JSON
+arguments), parses it into a typed `BrowserRequest` with an allowlisted field
+set, asks the injected `BrowserSessionPort` for a live grant, and dispatches
+through `BrowserGateway`. Raw Browse primitives (`eval`, `execute`, `settings`,
+`webmcp`) are `E_UNKNOWN_TOOL`; credential fields, browser/tab ids, file paths,
+and model-supplied approval proofs are `E_INVALID_REQUEST`. The exact human
+approval is attached only by the trusted coordinator via `invoke_typed`.
+
+## Injected ports
+
+- `BrowseAdapter`: the only component that speaks Browse; holds the token,
+  never exposes it. Tests inject a scripted adapter/fake, never a real browser.
+- `ArtifactStore`: staged screenshots and sealed uploads, with gateway-chosen
+  paths.
+- `HandleGenerator`, `Clock`, `ApprovalKey`: injected; the gateway never mints
+  its own approval key.
+- `AuditSink`: **must be durable** in production (workspace hash chain). Its
+  `record` returns `Result` and a failure fails the call closed.
+- `ProfileFiles`: required by `composition_ready`; per-run `0700` directories,
+  erased at run end.
+- `BrowserSessionPort`: coordinator-owned, revocable session grants. It is
+  consulted on every model-facing call; `NoSessionGrants` fails closed.
+- `SessionGrant`: explicit `(grant_id, bot, run, profile, origins, verbs,
+  expiry, revocation, approval_id)` record. A handoff also requires
+  `BrowserGrant::allow_authenticated_sessions`.
+
+## Authenticated content does not become public egress
+
+The pastor types credentials into his own browser during a handoff. Once a
+read returns content from an authenticated tab, the run is tainted:
+`browser.open` is refused with `E_TAINTED_URL` before DNS, gate, or adapter
+dispatch. The coordinator can also set `Principal.taint` from its own trusted
+provenance. No cookie, header, token, password, OTP, profile path, or real tab
+id appears in a request, outcome, or audit event.
+
+## What the composition root must still do
+
+1. Construct `BrowserRuntime::composition_ready` with production ports; never
+   use `NoSessionGrants`, `NoopAudit`, or the fake adapter in production.
+2. Register profile bindings and offered profiles through `gateway_mut`, and
+   put granted origins, tools, class ceiling, and the authenticated-session
+   decision on the coordinator's `BrowserGrant`.
+3. Enable `browser.*` only in the fences/templates that opt in, and publish
+   exactly the descriptors returned by `catalog`.
+4. Route gates and `a3` step-up through the human approval UI, and revoke
+   session grants at run end before `end_run`.
+5. Enforce egress in the browser cell (proxy/netns); pin Browse, Chromium, and
+   the extension, keep `OPENCODE_BROWSER_TOOLS=plain`, auto-update off, and
+   keep the relay token/profile outside the sheep sandbox.
+6. Keep `capture_network`, `capture_console`, and `record` disabled by policy
+   until F7 is closed, and close the remaining items in `GAPS.md` (F2, F3, F9,
+   F10, real Browse wire verification) before labeling the release production.
+
+## Validation
+
+All crate tests are offline (no network, no real browser):
+
+```sh
+cargo fmt --all && cargo fmt --all -- --check
+cargo clippy -p sheeps-browser --all-targets -- -D warnings
+cargo test -p sheeps-browser
+```
