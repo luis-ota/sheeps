@@ -1,0 +1,58 @@
+//! `sheeps-web-tools`: Exa `search.*` and Firecrawl Local `web.*` behind a
+//! coordinator-side [`gateway::ToolGateway`].
+//!
+//! The sheep sees only typed JSON calls and [`protocol::ToolOutcome`] values.
+//! Provider keys, the Firecrawl token, raw job ids, HTTP responses, and page
+//! bodies stay behind the gateway. No Browse surface is used or exposed.
+//!
+//! Implemented controls:
+//!
+//! - `a0`–`a3` classes, exact single-use approvals, and `a3` step-up;
+//! - workspace-scoped L1/L2/L3 search cache with explicit stale results;
+//! - pre-dispatch cost reservation and provider-cost settlement;
+//! - content-free audit events for successes, gates, and denials;
+//! - query DLP, authenticated-taint refusal, and fixed US/EU endpoints;
+//! - public URL canonicalization, exact origin grants, and DNS SSRF checks;
+//! - Firecrawl cloud-fallback refusal and opaque crawl handles;
+//! - bounded retries, response caps, sanitization, and artifact receipts.
+//!
+//! The crate is not yet wired into the `sheeps` composition root. Production
+//! deployment still requires isolated search/web cells, network egress policy,
+//! a durable workspace audit chain, and persisted run budget/quota records.
+
+pub mod artifact;
+pub mod audit;
+pub mod authorization;
+pub mod budget;
+pub mod class;
+pub mod clock;
+pub mod error;
+pub mod gateway;
+pub mod http;
+pub mod ports;
+pub mod protocol;
+pub mod search;
+pub mod web;
+
+pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
+pub use audit::{
+    AuditDecision, AuditEvent, AuditSink, CacheLayer, PendingLedger, PendingStore,
+    SqlitePendingStore,
+};
+pub use authorization::{
+    ApprovalProof, ApprovalRequest, Confirmation, ContentTaint, Principal, RequestMeta,
+    SearchGrant, SearchRegion, ToolCall, WebGrant,
+};
+pub use budget::{BudgetLedger, BudgetScope, QuotaLedger};
+pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
+pub use clock::SystemClock;
+pub use error::{ToolError, ToolResult};
+pub use gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
+pub use http::{HttpRequest, HttpResponse, HttpTransport, ReqwestTransport};
+pub use ports::{EgressProof, EgressVerifier, NotificationSink};
+pub use protocol::{
+    CacheInfo, CostInfo, CostSource, DeepOutput, Provenance, SearchOutcome, SearchResult,
+    SearchStatusOutcome, ToolOutcome, ToolRequest,
+};
+pub use search::{ExaClient, RetryPolicy, SqliteSearchCacheStore};
+pub use web::{FirecrawlClient, SystemResolver};

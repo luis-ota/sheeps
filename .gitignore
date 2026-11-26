@@ -23,3 +23,6 @@ Thumbs.db
 *.sqlite3
 *.sqlite3-*
 .sheeps/
+
+# Local scratch directory
+.tmp/
