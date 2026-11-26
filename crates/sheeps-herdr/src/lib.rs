@@ -1,106 +1,113 @@
 //! sheeps-herdr: adaptador do `herdr-core` (`hc`).
 //!
-//! Scaffold: a porta de domínio e os tipos existem, mas **não** há JSON-RPC,
-//! chamadas ao CLI `hc`, subscrição de eventos ou reconciliação real.
-//! A porta esconde JSON-RPC, sockets, nomes de máquinas e diferenças de
-//! versão (docs/engineering/foundation.md §4).
+//! Este crate é o único lugar do Sheeps que conhece JSON-RPC, `hc connect`,
+//! sockets, endereços de máquina e detalhes voláteis do Herdr. Ele expõe
+//! fatos do runtime e operações tipadas; não decide sucesso, aprovação,
+//! fila nem política do run.
 
+// Eventos carregam o registro completo devolvido pelo Core (`TerminalRecord`);
+// o cache é reconstruível e o tamanho do enum não está no caminho crítico.
+#![allow(clippy::large_enum_variant)]
+
+pub mod attach;
+pub mod cancel;
 pub mod capabilities;
+pub mod chat;
+pub mod client;
 pub mod error;
+pub mod events;
+pub mod model;
+pub mod rpc;
+pub mod transport;
+pub use attach::{AttachMode, AttachPlan};
+pub use capabilities::{
+    CoreIdentity, HerdrCapabilities, PROTOCOL_GENERATION, SUPPORTED_CORE_VERSION, ValidationMode,
+};
+pub use client::{HerdrClient, HerdrConfig};
+pub use error::HerdrError;
+pub use events::{
+    ApplyOutcome, EventEnvelope, EventReducer, EventSubscription, EventUpdate, HerdrEvent,
+    ObservedCache, SnapshotCause, event_from_wire,
+};
 
-use error::HerdrError;
+pub use model::{
+    ATTEMPT_LABEL, BOT_LABEL, BlockedKind, CancelOutcome, CancelPolicy, ChildrenMode, EventFilter,
+    ForegroundProcess, HERD_LABEL, InterruptEffect, InterruptOutcome, LabelPatch, MachineView,
+    ProgramStatus, RUN_LABEL, ReadRequest, RunOwnership, SHEEPS_MARKER, SPAWN_LABEL, SendOutcome,
+    SendRequest, SpawnRequest, TerminalFilter, TerminalRead, TerminalRecord, TerminalRef,
+    TerminalSize, TerminalSnapshot, TerminalState, TerminalStatus, WaitOutcome, WaitRequest,
+};
+pub use transport::stdio::StdioTransport;
 
-/// Referência a um terminal vivo no core. O id **sempre** vem do core;
-/// nunca é inferido por nome ou label.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalRef {
-    pub id: String,
-}
+use std::time::Duration;
 
-/// Status semântico reportado pelo programa via OSC 7501 — o core não
-/// adivinha estado lendo a tela (docs/engineering/foundation.md §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TerminalStatus {
-    #[default]
-    Unknown,
-    Idle,
-    Working,
-    Blocked,
-    Done,
-    Error,
-}
+use async_trait::async_trait;
 
-/// Porta de domínio sobre o herdr-core: `spawn`, `send`, `read`, `wait`,
-/// `stop` (a subscrição de eventos entra quando o runtime existir).
-pub trait HerdrPort {
-    /// Cria um terminal no core com `argv` estruturado (nunca `sh -c`).
-    fn spawn(&self, argv: &[String]) -> Result<TerminalRef, HerdrError>;
+/// Porta de domínio sobre o `herdr-core`.
+///
+/// A porta esconde endereços voláteis, JSON-RPC e versões. Timeout não é
+/// conclusão e `idle`, `done` ou exit zero não são sucesso.
+#[async_trait]
+pub trait HerdrPort: Send + Sync {
+    /// Faz `hello` e valida a matriz de capacidades.
+    async fn connect(&self) -> Result<HerdrCapabilities, HerdrError>;
 
-    /// Envia input ao terminal.
-    fn send(&self, terminal: &TerminalRef, input: &str) -> Result<(), HerdrError>;
+    /// Cria um terminal com `argv` explícito e labels atomicamente.
+    async fn spawn(&self, request: SpawnRequest) -> Result<TerminalRef, HerdrError>;
 
-    /// Lê a saída acumulada do terminal.
-    fn read(&self, terminal: &TerminalRef) -> Result<String, HerdrError>;
+    /// Lê o registro completo e autoritativo do terminal.
+    async fn get(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError>;
 
-    /// Consulta o status semântico do terminal.
-    fn wait(&self, terminal: &TerminalRef) -> Result<TerminalStatus, HerdrError>;
+    /// Lista terminais com um filtro de labels.
+    async fn list(&self, filter: TerminalFilter) -> Result<TerminalSnapshot, HerdrError>;
 
-    /// Interrompe o terminal com kill escalonado.
-    fn stop(&self, terminal: &TerminalRef) -> Result<(), HerdrError>;
-}
+    /// Envia input. `started: None` não significa sucesso.
+    async fn send(&self, request: SendRequest) -> Result<SendOutcome, HerdrError>;
 
-/// Implementação nula usada no scaffold — toda operação falha de forma
-/// explícita, sem tocar no `hc`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct StubHerdr;
+    /// Lê saída, marcando leituras incompletas.
+    async fn read(&self, request: ReadRequest) -> Result<TerminalRead, HerdrError>;
 
-impl HerdrPort for StubHerdr {
-    fn spawn(&self, _argv: &[String]) -> Result<TerminalRef, HerdrError> {
-        Err(HerdrError::Unavailable(
-            "spawn exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
+    /// Espera um turno; timeout é check-in.
+    async fn wait(&self, request: WaitRequest) -> Result<WaitOutcome, HerdrError>;
 
-    fn send(&self, _terminal: &TerminalRef, _input: &str) -> Result<(), HerdrError> {
-        Err(HerdrError::Unavailable(
-            "send exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
+    /// Aplica um patch de labels preservando ownership.
+    async fn set_labels(
+        &self,
+        terminal: &TerminalRef,
+        labels: LabelPatch,
+    ) -> Result<TerminalRecord, HerdrError>;
 
-    fn read(&self, _terminal: &TerminalRef) -> Result<String, HerdrError> {
-        Err(HerdrError::Unavailable(
-            "read exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
+    /// Liga/desliga recuperação com shell novo.
+    async fn set_keep(
+        &self,
+        terminal: &TerminalRef,
+        keep: bool,
+    ) -> Result<TerminalRecord, HerdrError>;
 
-    fn wait(&self, _terminal: &TerminalRef) -> Result<TerminalStatus, HerdrError> {
-        Err(HerdrError::Unavailable(
-            "wait exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
+    /// Pressiona a tecla de parada; nunca escala para kill.
+    async fn interrupt(
+        &self,
+        terminal: &TerminalRef,
+        timeout: Duration,
+    ) -> Result<InterruptOutcome, HerdrError>;
 
-    fn stop(&self, _terminal: &TerminalRef) -> Result<(), HerdrError> {
-        Err(HerdrError::Unavailable(
-            "stop exige o runtime do herdr-core (fase seguinte)",
-        ))
-    }
-}
+    /// Encerra o programa com hangup → terminate → kill.
+    async fn kill(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError>;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    /// Cancela a árvore e os nós do run, validando ownership.
+    async fn cancel_tree(
+        &self,
+        root: &TerminalRef,
+        policy: CancelPolicy,
+    ) -> Result<CancelOutcome, HerdrError>;
 
-    #[test]
-    fn stub_falha_explicitamente_no_spawn() {
-        let herdr = StubHerdr;
-        let err = herdr
-            .spawn(&["hc".to_owned()])
-            .expect_err("stub nunca conecta");
-        assert!(matches!(err, HerdrError::Unavailable(_)));
-    }
+    /// Assina eventos em conexão dedicada com snapshot e reconexão.
+    async fn subscribe(&self, filter: EventFilter) -> Result<EventSubscription, HerdrError>;
 
-    #[test]
-    fn status_default_e_unknown() {
-        assert_eq!(TerminalStatus::default(), TerminalStatus::Unknown);
-    }
+    /// Devolve o plano para a CLI executar `hc attach` com stdio herdado.
+    fn attach_plan(
+        &self,
+        terminal: &TerminalRef,
+        mode: AttachMode,
+    ) -> Result<AttachPlan, HerdrError>;
 }

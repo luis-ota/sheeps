@@ -1,22 +1,174 @@
-//! Definição da CLI (clap). Subcomandos placeholder — os comandos reais
-//! (`init`, `spawn`, `run`, `list`, ...) chegam nas fases seguintes,
-//! conforme docs/engineering/foundation.md §5.
+//! CLI definition (clap).
+//!
+//! `init` is the `f0` onboarding path. The remaining commands are still
+//! placeholders and land in later phases (docs/engineering/foundation.md §5).
+
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-/// Um plano de controle, no terminal, para times de agentes autônomos.
+/// Control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
-#[command(name = "sheeps", version, about, long_about = None)]
+#[command(
+    name = "sheeps",
+    version,
+    about = "control plane in the terminal for teams of autonomous agents",
+    long_about = "Control plane in the terminal for teams of autonomous agents.\n\nRun without a subcommand to open the interactive TUI, the same as `sheeps tui`. On the very first run it opens the dedicated first-run screen instead."
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
-/// Subcomandos placeholder do scaffold.
+/// CLI subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Mostra um diagnóstico básico do ambiente (placeholder).
+    /// detects the most-used local engine and creates the read-only bento config
+    Init {
+        /// use this engine instead of the detected recommendation
+        #[arg(long, value_name = "ID")]
+        engine: Option<String>,
+        /// workspace path; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+        /// accept every default without prompting
+        #[arg(long)]
+        no_input: bool,
+        /// emit one json object per step and no ansi output
+        #[arg(long)]
+        json: bool,
+        /// count engine command names in the shell history (signal s6)
+        #[arg(long)]
+        scan_history: bool,
+    },
+    /// open the dedicated first-run screen (also opens on the first run of `sheeps`)
+    Onboarding {
+        /// render the final frame directly, without the arrival animation
+        #[arg(long)]
+        no_motion: bool,
+        /// no color, no ornamental unicode and no animation
+        #[arg(long)]
+        plain: bool,
+        /// workspace path; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        workspace: Option<PathBuf>,
+    },
+    /// print a basic environment diagnostic
     Doctor,
-    /// Abre a TUI interativa (ainda não implementada).
-    Tui,
+    /// open the interactive TUI (the default when no subcommand is given)
+    Tui {
+        /// plain text: disables color, animation and unicode ornaments
+        #[arg(long)]
+        plain: bool,
+    },
+    /// opens the flock chat over the durable store and the real herdr-core
+    Chat {
+        /// sheep of this session
+        #[arg(long, default_value = "mimosa")]
+        bot: String,
+        /// role shown in the header (it does not change behavior)
+        #[arg(long, default_value = "implementer")]
+        role: String,
+        /// sheep working directory; defaults to the current directory
+        #[arg(long, value_name = "PATH")]
+        cwd: Option<PathBuf>,
+        /// resumes an existing session (`sess_<ULID>`)
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// flock id; defaults to a hash of the canonical working directory
+        #[arg(long, value_name = "ID")]
+        flock: Option<String>,
+        /// adapter id recorded in the session
+        #[arg(long, default_value = "opencode")]
+        adapter: String,
+        /// text mode: no color or styles
+        #[arg(long)]
+        plain: bool,
+        /// sheep program and arguments, after `--`
+        #[arg(last = true, value_name = "ARGV")]
+        command: Vec<String>,
+    },
+    /// measure TUI latencies (render, input-to-render, startup) with a synthetic backend
+    Bench {
+        /// samples per metric and size
+        #[arg(long, default_value_t = 1000)]
+        samples: u32,
+        /// synthetic bots in the benchmark fixture
+        #[arg(long, default_value_t = 12)]
+        bots: u32,
+        /// plain text: no unicode ornaments
+        #[arg(long)]
+        plain: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use clap::error::ErrorKind;
+
+    #[test]
+    fn no_subcommand_is_valid_and_means_tui() {
+        let cli = Cli::try_parse_from(["sheeps"]).expect("no subcommand is valid");
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn tui_subcommand_remains_an_alias() {
+        let cli = Cli::try_parse_from(["sheeps", "tui"]).expect("tui parses");
+        assert!(matches!(cli.command, Some(Command::Tui { plain: false })));
+
+        let cli = Cli::try_parse_from(["sheeps", "tui", "--plain"]).expect("tui --plain parses");
+        assert!(matches!(cli.command, Some(Command::Tui { plain: true })));
+    }
+
+    #[test]
+    fn explicit_commands_still_parse() {
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "doctor"])
+                .expect("doctor parses")
+                .command,
+            Some(Command::Doctor)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "bench"])
+                .expect("bench parses")
+                .command,
+            Some(Command::Bench { .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "init", "--no-input"])
+                .expect("init parses")
+                .command,
+            Some(Command::Init { .. })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["sheeps", "onboarding"])
+                .expect("onboarding parses")
+                .command,
+            Some(Command::Onboarding { .. })
+        ));
+    }
+
+    #[test]
+    fn help_lists_every_command_and_the_default() {
+        let help = Cli::command().render_long_help().to_string();
+        for expected in [
+            "init",
+            "onboarding",
+            "doctor",
+            "tui",
+            "chat",
+            "bench",
+            "Run without a subcommand",
+            "the default when no subcommand",
+        ] {
+            assert!(help.contains(expected), "help misses {expected}: {help}");
+        }
+
+        let error = Cli::try_parse_from(["sheeps", "--help"]).expect_err("--help exits early");
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert!(error.to_string().contains("tui"));
+    }
 }

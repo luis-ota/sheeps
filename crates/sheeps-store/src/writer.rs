@@ -1,0 +1,121 @@
+//! Handle do writer único. A conexão não é clonada nem compartilhada.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use crate::StoreError;
+use crate::connection::{
+    acquire_writer_lock, count_expired_inflight, initialize_meta, now_ms, open_writer_connection,
+    prepare_database_path, recover_expired_leases, set_private_directory_permissions,
+    validate_database,
+};
+use crate::health::{self, HealthReport};
+use crate::model::OpenReport;
+
+/// Dono da conexão read-write e do lock do rebanho.
+///
+/// O drop fecha a conexão antes de liberar o lock (ordem dos campos). O handle
+/// deliberadamente não implementa `Clone`; o coordenador deve possuir uma única
+/// thread dona deste valor e receber comandos por um canal.
+pub struct Store {
+    path: PathBuf,
+    connection: Connection,
+    _writer_lock: crate::connection::WriterLock,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Store")
+            .field("path", &self.path)
+            .field("schema_version", &crate::migrations::SCHEMA_VERSION)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Abre ou cria o banco, adquire o lock e aplica migrations pendentes.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        Self::open_with_report(path).map(|(store, _)| store)
+    }
+
+    /// Abertura com contagens de recuperação para logs/metricas do coordenador.
+    pub fn open_with_report(path: impl Into<PathBuf>) -> Result<(Self, OpenReport), StoreError> {
+        let path = prepare_database_path(&path.into())?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| StoreError::InvalidPath("banco sem diretório".to_owned()))?;
+        let writer_lock = acquire_writer_lock(directory)?;
+        prepare_herd_subdirectories(directory)?;
+        let mut connection = open_writer_connection(&path)?;
+        let now = now_ms();
+        initialize_meta(&connection, now)?;
+
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let recovered_leases = recover_expired_leases(&transaction, now)?;
+        transaction.commit()?;
+        validate_database(&connection)?;
+        let expired_inflight_outbox = count_expired_inflight(&connection, now)?;
+        tracing::debug!(
+            path = %path.display(),
+            recovered_leases,
+            expired_inflight_outbox,
+            "writer do store aberto"
+        );
+
+        Ok((
+            Self {
+                path,
+                connection,
+                _writer_lock: writer_lock,
+            },
+            OpenReport {
+                recovered_leases,
+                expired_inflight_outbox,
+            },
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn health(&self) -> Result<HealthReport, StoreError> {
+        health::health(&self.connection)
+    }
+
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
+        self.connection
+            .pragma_query_value(None, "wal_checkpoint(PASSIVE)", |row| row.get::<_, i64>(0))?;
+        Ok(())
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub(crate) fn transaction(&mut self) -> Result<rusqlite::Transaction<'_>, StoreError> {
+        Ok(self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?)
+    }
+}
+
+fn prepare_herd_subdirectories(directory: &Path) -> Result<(), StoreError> {
+    for name in ["artifacts", "backups"] {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(directory.join(name))
+            .map_err(StoreError::from_io)?;
+        set_private_directory_permissions(&directory.join(name))?;
+    }
+    Ok(())
+}

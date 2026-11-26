@@ -1,0 +1,83 @@
+//! Gates: human decisions with a typed proof.
+//!
+//! Action mediation is intentionally not wired until the M4 blockers in
+//! `docs/engineering/bot-chat-plan.md` are fixed. A gate is decided only when
+//! its exact command was proven visible.
+
+use sheeps_core::chat::{
+    ActionCommand, ChatApproval, ChatApprovalId, CommandEvidence, DecisionKey, FenceVerdict,
+};
+use sheeps_store::chat_model::{DecideChatApproval, DenyChatApproval};
+
+use super::ChatCoordinator;
+
+impl ChatCoordinator {
+    /// Decides only the gate whose exact command was proven visible.
+    pub fn decide(&mut self, key: DecisionKey, evidence: &CommandEvidence) -> Result<(), String> {
+        let Some(gate) = self
+            .store
+            .visible_chat_gate(self.session)
+            .map_err(|error| format!("gate: {error}"))?
+        else {
+            return Err("no gate pending".to_owned());
+        };
+        if !evidence.matches(&gate) {
+            return Err("gate changed; review the command before deciding".to_owned());
+        }
+        let now = self.now();
+        match key.scope() {
+            Some(scope) => {
+                self.store
+                    .approve_chat_gate(
+                        DecideChatApproval {
+                            approval_id: gate.id,
+                            scope,
+                            decided_by: self.actor.clone(),
+                            evidence: evidence.clone(),
+                            note: None,
+                            decided_at: now,
+                        },
+                        &self.flock_id,
+                    )
+                    .map_err(|error| format!("approve: {error}"))?;
+                self.system_message(&format!("approved {} by you", scope.word()), gate.turn_id)?;
+            }
+            None => {
+                self.store
+                    .deny_chat_gate(
+                        DenyChatApproval {
+                            approval_id: gate.id,
+                            decided_by: self.actor.clone(),
+                            evidence: evidence.clone(),
+                            note: None,
+                            decided_at: now,
+                        },
+                        &self.flock_id,
+                    )
+                    .map_err(|error| format!("deny: {error}"))?;
+                self.system_message("denied by you", gate.turn_id)?;
+            }
+        }
+        // The decision removes the barrier; the queue resumes on this tick.
+        self.tick()
+    }
+
+    /// Pending gates, typed for the view model.
+    pub fn visible_gate(&mut self) -> Result<Option<ChatApproval>, String> {
+        self.store
+            .visible_chat_gate(self.session)
+            .map_err(|error| format!("gate: {error}"))
+    }
+
+    /// Gate by id, for diagnostics.
+    pub fn gate(&mut self, id: ChatApprovalId) -> Result<ChatApproval, String> {
+        self.store
+            .chat_approval(id)
+            .map_err(|error| format!("gate: {error}"))
+    }
+
+    /// Fence verdict for one command, used by diagnostics.
+    pub fn fence_verdict(&self, command: &ActionCommand) -> FenceVerdict {
+        self.fence.check(command)
+    }
+}

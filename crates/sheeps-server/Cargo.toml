@@ -1,0 +1,29 @@
+[package]
+name = "sheeps-server"
+description = "Sheeps HTTP edge and autonomy runtime — signed webhooks, durable queue, scheduler, wakes and approvals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+sheeps-core = { workspace = true }
+hex = "0.4"
+hmac = "0.12"
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "net", "time", "sync"] }
+tracing = { workspace = true }
+ulid = { workspace = true }
+
+[dev-dependencies]
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+sheeps-core = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

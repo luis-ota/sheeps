@@ -1,13 +1,32 @@
 //! Migrations com `rusqlite_migration` — atômicas via `user_version`.
 //!
-//! Placeholder: lista vazia. O schema real (`bots`, `runs`, `run_events`,
-//! `tasks`, `outbox`, `leases`, `artifacts`, `secret_refs`,
-//! `plugin_installs`, `settings`) chega na fase de persistência
-//! (docs/engineering/foundation.md §6).
+//! As migrations são forward-only. Depois de publicadas, um arquivo antigo
+//! nunca deve ser editado: uma correção exige uma migration nova.
 
-use rusqlite_migration::Migrations;
+use rusqlite_migration::{M, Migrations};
+
+/// Número de migrations suportadas por este binário.
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Lista de migrations do banco de um rebanho.
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(Vec::new())
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_core.sql")),
+        M::up(include_str!("migrations/0002_controls.sql")),
+        M::up(include_str!("migrations/0003_memory.sql")),
+        M::up(include_str!("migrations/0004_chat.sql")),
+        M::up(include_str!("migrations/0005_chat_security.sql")),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_sao_validas() {
+        migrations()
+            .validate()
+            .expect("migrations devem executar em ordem");
+    }
 }

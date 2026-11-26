@@ -24,7 +24,8 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Web crawl architecture](architecture/web-crawl.md) — proposal: Firecrawl Local as a phase 2 `web.*` reading/crawl family, complementary to Browse, in an isolated cell with cloud fallback off; security, privacy, AGPL posture, and spike-to-MVP criteria.
 - [Web research architecture](architecture/web-research.md) — proposal: Exa for semantic discovery (`search.*`), Firecrawl Local for public reading and crawl (`web.*`), Browse for authenticated navigation (`browser.*`); routing policy, cost, cache, privacy, fallback, approvals, and tests.
 - [Fundacao de engenharia](engineering/foundation.md) — recomendacao consolidada, aguardando validacao.
-- [Bot chat plan](engineering/bot-chat-plan.md) — proposal: M0–M6, durable queue, approvals, capabilities, reconciliation and tests.
+- [Bot chat plan](engineering/bot-chat-plan.md) — implementation M0–M3 merged with reservations; M4 blockers pending, M4–M6 still planned.
+- [Desempenho da TUI](engineering/tui-performance.md) — metas de p99 e medicao de 25/11/2026.
 - [Questoes em aberto](open-questions.md) — decisoes necessarias.
 - [Decisoes arquiteturais](decisions/) — processo e ADRs propostos.
 
@@ -43,12 +44,12 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 |---|---|
 | Nome e conceito | Proposto pelo usuario |
 | Direcao terminal-first | Definida para esta fase |
-| Uso do herdr-core | Direcao inicial, requer validacao tecnica |
+| Uso do herdr-core | Real HerdrClient adapter; protocol 0.1.22, generation 1 |
 | Pesquisa de concorrentes | Concluida |
 | Pesquisa de TUI | Concluida; design detalhado pendente |
 | Arquitetura e produto | Recomendacoes consolidadas; capataz com proposta propria |
-| Stack | Recomendacao: Rust; workspace criado, spike pendente |
+| Stack | Rust workspace implemented and validated |
 | Capataz | Proposta de produto e arquitetura; fases F0–F3 |
 | Texto e nomes na UI | Minusculos; `bento` como nome padrao |
 | License | Apache-2.0 |
-| Codigo executavel | Esqueleto Rust sem produto funcional |
+| Codigo executavel | TUI, onboarding, durable memory and chat M0-M3 implemented; browser/server prototypes not wired |

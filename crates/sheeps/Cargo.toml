@@ -14,12 +14,23 @@ path = "src/main.rs"
 sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
+base64 = "0.22"
 clap = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
 ratatui = { workspace = true }
-crossterm = { workspace = true }
+crossterm = { workspace = true, features = ["bracketed-paste"] }
+vt100 = { workspace = true }
 directories = { workspace = true }
+libc = "0.2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
 tracing = { workspace = true }
+time = { workspace = true }
+ulid = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

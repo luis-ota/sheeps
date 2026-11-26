@@ -1,0 +1,870 @@
+//! Real TUI adapter over `herdr-core` (`hc`).
+//!
+//! The TUI is synchronous (crossterm loop) and the core client is async. The
+//! boundary is an actor on its own thread with a dedicated Tokio runtime: each
+//! port method sends a request and waits for a channel reply, without blocking
+//! the composition root runtime and without inventing data.
+//!
+//! - `snapshot` reads `terminal.list` (authoritative source) and projects the
+//!   records labeled with `sheeps.*` into the TUI view models.
+//! - `subscribe` wires `events.subscribe` and translates status/size/reconnect.
+//! - the pane content is read from `terminal.read` (the CLI's real screen), so
+//!   the rendered grid is the core terminal's — never a fabricated transcript.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_herdr::{
+    ATTEMPT_LABEL, BOT_LABEL, EventEnvelope, EventFilter, EventUpdate, HerdrClient, HerdrConfig,
+    HerdrError, HerdrEvent, HerdrPort, RUN_LABEL, ReadRequest, SHEEPS_MARKER, SendRequest,
+    TerminalFilter, TerminalRecord, TerminalRef, TerminalState, TerminalStatus,
+};
+
+use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding};
+use super::state::{
+    Accessory, BotStatus, BotView, ConnectionState, Snapshot, ThreadKind, ThreadView, WorkspaceView,
+};
+
+/// Optional presentation labels written by the run producer.
+const NAME_LABEL: &str = "sheeps.name";
+const PROVIDER_LABEL: &str = "sheeps.provider";
+const WORKSPACE_LABEL: &str = "sheeps.workspace";
+const TASK_LABEL: &str = "sheeps.task";
+
+/// Reply timeout for the actor. JSON-RPC requests have their own timeout;
+/// this is the safety net against a stuck actor.
+const ACTOR_TIMEOUT: Duration = Duration::from_secs(45);
+/// Poll interval for reading the real screen of bound terminals.
+const SCREEN_POLL: Duration = Duration::from_millis(400);
+
+type Reply<T> = Sender<Result<T, String>>;
+type Known = Arc<Mutex<HashMap<String, (BotId, RunId)>>>;
+type Terminals = Arc<Mutex<HashMap<String, TerminalRef>>>;
+type EventSlot = Arc<Mutex<Option<Sender<RuntimeEvent>>>>;
+
+#[allow(clippy::large_enum_variant)]
+enum Request {
+    Connect(Reply<()>),
+    Snapshot(Reply<Snapshot>),
+    Bind(BotId, Reply<Option<TerminalBinding>>),
+    TerminalSnapshot(BotId, Reply<Vec<u8>>),
+    Subscribe(Reply<Receiver<RuntimeEvent>>),
+    SendInput(BotId, Vec<u8>, Reply<()>),
+    SendMouse(BotId, Vec<u8>, Reply<()>),
+    Resize(BotId, u16, u16, Reply<()>),
+    Approve(BotId, String, Reply<()>),
+    Reject(BotId, String, Reply<()>),
+    Shutdown,
+}
+
+/// Real TUI runtime. See the module docs for the actor design.
+pub struct HerdrRuntime {
+    requests: tokio::sync::mpsc::UnboundedSender<Request>,
+}
+
+impl std::fmt::Debug for HerdrRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HerdrRuntime")
+    }
+}
+
+impl HerdrRuntime {
+    /// Starts the actor and performs a real `hello` before returning.
+    ///
+    /// If `hc` is missing, the handshake fails or capabilities are refused,
+    /// the error is returned — the TUI only opens with an honest reason.
+    pub fn connect(config: HerdrConfig) -> Result<Self, String> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let _worker = thread::Builder::new()
+            .name("sheeps-herdr".into())
+            .spawn(move || worker_main(config, receiver))
+            .map_err(|error| format!("herdr-core thread: {error}"))?;
+
+        let runtime = Self { requests: sender };
+        runtime.call(Request::Connect, ACTOR_TIMEOUT)?;
+        Ok(runtime)
+    }
+
+    fn call<T>(
+        &self,
+        make: impl FnOnce(Reply<T>) -> Request,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        let (reply, receiver) = mpsc::channel();
+        self.requests
+            .send(make(reply))
+            .map_err(|_| "herdr-core runtime stopped".to_owned())?;
+        receiver
+            .recv_timeout(timeout)
+            .map_err(|_| "herdr-core runtime did not answer in time".to_owned())?
+    }
+}
+
+impl Drop for HerdrRuntime {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Request::Shutdown);
+    }
+}
+
+impl RuntimePort for HerdrRuntime {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
+        self.call(Request::Snapshot, ACTOR_TIMEOUT)
+    }
+
+    fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
+        self.call(|reply| Request::Bind(bot_id, reply), ACTOR_TIMEOUT)
+    }
+
+    fn terminal_snapshot(&mut self, bot_id: BotId) -> Result<Vec<u8>, String> {
+        self.call(
+            |reply| Request::TerminalSnapshot(bot_id, reply),
+            ACTOR_TIMEOUT,
+        )
+    }
+
+    fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
+        self.call(Request::Subscribe, ACTOR_TIMEOUT)
+    }
+
+    fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
+        self.call(
+            |reply| Request::SendInput(bot_id, bytes, reply),
+            ACTOR_TIMEOUT,
+        )
+    }
+
+    fn send_mouse(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
+        self.call(
+            |reply| Request::SendMouse(bot_id, bytes, reply),
+            ACTOR_TIMEOUT,
+        )
+    }
+
+    fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String> {
+        self.call(
+            |reply| Request::Resize(bot_id, rows, cols, reply),
+            ACTOR_TIMEOUT,
+        )
+    }
+
+    fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
+        self.call(
+            |reply| Request::Approve(bot_id, approval_id.to_owned(), reply),
+            ACTOR_TIMEOUT,
+        )
+    }
+
+    fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
+        self.call(
+            |reply| Request::Reject(bot_id, approval_id.to_owned(), reply),
+            ACTOR_TIMEOUT,
+        )
+    }
+}
+
+fn worker_main(config: HerdrConfig, mut requests: tokio::sync::mpsc::UnboundedReceiver<Request>) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => return,
+    };
+    runtime.block_on(async move {
+        let mut worker = Worker::new(config);
+        while let Some(request) = requests.recv().await {
+            if worker.handle(request).await {
+                break;
+            }
+        }
+    });
+}
+
+struct Worker {
+    client: Arc<HerdrClient>,
+    known: Known,
+    terminals: Terminals,
+    events: EventSlot,
+    poller: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn new(config: HerdrConfig) -> Self {
+        let client = Arc::new(HerdrClient::new(config));
+        Self {
+            client,
+            known: Arc::new(Mutex::new(HashMap::new())),
+            terminals: Arc::new(Mutex::new(HashMap::new())),
+            events: Arc::new(Mutex::new(None)),
+            poller: None,
+        }
+    }
+
+    fn start_poller(&mut self) {
+        if self.poller.is_some() {
+            return;
+        }
+        self.poller = Some(tokio::spawn(poll_screens(
+            Arc::clone(&self.client),
+            Arc::clone(&self.known),
+            Arc::clone(&self.terminals),
+            Arc::clone(&self.events),
+        )));
+    }
+
+    async fn handle(&mut self, request: Request) -> bool {
+        match request {
+            Request::Connect(reply) => {
+                let result = self.client.connect().await.map(|_| ()).map_err(err);
+                if result.is_ok() {
+                    self.start_poller();
+                }
+                let _ = reply.send(result);
+            }
+            Request::Snapshot(reply) => {
+                let _ = reply.send(self.snapshot().await);
+            }
+            Request::Bind(bot_id, reply) => {
+                let result = self.bind(bot_id).await;
+                let _ = reply.send(result);
+            }
+            Request::TerminalSnapshot(bot_id, reply) => {
+                let _ = reply.send(self.terminal_snapshot(bot_id).await);
+            }
+            Request::Subscribe(reply) => {
+                let result = self.subscribe();
+                let _ = reply.send(result);
+            }
+            Request::SendInput(bot_id, bytes, reply) => {
+                let _ = reply.send(self.send_input(bot_id, &bytes).await);
+            }
+            Request::SendMouse(_, _, reply) => {
+                let _ = reply.send(Err(
+                    "the core protocol does not accept raw mouse input; use observe mode".into(),
+                ));
+            }
+            Request::Resize(_, _, _, reply) => {
+                let _ = reply.send(Err(
+                    "the core protocol does not expose terminal resizing".into()
+                ));
+            }
+            Request::Approve(_, _, reply) => {
+                let _ = reply.send(Err(
+                    "approval belongs to the gate coordinator, not to the core adapter".into(),
+                ));
+            }
+            Request::Reject(_, _, reply) => {
+                let _ = reply.send(Err(
+                    "rejection belongs to the gate coordinator, not to the core adapter".into(),
+                ));
+            }
+            Request::Shutdown => {
+                if let Some(poller) = self.poller.take() {
+                    poller.abort();
+                }
+                *lock(&self.events) = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn records(&self) -> Result<Vec<TerminalRecord>, String> {
+        let filter = TerminalFilter {
+            labels: BTreeMap::from([(SHEEPS_MARKER.to_owned(), "true".to_owned())]),
+            include_finished: true,
+        };
+        self.client
+            .list(filter)
+            .await
+            .map(|snapshot| snapshot.terminals)
+            .map_err(err)
+    }
+
+    async fn snapshot(&self) -> Result<Snapshot, String> {
+        let records = self.records().await?;
+        for record in &records {
+            remember(&self.known, &self.terminals, record);
+        }
+        Ok(project(&records, &self.known, now_ms()))
+    }
+
+    async fn bind(&self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
+        let records = self.records().await?;
+        let found = newest_for_bot(&records, bot_id);
+        let Some(record) = found else {
+            return Ok(None);
+        };
+        remember(&self.known, &self.terminals, record);
+        Ok(binding_from_record(record))
+    }
+
+    async fn terminal_snapshot(&self, bot_id: BotId) -> Result<Vec<u8>, String> {
+        let terminal = terminal_for_bot(&self.known, &self.terminals, bot_id);
+        let terminal = match terminal {
+            Some(terminal) => terminal,
+            None => {
+                let records = self.records().await?;
+                let record = newest_for_bot(&records, bot_id)
+                    .ok_or_else(|| format!("no core terminal for bot {bot_id}"))?;
+                remember(&self.known, &self.terminals, record);
+                record.terminal.clone()
+            }
+        };
+        let read = self
+            .client
+            .read(ReadRequest::screen(terminal))
+            .await
+            .map_err(err)?;
+        Ok(screen_bytes(&read.text))
+    }
+
+    fn subscribe(&self) -> Result<Receiver<RuntimeEvent>, String> {
+        let mut slot = lock(&self.events);
+        if slot.is_some() {
+            return Err("event channel already has a consumer".into());
+        }
+        let (sender, receiver) = mpsc::channel();
+        *slot = Some(sender.clone());
+        tokio::spawn(run_events(
+            Arc::clone(&self.client),
+            sender,
+            Arc::clone(&self.known),
+        ));
+        Ok(receiver)
+    }
+
+    async fn send_input(&self, bot_id: BotId, bytes: &[u8]) -> Result<(), String> {
+        let terminal = terminal_for_bot(&self.known, &self.terminals, bot_id)
+            .ok_or_else(|| format!("bot {bot_id} has no bound terminal"))?;
+        let text = String::from_utf8_lossy(bytes)
+            .trim_end_matches(['\r', '\n'])
+            .to_owned();
+        let request = SendRequest {
+            terminal,
+            text,
+            caller: Some(format!("sheeps.tui.{bot_id}")),
+            if_status: None,
+        };
+        self.client.send(request).await.map(|_| ()).map_err(err)
+    }
+}
+
+/// Core event loop: status, labels and reconnects become TUI events.
+async fn run_events(client: Arc<HerdrClient>, events: Sender<RuntimeEvent>, known: Known) {
+    let filter = EventFilter {
+        labels: BTreeMap::from([(SHEEPS_MARKER.to_owned(), "true".to_owned())]),
+        terminal: None,
+        children_of: None,
+    };
+    let mut subscription = match client.subscribe(filter).await {
+        Ok(subscription) => subscription,
+        Err(_) => {
+            let _ = events.send(RuntimeEvent::EventsLost);
+            return;
+        }
+    };
+    loop {
+        let update = match subscription.next().await {
+            Ok(update) => update,
+            Err(_) => {
+                let _ = events.send(RuntimeEvent::EventsLost);
+                return;
+            }
+        };
+        match update {
+            EventUpdate::Snapshot { terminals, .. } => {
+                for record in &terminals {
+                    remember_known(&known, record);
+                }
+                let _ = events.send(RuntimeEvent::Connected);
+                for record in &terminals {
+                    send_status(&events, &known, record);
+                }
+            }
+            EventUpdate::Event { event, .. } => translate_event(&events, &known, event),
+            EventUpdate::Heartbeat { .. } => {}
+            EventUpdate::Lagged { .. } | EventUpdate::ReconcileRequired { .. } => {
+                let _ = events.send(RuntimeEvent::EventsLost);
+            }
+            EventUpdate::Disconnected { .. } => {
+                let entries: Vec<_> = lock(&known).values().copied().collect();
+                for (bot_id, run_id) in entries {
+                    let _ = events.send(RuntimeEvent::Disconnected { bot_id, run_id });
+                }
+            }
+        }
+    }
+}
+
+fn translate_event(events: &Sender<RuntimeEvent>, known: &Known, envelope: EventEnvelope) {
+    let key = envelope.terminal.as_ref().map(TerminalRef::as_display);
+    match envelope.event {
+        HerdrEvent::Created(record) | HerdrEvent::Restarted(record) => {
+            remember_known(known, &record);
+            send_status(events, known, &record);
+        }
+        HerdrEvent::Status { status, .. } => {
+            let Some(key) = key else { return };
+            let Some((bot_id, run_id)) = lock(known).get(&key).copied() else {
+                return;
+            };
+            let status = status.map(|status| status.state).unwrap_or_default();
+            let _ = events.send(RuntimeEvent::Status {
+                bot_id,
+                run_id,
+                status,
+            });
+        }
+        HerdrEvent::Labels {
+            record: Some(record),
+            ..
+        } => {
+            remember_known(known, &record);
+            send_status(events, known, &record);
+        }
+        HerdrEvent::Size { cols, rows } => {
+            let Some(key) = key else { return };
+            let Some((bot_id, run_id)) = lock(known).get(&key).copied() else {
+                return;
+            };
+            let _ = events.send(RuntimeEvent::Resized {
+                bot_id,
+                run_id,
+                rows,
+                cols,
+            });
+        }
+        HerdrEvent::Finished(finish) => {
+            let Some(key) = key else { return };
+            let Some((bot_id, run_id)) = lock(known).get(&key).copied() else {
+                return;
+            };
+            let status =
+                if finish.exit_code.is_some_and(|code| code != 0) || finish.signal.is_some() {
+                    TerminalStatus::Error
+                } else {
+                    // Exit zero is not human acceptance; the screen does not
+                    // infer success and the status stays unknown until verified.
+                    TerminalStatus::Unknown
+                };
+            let _ = events.send(RuntimeEvent::Status {
+                bot_id,
+                run_id,
+                status,
+            });
+        }
+        HerdrEvent::Lost(_) | HerdrEvent::Removed => {
+            let Some(key) = key else { return };
+            let Some((bot_id, run_id)) = lock(known).get(&key).copied() else {
+                return;
+            };
+            let _ = events.send(RuntimeEvent::Status {
+                bot_id,
+                run_id,
+                status: TerminalStatus::Unknown,
+            });
+        }
+        _ => {}
+    }
+}
+
+fn send_status(events: &Sender<RuntimeEvent>, known: &Known, record: &TerminalRecord) {
+    let key = record.terminal.as_display();
+    if let Some((bot_id, run_id)) = lock(known).get(&key).copied() {
+        let _ = events.send(RuntimeEvent::Status {
+            bot_id,
+            run_id,
+            status: record
+                .status
+                .as_ref()
+                .map(|status| status.state)
+                .unwrap_or_default(),
+        });
+    }
+}
+
+/// Continuous real-screen reads; emits only when the text changes.
+async fn poll_screens(
+    client: Arc<HerdrClient>,
+    known: Known,
+    terminals: Terminals,
+    events: EventSlot,
+) {
+    let mut last: HashMap<String, String> = HashMap::new();
+    loop {
+        tokio::time::sleep(SCREEN_POLL).await;
+        let snapshot: Vec<(String, TerminalRef)> = lock(&terminals)
+            .iter()
+            .map(|(key, terminal)| (key.clone(), terminal.clone()))
+            .collect();
+        for (key, terminal) in snapshot {
+            let Ok(read) = client.read(ReadRequest::screen(terminal)).await else {
+                continue;
+            };
+            if last.get(&key) == Some(&read.text) {
+                continue;
+            }
+            last.insert(key.clone(), read.text.clone());
+            let Some((bot_id, run_id)) = lock(&known).get(&key).copied() else {
+                continue;
+            };
+            let sender = lock(&events).clone();
+            if let Some(sender) = sender {
+                let _ = sender.send(RuntimeEvent::Output {
+                    bot_id,
+                    run_id,
+                    bytes: screen_bytes(&read.text),
+                });
+            }
+        }
+    }
+}
+
+fn project(records: &[TerminalRecord], known: &Known, now_ms: u64) -> Snapshot {
+    let mut latest: HashMap<BotId, &TerminalRecord> = HashMap::new();
+    for record in records {
+        let Some(bot_id) = bot_of(record) else {
+            continue;
+        };
+        let replace = latest
+            .get(&bot_id)
+            .is_none_or(|current| record.created_ms >= current.created_ms);
+        if replace {
+            latest.insert(bot_id, record);
+        }
+        remember_known(known, record);
+    }
+
+    let mut bots: Vec<BotView> = latest
+        .into_iter()
+        .map(|(bot_id, record)| bot_view(bot_id, record, now_ms))
+        .collect();
+    bots.sort_by_key(|bot| (bot.status.rank(), bot.name.to_lowercase()));
+
+    let mut grouped: BTreeMap<String, Vec<BotId>> = BTreeMap::new();
+    for bot in &bots {
+        grouped
+            .entry(bot.workspace.clone())
+            .or_default()
+            .push(bot.id);
+    }
+    let workspaces = grouped
+        .into_iter()
+        .map(|(path, bot_ids)| workspace_view(path, bot_ids))
+        .collect();
+
+    Snapshot {
+        workspaces,
+        bots,
+        connection: ConnectionState::Connected,
+    }
+}
+
+fn workspace_view(path: String, bot_ids: Vec<BotId>) -> WorkspaceView {
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.clone());
+    let thread_id = format!("{path}#main");
+    WorkspaceView {
+        workspace: path.clone(),
+        name,
+        path: path.clone(),
+        expanded: true,
+        threads: vec![ThreadView {
+            workspace: path,
+            id: thread_id,
+            name: "main".into(),
+            kind: ThreadKind::Channel,
+            expanded: true,
+            bot_ids: bot_ids.clone(),
+            unread: 0,
+        }],
+        bot_ids,
+    }
+}
+
+fn bot_view(bot_id: BotId, record: &TerminalRecord, now_ms: u64) -> BotView {
+    let name = record
+        .name
+        .clone()
+        .or_else(|| record.labels.get(NAME_LABEL).cloned())
+        .unwrap_or_else(|| short_name(bot_id));
+    let provider = record
+        .labels
+        .get(PROVIDER_LABEL)
+        .cloned()
+        .unwrap_or_else(|| "hc".into());
+    let workspace = record
+        .labels
+        .get(WORKSPACE_LABEL)
+        .cloned()
+        .unwrap_or_else(|| record.cwd.clone());
+    let task = record
+        .labels
+        .get(TASK_LABEL)
+        .cloned()
+        .filter(|task| !task.is_empty())
+        .or_else(|| {
+            let title = record.title.trim();
+            if title.is_empty() {
+                None
+            } else {
+                Some(title.to_owned())
+            }
+        })
+        .unwrap_or_else(|| record.argv.join(" "));
+    let ended = record.finished_ms.unwrap_or(now_ms);
+    BotView {
+        id: bot_id,
+        name,
+        provider,
+        workspace,
+        status: bot_status(record),
+        task,
+        elapsed: Duration::from_millis(ended.saturating_sub(record.created_ms)),
+        accessory: Accessory::None,
+        unread: false,
+        seen: true,
+        run_id: run_of(record),
+        cost_usd: 0.0,
+        acceptance_criteria: Vec::new(),
+        approval: None,
+    }
+}
+
+fn bot_status(record: &TerminalRecord) -> BotStatus {
+    match record.state {
+        TerminalState::Live => BotStatus::from_terminal(
+            record
+                .status
+                .as_ref()
+                .map(|status| status.state)
+                .unwrap_or_default(),
+            false,
+            false,
+        ),
+        TerminalState::Finished => match (record.exit_code, record.signal) {
+            // `Done` in the TUI means "ready for review", never success.
+            (Some(0), None) => BotStatus::Done,
+            (Some(_), _) | (None, Some(_)) => BotStatus::Failed,
+            // Without an exit code there is evidence of neither success nor failure.
+            (None, None) => BotStatus::Unknown,
+        },
+        TerminalState::Unknown => BotStatus::Unknown,
+    }
+}
+
+fn binding_from_record(record: &TerminalRecord) -> Option<TerminalBinding> {
+    Some(TerminalBinding {
+        terminal_id: record.terminal.as_display(),
+        run_id: run_of(record)?,
+        attempt: record
+            .labels
+            .get(ATTEMPT_LABEL)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1),
+        provider: record
+            .labels
+            .get(PROVIDER_LABEL)
+            .cloned()
+            .unwrap_or_else(|| "hc".into()),
+        workspace: record
+            .labels
+            .get(WORKSPACE_LABEL)
+            .cloned()
+            .unwrap_or_else(|| record.cwd.clone()),
+    })
+}
+
+fn newest_for_bot(records: &[TerminalRecord], bot_id: BotId) -> Option<&TerminalRecord> {
+    records
+        .iter()
+        .filter(|record| bot_of(record) == Some(bot_id))
+        .max_by_key(|record| record.created_ms)
+}
+
+fn remember(known: &Known, terminals: &Terminals, record: &TerminalRecord) {
+    let (Some(bot_id), Some(run_id)) = (bot_of(record), run_of(record)) else {
+        return;
+    };
+    let key = record.terminal.as_display();
+    lock(known).insert(key.clone(), (bot_id, run_id));
+    lock(terminals).insert(key, record.terminal.clone());
+}
+
+fn remember_known(known: &Known, record: &TerminalRecord) {
+    let (Some(bot_id), Some(run_id)) = (bot_of(record), run_of(record)) else {
+        return;
+    };
+    lock(known).insert(record.terminal.as_display(), (bot_id, run_id));
+}
+
+fn bot_of(record: &TerminalRecord) -> Option<BotId> {
+    record
+        .labels
+        .get(SHEEPS_MARKER)
+        .filter(|value| value.as_str() == "true")?;
+    record
+        .labels
+        .get(BOT_LABEL)
+        .and_then(|value| BotId::parse(value).ok())
+}
+
+fn run_of(record: &TerminalRecord) -> Option<RunId> {
+    record
+        .labels
+        .get(RUN_LABEL)
+        .and_then(|value| RunId::parse(value).ok())
+}
+
+fn terminal_for_bot(known: &Known, terminals: &Terminals, bot_id: BotId) -> Option<TerminalRef> {
+    let key = lock(known)
+        .iter()
+        .find(|(_, (known_bot, _))| *known_bot == bot_id)
+        .map(|(key, _)| key.clone())?;
+    lock(terminals).get(&key).cloned()
+}
+
+fn short_name(bot_id: BotId) -> String {
+    let raw = bot_id.to_string();
+    let tail: String = raw.chars().rev().take(4).collect();
+    let tail: String = tail.chars().rev().collect();
+    format!("sheep-{}", tail.to_lowercase())
+}
+
+/// Authoritative screen bytes for the VT parser: clears and redraws so the
+/// pane shows exactly what the core reports (no fabricated history).
+fn screen_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len() + 8);
+    bytes.extend_from_slice(b"\x1b[2J\x1b[H");
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            bytes.extend_from_slice(b"\r\n");
+        }
+        bytes.extend_from_slice(line.trim_end_matches('\r').as_bytes());
+    }
+    bytes
+}
+
+fn err(error: HerdrError) -> String {
+    error.to_string()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sheeps_herdr::ProgramStatus;
+
+    fn record(bot: &str, run: &str, created_ms: u64) -> TerminalRecord {
+        TerminalRecord {
+            terminal: TerminalRef::local("core-1", format!("t-{bot}")),
+            state: TerminalState::Live,
+            state_word: "live".into(),
+            status: Some(ProgramStatus {
+                state: TerminalStatus::Working,
+                word: "working".into(),
+                kind: None,
+                msg: None,
+                app: None,
+                progress: None,
+                title: None,
+            }),
+            records: BTreeMap::new(),
+            reported: true,
+            turn: 1,
+            parent: None,
+            labels: BTreeMap::from([
+                (SHEEPS_MARKER.into(), "true".into()),
+                (BOT_LABEL.into(), bot.into()),
+                (RUN_LABEL.into(), run.into()),
+                (ATTEMPT_LABEL.into(), "1".into()),
+                (PROVIDER_LABEL.into(), "opencode".into()),
+                (WORKSPACE_LABEL.into(), "/home/luis/dev/sheeps".into()),
+                (TASK_LABEL.into(), "review auth".into()),
+            ]),
+            name: None,
+            title: String::new(),
+            reason: None,
+            exit_code: None,
+            signal: None,
+            pid: Some(10),
+            foreground: None,
+            keep: false,
+            cols: 120,
+            rows: 40,
+            created_ms,
+            finished_ms: None,
+            status_ms: None,
+            screen: "exact".into(),
+            argv: vec!["opencode".into()],
+            cwd: "/home/luis/dev/sheeps".into(),
+        }
+    }
+
+    #[test]
+    fn projects_real_terminals_into_bots_and_workspaces() {
+        let bot = BotId::parse("01K46SHEEPS000000000000001").unwrap();
+        let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
+        let records = vec![record(&bot.to_string(), &run.to_string(), 1_000)];
+        let known = Arc::new(Mutex::new(HashMap::new()));
+        let snapshot = project(&records, &known, 2_500);
+        assert_eq!(snapshot.bots.len(), 1);
+        assert_eq!(snapshot.bots[0].name, "sheep-0001");
+        assert_eq!(snapshot.bots[0].status, BotStatus::Working);
+        assert_eq!(snapshot.bots[0].elapsed, Duration::from_millis(1_500));
+        assert_eq!(snapshot.workspaces.len(), 1);
+        assert_eq!(snapshot.workspaces[0].threads[0].bot_ids, vec![bot]);
+    }
+
+    #[test]
+    fn zero_exit_is_not_success_without_verification() {
+        let bot = BotId::parse("01K46SHEEPS000000000000001").unwrap();
+        let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
+        let mut finished = record(&bot.to_string(), &run.to_string(), 1_000);
+        finished.state = TerminalState::Finished;
+        finished.exit_code = Some(0);
+        finished.finished_ms = Some(4_000);
+        assert_eq!(bot_status(&finished), BotStatus::Done);
+        finished.exit_code = Some(2);
+        assert_eq!(bot_status(&finished), BotStatus::Failed);
+    }
+
+    #[test]
+    fn binding_uses_canonical_labels() {
+        let bot = BotId::parse("01K46SHEEPS000000000000001").unwrap();
+        let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
+        let binding = binding_from_record(&record(&bot.to_string(), &run.to_string(), 1)).unwrap();
+        assert_eq!(binding.run_id, run);
+        assert_eq!(binding.provider, "opencode");
+        assert_eq!(binding.workspace, "/home/luis/dev/sheeps");
+        assert!(binding.terminal_id.contains("t-"));
+    }
+
+    #[test]
+    fn screen_is_cleared_and_normalized() {
+        assert_eq!(
+            screen_bytes("one\nb\r\n"),
+            b"\x1b[2J\x1b[Hone\r\nb\r\n".to_vec()
+        );
+    }
+}
