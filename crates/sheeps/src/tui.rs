@@ -191,6 +191,9 @@ fn run_loop<B: Backend>(
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
 ) -> Result<ExitAction, String> {
+    if intro_enabled() {
+        play_intro(&mut terminal, &options)?;
+    }
     let mut app = App::new(runtime, options);
     app.select_first();
     loop {
@@ -227,6 +230,122 @@ fn run_loop<B: Backend>(
             }
         }
     }
+}
+
+fn intro_enabled() -> bool {
+    if std::env::args().any(|arg| arg == "--no-intro") {
+        return false;
+    }
+    if std::env::var_os("SHEEPS_NO_INTRO").is_some() {
+        return false;
+    }
+    crate::paths::config_dir()
+        .and_then(|dir| std::fs::read_to_string(dir.join("config.toml")).ok())
+        .map(|text| intro_config_value(&text))
+        .unwrap_or(true)
+}
+
+fn intro_config_value(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct IntroConfig {
+        intro: Option<bool>,
+    }
+    toml::from_str::<IntroConfig>(text)
+        .ok()
+        .and_then(|config| config.intro)
+        .unwrap_or(true)
+}
+
+#[cfg(test)]
+mod intro_config_tests {
+    #[test]
+    fn config_can_disable_intro_and_defaults_to_enabled() {
+        assert!(!super::intro_config_value("intro = false"));
+        assert!(super::intro_config_value("intro = true"));
+        assert!(super::intro_config_value(""));
+    }
+}
+
+fn play_intro<B: Backend>(terminal: &mut Terminal<B>, options: &TuiOptions) -> Result<(), String> {
+    use ratatui::widgets::Widget;
+    let start = Instant::now();
+    let mut palette = theme::Palette::new(options.color_level);
+    palette.panel = ratatui::style::Color::Black;
+    let unicode = options.unicode && !options.plain;
+    let accessories = [
+        state::Accessory::Bow,
+        state::Accessory::Crown,
+        state::Accessory::Headphones,
+        state::Accessory::Flower,
+    ];
+    loop {
+        let elapsed = start.elapsed();
+        if elapsed >= Duration::from_secs(4) {
+            break;
+        }
+        if event::poll(Duration::from_millis(32)).map_err(|e| format!("intro input: {e}"))? {
+            let _ = event::read().map_err(|e| format!("intro input: {e}"))?;
+            break;
+        }
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let buf = frame.buffer_mut();
+                for y in area.y..area.bottom() {
+                    for x in area.x..area.right() {
+                        buf[(x, y)].set_bg(ratatui::style::Color::Black);
+                    }
+                }
+                let t = elapsed.as_secs_f32();
+                let center = area.x + area.width / 2;
+                let baseline = area.y + area.height / 2 - 3;
+                for (i, accessory) in accessories.iter().enumerate() {
+                    let from_x =
+                        animation::intro_position(t, i, area.x as f32, area.right() as f32);
+                    let x = from_x as i32;
+                    if t < 2.9 {
+                        let face_area = ratatui::layout::Rect::new(
+                            x.max(area.x as i32) as u16,
+                            baseline.saturating_sub(1),
+                            9,
+                            6,
+                        );
+                        let pose = animation::intro_pose(t, i);
+                        sheep::SheepFace::new(palette, *accessory, unicode)
+                            .pose(pose)
+                            .render(face_area, buf);
+                    }
+                }
+                if t >= 2.6 {
+                    let reveal = ((t - 2.6) / 0.65 * 6.0) as usize;
+                    let title = "sheeps";
+                    let shown = reveal.min(title.len());
+                    let cursor = shown == title.len() && (t * 3.0) as u8 % 2 == 0;
+                    let label = format!("{}{}", &title[..shown], if cursor { "_" } else { "" });
+                    let x = center.saturating_sub((label.len() / 2) as u16);
+                    buf.set_string(
+                        x,
+                        baseline + 5,
+                        &label,
+                        ratatui::style::Style::default()
+                            .fg(ratatui::style::Color::Rgb(246, 205, 116)),
+                    );
+                    if t > 3.1 {
+                        let subtitle = "herdr runs · sheeps decides";
+                        let x = center.saturating_sub((subtitle.len() as u16) / 2);
+                        buf.set_string(
+                            x,
+                            baseline + 7,
+                            subtitle,
+                            ratatui::style::Style::default()
+                                .fg(ratatui::style::Color::Rgb(165, 168, 164)),
+                        );
+                    }
+                }
+            })
+            .map_err(|e| format!("intro draw: {e}"))?;
+    }
+    Ok(())
 }
 
 fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(), String> {

@@ -18,6 +18,9 @@ use crate::accounts::{AccountsCommand, PoolsCommand};
     long_about = "Control plane in the terminal for teams of autonomous agents.\n\nRun without a subcommand to open the interactive TUI, the same as `sheeps tui`. On the very first run it opens the dedicated first-run screen instead."
 )]
 pub struct Cli {
+    /// skip the cinematic TUI entry screen
+    #[arg(long, global = true)]
+    pub no_intro: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
