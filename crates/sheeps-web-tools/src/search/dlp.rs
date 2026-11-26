@@ -133,6 +133,42 @@ pub fn screen_query(query: &str, objective: Option<&str>) -> ToolResult<DlpRepor
     Ok(report)
 }
 
+/// Screen a single egress field outside the query text (domain, prompt, or
+/// schema value). Blocking categories map to credential/PII egress errors so
+/// no screened value is ever sent to the provider.
+pub fn screen_egress(text: &str) -> ToolResult<()> {
+    let report = screen(text);
+    if report.has_secret() {
+        return Err(ToolError::SecretInEgress);
+    }
+    if report.has_pii() {
+        return Err(ToolError::PiiInEgress);
+    }
+    Ok(())
+}
+
+/// Recursively screen every string value and key in a JSON value. Used for
+/// deep-search `output_schema`, whose nested properties are attacker-supplied.
+pub fn screen_json(value: &serde_json::Value) -> ToolResult<()> {
+    match value {
+        serde_json::Value::String(text) => screen_egress(text),
+        serde_json::Value::Array(values) => {
+            for item in values {
+                screen_json(item)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Object(object) => {
+            for (key, item) in object {
+                screen_egress(key)?;
+                screen_json(item)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn secret_patterns() -> &'static Vec<Regex> {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {

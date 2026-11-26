@@ -216,6 +216,12 @@ pub struct ExaClient {
 }
 
 impl ExaClient {
+    /// Region this client is configured for. The gateway refuses a principal
+    /// asking for any other region before cache lookup or HTTP dispatch.
+    pub const fn region(&self) -> SearchRegion {
+        self.region
+    }
+
     /// Build a production client for the fixed regional endpoint.
     pub fn new(region: SearchRegion, key: SecretString) -> ToolResult<Self> {
         Self::with_transport(

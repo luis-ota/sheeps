@@ -1,6 +1,7 @@
 //! Web validation, quotas, opaque jobs, and Firecrawl Local dispatch.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -8,7 +9,8 @@ use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
 use super::{AuditDraft, Authorization, WebToolsGateway, WebToolsLimits};
-use crate::authorization::{Principal, RequestMeta};
+use crate::audit::AuditDecision;
+use crate::authorization::{ContentTaint, Principal, RequestMeta};
 use crate::class::{ApprovalClass, WebTool};
 use crate::error::{ToolError, ToolResult};
 use crate::protocol::{
@@ -68,7 +70,20 @@ impl WebToolsGateway {
         draft: &mut AuditDraft,
         now: Timestamp,
     ) -> ToolResult<(ToolOutcome, ApprovalClass, bool)> {
+        // Provenance is assigned by the coordinator, never by the model. A URL
+        // derived from an authenticated browser read must never become public
+        // egress, even when it points at an otherwise granted origin.
+        if principal.web_taint == ContentTaint::Authenticated && web_request_has_url(&request) {
+            return Err(ToolError::WebTaintedUrl);
+        }
+        // Verify the live cell before URL validation so no DNS lookup or
+        // provider call can happen in an unproven namespace.
+        let verifier = Arc::clone(&self.egress);
+        let proof = self.egress_proof.clone();
+        verifier.verify(&proof).await?;
+        draft.egress_proof_digest = Some(proof.digest());
         let caller_key = meta.idempotency_key.clone();
+        let notification_key = meta.notification_key.clone();
         let prepared = prepare_web(
             &request,
             principal,
@@ -104,6 +119,28 @@ impl WebToolsGateway {
                 return Ok((ToolOutcome::NeedsApproval(approval), prepared.class, false));
             }
         };
+        if prepared.class == ApprovalClass::A1 {
+            let key = notification_key
+                .filter(|key| !key.is_empty() && key.len() <= 128)
+                .ok_or(ToolError::InvalidRequest("notification_key"))?;
+            draft.notification_key = Some(key.clone());
+            // Durable intent first: a failed audit or notification must never
+            // leave an unannounced mutation behind. The final event reconciles.
+            let pending = self.audit_event(
+                principal,
+                draft,
+                prepared.class,
+                AuditDecision::Pending,
+                None,
+                0,
+            );
+            let audit = Arc::clone(&self.audit);
+            audit.record(pending).await?;
+            self.notifier
+                .notify(&key, prepared.typed.name())
+                .await
+                .map_err(|_| ToolError::Notification)?;
+        }
         self.quotas
             .record_web_request(principal, principal.web.max_requests_per_minute, now)?;
         let outcome = match prepared.kind {
@@ -495,6 +532,16 @@ impl WebToolsGateway {
             status,
         }))
     }
+}
+
+fn web_request_has_url(request: &ToolRequest) -> bool {
+    matches!(
+        request,
+        ToolRequest::WebRead(_)
+            | ToolRequest::WebFindLinks(_)
+            | ToolRequest::WebBatch(_)
+            | ToolRequest::WebCrawlStart(_)
+    )
 }
 
 async fn prepare_web(

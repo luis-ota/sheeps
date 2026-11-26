@@ -20,7 +20,7 @@ use crate::protocol::{
 };
 use crate::search::adapter::{ExaRequest, ExaResponse};
 use crate::search::cache::{CachedSearch, CachedSearchPayload};
-use crate::search::dlp::{normalize_objective, normalize_query, screen_query};
+use crate::search::dlp::{normalize_objective, normalize_query, screen_json, screen_query};
 use crate::web::sanitize::{sanitize_text, truncate_utf8};
 
 const ISO_COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
@@ -50,6 +50,11 @@ impl WebToolsGateway {
         draft: &mut AuditDraft,
         now: Timestamp,
     ) -> ToolResult<(ToolOutcome, ApprovalClass, bool)> {
+        // The configured Exa client is bound to a fixed region. A request that
+        // asks for another region is refused before any cache lookup or HTTP.
+        if self.exa.region() != principal.search.region {
+            return Err(ToolError::ClientRegionMismatch);
+        }
         match request {
             ToolRequest::SearchQuery(_) | ToolRequest::SearchDeep(_) => {
                 self.search_query(principal, request, meta, draft, now)
@@ -361,7 +366,7 @@ fn prepare_search(
         return Err(ToolError::DataClass);
     }
     match request {
-        ToolRequest::SearchQuery(args) => prepare_query(args, request, principal, now),
+        ToolRequest::SearchQuery(args) => prepare_query(args, request, principal, now, limits),
         ToolRequest::SearchDeep(args) => prepare_deep(args, request, principal, now, limits),
         _ => Err(ToolError::UnknownTool),
     }
@@ -372,6 +377,7 @@ fn prepare_query(
     typed: &ToolRequest,
     principal: &Principal,
     now: Timestamp,
+    limits: &super::WebToolsLimits,
 ) -> ToolResult<PreparedSearch> {
     let query = normalize_query(&args.query)?;
     let objective = normalize_objective(args.objective.as_deref())?;
@@ -392,7 +398,9 @@ fn prepare_query(
         args.country.as_deref(),
         principal,
         now,
+        limits,
     )?;
+    screen_egress_fields(&args.include_domains, &args.exclude_domains)?;
     if let Some(hours) = args.freshness_hours {
         if hours > 720 {
             return Err(ToolError::SearchBadRequest);
@@ -508,7 +516,13 @@ fn prepare_deep(
         args.country.as_deref(),
         principal,
         now,
+        limits,
     )?;
+    screen_egress_fields(&args.include_domains, &args.exclude_domains)?;
+    if let Some(prompt) = &system_prompt {
+        crate::search::dlp::screen_egress(prompt)?;
+    }
+    screen_json(&args.output_schema)?;
     validate_schema(&args.output_schema, limits)?;
     if args.max_characters_per_result == 0 || args.max_characters_per_result > 8_000 {
         return Err(ToolError::SearchBadRequest);
@@ -618,11 +632,13 @@ fn validate_common(
     country: Option<&str>,
     principal: &Principal,
     now: Timestamp,
+    limits: &super::WebToolsLimits,
 ) -> ToolResult<()> {
-    if !(1..=10).contains(&num_results) {
+    let hard_results = limits.max_results.min(10);
+    if num_results == 0 || num_results > hard_results {
         return Err(ToolError::SearchBadRequest);
     }
-    if num_results > principal.search.max_results {
+    if num_results > principal.search.max_results.min(hard_results) {
         return Err(ToolError::Scope);
     }
     if include.len() > 10 || exclude.len() > 10 {
@@ -708,6 +724,13 @@ fn normalize_domains(values: &[String], allow_wildcard: bool) -> ToolResult<Vec<
     Ok(output)
 }
 
+fn screen_egress_fields(include: &[String], exclude: &[String]) -> ToolResult<()> {
+    for domain in include.iter().chain(exclude.iter()) {
+        crate::search::dlp::screen_egress(domain)?;
+    }
+    Ok(())
+}
+
 fn normalize_prompt(raw: &str) -> ToolResult<String> {
     let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() || normalized.chars().count() > 2_048 {
@@ -725,26 +748,30 @@ fn validate_schema(schema: &Value, limits: &super::WebToolsLimits) -> ToolResult
     if properties.is_empty() || properties.len() > limits.max_schema_properties {
         return Err(ToolError::SearchBadRequest);
     }
-    if schema_depth(schema, 0) > limits.max_schema_depth {
+    // Count nesting through `properties`/`items` only. Leaf annotations such
+    // as `type`, `description`, and `enum` must not inflate the depth, which
+    // previously rejected every ordinary two-level schema.
+    if schema_depth(schema) > limits.max_schema_depth {
         return Err(ToolError::SearchBadRequest);
     }
     Ok(())
 }
 
-fn schema_depth(value: &Value, depth: usize) -> usize {
-    match value {
-        Value::Object(object) => object
-            .values()
-            .map(|value| schema_depth(value, depth + 1))
-            .max()
-            .unwrap_or(depth),
-        Value::Array(values) => values
-            .iter()
-            .map(|value| schema_depth(value, depth + 1))
-            .max()
-            .unwrap_or(depth),
-        _ => depth,
+fn schema_depth(value: &Value) -> usize {
+    let object = match value.as_object() {
+        Some(object) => object,
+        None => return 0,
+    };
+    let mut deepest = 0;
+    if let Some(properties) = object.get("properties").and_then(Value::as_object) {
+        for child in properties.values() {
+            deepest = deepest.max(1 + schema_depth(child));
+        }
     }
+    if let Some(items) = object.get("items") {
+        deepest = deepest.max(1 + schema_depth(items));
+    }
+    deepest
 }
 
 fn user_identifier(principal: &Principal) -> String {

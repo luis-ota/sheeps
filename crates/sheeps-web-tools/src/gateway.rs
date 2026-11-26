@@ -15,11 +15,12 @@ use sheeps_core::time::Timestamp;
 use crate::artifact::ArtifactSink;
 use crate::audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer};
 use crate::authorization::{
-    ApprovalLedger, ApprovalProof, ApprovalRequest, Principal, RequestMeta, ToolCall,
+    ApprovalLedger, ApprovalProof, ApprovalRequest, Confirmation, Principal, RequestMeta, ToolCall,
 };
 use crate::budget::{BudgetLedger, QuotaLedger};
 use crate::class::{ApprovalClass, Family, SearchTool, ToolDescriptor, WebTool};
 use crate::error::{ToolError, ToolResult};
+use crate::ports::{EgressProof, EgressVerifier, NotificationSink};
 use crate::protocol::{CostSource, ToolOutcome, ToolRequest};
 use crate::search::adapter::ExaClient;
 use crate::search::cache::{L1SearchCache, SearchCacheStore};
@@ -52,6 +53,8 @@ pub struct WebToolsLimits {
     pub max_queries_per_run: u32,
     /// Hard deep count per run.
     pub max_deep_calls_per_run: u32,
+    /// Maximum results per search call; grants may lower it.
+    pub max_results: u8,
     /// Maximum top-level properties in a deep output schema.
     pub max_schema_properties: usize,
     /// Maximum JSON Schema nesting depth.
@@ -78,6 +81,7 @@ impl Default for WebToolsLimits {
             max_crawl_depth: 4,
             max_queries_per_run: 20,
             max_deep_calls_per_run: 1,
+            max_results: 10,
             max_schema_properties: 10,
             max_schema_depth: 2,
             batch_poll_attempts: 120,
@@ -112,6 +116,9 @@ pub struct WebToolsGateway {
     l2: Box<dyn SearchCacheStore>,
     artifacts: Arc<dyn ArtifactSink>,
     resolver: Arc<dyn AddressResolver>,
+    notifier: Arc<dyn NotificationSink>,
+    egress: Arc<dyn EgressVerifier>,
+    egress_proof: EgressProof,
     approvals: ApprovalLedger,
     budgets: BudgetLedger,
     quotas: QuotaLedger,
@@ -123,6 +130,7 @@ pub struct WebToolsGateway {
 
 impl WebToolsGateway {
     /// Construct a gateway. Every production dependency is injected explicitly.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         exa: ExaClient,
         firecrawl: FirecrawlClient,
@@ -131,6 +139,9 @@ impl WebToolsGateway {
         cache: Box<dyn SearchCacheStore>,
         artifacts: Arc<dyn ArtifactSink>,
         resolver: Arc<dyn AddressResolver>,
+        notifier: Arc<dyn NotificationSink>,
+        egress: Arc<dyn EgressVerifier>,
+        egress_proof: EgressProof,
     ) -> Self {
         Self {
             exa,
@@ -141,6 +152,9 @@ impl WebToolsGateway {
             l2: cache,
             artifacts,
             resolver,
+            notifier,
+            egress,
+            egress_proof,
             approvals: ApprovalLedger::default(),
             budgets: BudgetLedger::default(),
             quotas: QuotaLedger::default(),
@@ -163,15 +177,27 @@ impl WebToolsGateway {
         self
     }
 
-    /// Record a trusted human decision for a previously issued gate.
+    /// Record one trusted human confirmation. Returns `Some(proof)` only once
+    /// the full confirmation set for the class is satisfied.
+    pub fn confirm(
+        &mut self,
+        principal: &Principal,
+        request: &ApprovalRequest,
+        confirmation: &Confirmation,
+    ) -> ToolResult<Option<ApprovalProof>> {
+        self.approvals
+            .confirm(principal, request, confirmation, self.clock.now())
+    }
+
+    /// Single-confirmation shorthand for `a2` gates.
     pub fn approve(
         &mut self,
         principal: &Principal,
         request: &ApprovalRequest,
         step_up: bool,
     ) -> ToolResult<ApprovalProof> {
-        self.approvals
-            .approve(principal, request, step_up, self.clock.now())
+        self.confirm(principal, request, &Confirmation::new("pastor", step_up))?
+            .ok_or(ToolError::SecondConfirmationRequired)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -292,6 +318,8 @@ pub(crate) struct AuditDraft {
     pub(crate) pages_done: u32,
     pub(crate) job_handle: Option<String>,
     pub(crate) artifact_id: Option<String>,
+    pub(crate) egress_proof_digest: Option<ContentHash>,
+    pub(crate) notification_key: Option<String>,
     pub(crate) grant_version: u64,
     pub(crate) error_code: Option<String>,
 }
@@ -323,6 +351,15 @@ impl ToolGateway for WebToolsGateway {
         meta: RequestMeta,
     ) -> ToolResult<ToolOutcome> {
         let now = self.clock.now();
+        // The name is validated before any audit event is emitted. An unknown
+        // name never reaches the audit sink with an attacker-controlled tool
+        // string.
+        if !call.name.starts_with("search.") && !call.name.starts_with("web.") {
+            return Err(ToolError::InvalidToolName);
+        }
+        if SearchTool::parse(&call.name).is_err() && WebTool::parse(&call.name).is_err() {
+            return Err(ToolError::InvalidToolName);
+        }
         let mut draft = AuditDraft::for_call(&call);
         let request = match ToolRequest::parse(&call) {
             Ok(request) => request,
@@ -334,6 +371,8 @@ impl ToolGateway for WebToolsGateway {
             }
         };
         draft.tool = request.name().to_owned();
+        // Prune expired approvals on every call so stale gates cannot be replayed.
+        self.approvals.prune(now);
         let (family, grant_version, base_class, granted) = match &request {
             ToolRequest::SearchQuery(_)
             | ToolRequest::SearchDeep(_)
@@ -415,6 +454,51 @@ impl ToolGateway for WebToolsGateway {
 }
 
 impl WebToolsGateway {
+    fn audit_event(
+        &self,
+        principal: &Principal,
+        draft: &AuditDraft,
+        class: ApprovalClass,
+        decision: AuditDecision,
+        error_code: Option<String>,
+        result_bytes: u64,
+    ) -> AuditEvent {
+        AuditEvent {
+            occurred_at: self.clock.now(),
+            tool: draft.tool.clone(),
+            family: draft.family.unwrap_or(Family::Search),
+            class,
+            decision,
+            error_code,
+            bot_id: principal.bot_id,
+            run_id: principal.run_id,
+            workspace_id: principal.workspace_id.clone(),
+            provider: draft.provider,
+            region: draft.region,
+            query_hash: draft.query_hash,
+            query_length: draft.query_length,
+            query_redactions: draft.query_redactions.clone(),
+            url_digests: draft.url_digests.clone(),
+            origins: draft.origins.clone(),
+            request_id: draft.request_id.clone(),
+            cost_estimated_usd_micros: draft.cost_estimated_usd_micros,
+            cost_actual_usd_micros: draft.cost_actual_usd_micros,
+            cost_source: draft.cost_source,
+            cache_hit: draft.cache_hit,
+            stale: draft.stale,
+            degraded: draft.degraded,
+            pages_requested: draft.pages_requested,
+            pages_done: draft.pages_done,
+            job_handle: draft.job_handle.clone(),
+            artifact_id: draft.artifact_id.clone(),
+            result_bytes,
+            egress_proof_digest: draft.egress_proof_digest,
+            notification_key: draft.notification_key.clone(),
+            policy_version: self.policy_version,
+            grant_version: draft.grant_version,
+        }
+    }
+
     async fn settle(
         &mut self,
         principal: &Principal,
@@ -443,45 +527,13 @@ impl WebToolsGateway {
                 (AuditDecision::Denied, draft.error_code.clone(), 0)
             }
         };
-        let event = AuditEvent {
-            occurred_at: self.clock.now(),
-            tool: draft.tool,
-            family: draft.family.unwrap_or(Family::Search),
-            class,
-            decision,
-            error_code,
-            bot_id: principal.bot_id,
-            run_id: principal.run_id,
-            workspace_id: principal.workspace_id.clone(),
-            provider: draft.provider,
-            region: draft.region,
-            query_hash: draft.query_hash,
-            query_length: draft.query_length,
-            query_redactions: draft.query_redactions,
-            url_digests: draft.url_digests,
-            origins: draft.origins,
-            request_id: draft.request_id,
-            cost_estimated_usd_micros: draft.cost_estimated_usd_micros,
-            cost_actual_usd_micros: draft.cost_actual_usd_micros,
-            cost_source: draft.cost_source,
-            cache_hit: draft.cache_hit,
-            stale: draft.stale,
-            degraded: draft.degraded,
-            pages_requested: draft.pages_requested,
-            pages_done: draft.pages_done,
-            job_handle: draft.job_handle,
-            artifact_id: draft.artifact_id,
-            result_bytes,
-            policy_version: self.policy_version,
-            grant_version: draft.grant_version,
-        };
+        let event = self.audit_event(principal, &draft, class, decision, error_code, result_bytes);
         let audit = Arc::clone(&self.audit);
-        let audit_result = audit.record(event).await;
+        // Audit-before-effect: the final event is recorded before the outcome
+        // is returned to the caller; denials and gates reconcile here too.
+        audit.record(event).await?;
         match result {
-            Ok((outcome, _)) => {
-                audit_result?;
-                Ok(outcome)
-            }
+            Ok((outcome, _)) => Ok(outcome),
             Err(error) => Err(error),
         }
     }

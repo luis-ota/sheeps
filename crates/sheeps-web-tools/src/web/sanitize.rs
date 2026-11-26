@@ -3,8 +3,11 @@
 /// Remove terminal controls, bidi overrides, zero-width characters, and decode
 /// basic HTML entities. Newlines and tabs remain readable structure.
 pub fn sanitize_text(raw: &str) -> String {
-    let mut output = String::with_capacity(raw.len());
-    let mut characters = raw.chars();
+    // Decode entities first, then filter. Otherwise `&#27;` and `&lt;` survive
+    // as literal text and become active controls/markup only after decoding.
+    let decoded = decode_entities(raw);
+    let mut output = String::with_capacity(decoded.len());
+    let mut characters = decoded.chars();
     while let Some(character) = characters.next() {
         match character {
             '\u{1b}' => match characters.next() {
@@ -23,7 +26,7 @@ pub fn sanitize_text(raw: &str) -> String {
             _ => output.push(character),
         }
     }
-    decode_entities(&output)
+    output
 }
 
 /// Truncate at a UTF-8 character boundary without splitting a code point.

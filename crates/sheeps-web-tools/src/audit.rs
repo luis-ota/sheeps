@@ -18,6 +18,8 @@ use crate::protocol::CostSource;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AuditDecision {
+    /// Effect recorded before dispatch; reconciled by a final event.
+    Pending,
     /// Allowed without notification.
     Allowed,
     /// Allowed and notified (`a1`).
@@ -101,6 +103,10 @@ pub struct AuditEvent {
     pub artifact_id: Option<String>,
     /// Bytes returned to the caller.
     pub result_bytes: u64,
+    /// Digest of the verified web-cell egress proof, when one was required.
+    pub egress_proof_digest: Option<ContentHash>,
+    /// Idempotency key for an `a1` notification.
+    pub notification_key: Option<String>,
     /// Policy version.
     pub policy_version: u64,
     /// Grant version.
@@ -184,6 +190,8 @@ mod tests {
             job_handle: None,
             artifact_id: None,
             result_bytes: 42,
+            egress_proof_digest: None,
+            notification_key: None,
             policy_version: 1,
             grant_version: 1,
         };

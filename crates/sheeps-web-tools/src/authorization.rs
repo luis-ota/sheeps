@@ -65,6 +65,10 @@ pub struct Principal {
     pub web: WebGrant,
     /// Trusted provenance assigned by the coordinator, never by the model.
     pub search_taint: ContentTaint,
+    /// Trusted provenance of URLs supplied to `web.*`; never model-supplied.
+    /// A URL derived from an authenticated `browser.read` is `Authenticated`
+    /// and must be denied before any egress.
+    pub web_taint: ContentTaint,
 }
 
 impl Principal {
@@ -81,6 +85,7 @@ impl Principal {
             search: SearchGrant::empty(),
             web: WebGrant::empty(),
             search_taint: ContentTaint::Public,
+            web_taint: ContentTaint::Public,
         })
     }
 
@@ -99,6 +104,12 @@ impl Principal {
     /// Set trusted search provenance.
     pub fn with_search_taint(mut self, taint: ContentTaint) -> Self {
         self.search_taint = taint;
+        self
+    }
+
+    /// Set trusted provenance of URLs supplied to `web.*`.
+    pub fn with_web_taint(mut self, taint: ContentTaint) -> Self {
+        self.web_taint = taint;
         self
     }
 }
@@ -351,6 +362,8 @@ pub struct RequestMeta {
     pub idempotency_key: Option<String>,
     /// Exact approval proof for the retry following a gate.
     pub approval: Option<ApprovalProof>,
+    /// Coordinator key that makes an `a1` notification idempotent.
+    pub notification_key: Option<String>,
 }
 
 /// One model-facing tool call. Debug output redacts all arguments.
@@ -371,6 +384,25 @@ impl fmt::Debug for ToolCall {
     }
 }
 
+/// A single trusted human confirmation of a pending gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirmation {
+    /// Stable human identity that confirmed; distinct identities are required for `a3`.
+    pub human_id: String,
+    /// Whether local step-up (TUI/CLI gesture outside the channel) completed.
+    pub step_up: bool,
+}
+
+impl Confirmation {
+    /// Build one confirmation.
+    pub fn new(human_id: impl Into<String>, step_up: bool) -> Self {
+        Self {
+            human_id: human_id.into(),
+            step_up,
+        }
+    }
+}
+
 /// Exact human approval for one canonical operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalProof {
@@ -386,6 +418,8 @@ pub struct ApprovalProof {
     pub approved_by_human: bool,
     /// Whether local step-up completed.
     pub step_up: bool,
+    /// Distinct human identities that confirmed; two are required for `a3`.
+    pub confirmed_by: Vec<String>,
 }
 
 impl ApprovalProof {
@@ -439,6 +473,11 @@ impl ApprovalRequest {
         if self.class.needs_step_up() && !proof.step_up {
             return Err(ToolError::StepUpRequired);
         }
+        if self.class == ApprovalClass::A3
+            && proof.confirmed_by.iter().collect::<BTreeSet<_>>().len() < 2
+        {
+            return Err(ToolError::SecondConfirmationRequired);
+        }
         Ok(())
     }
 }
@@ -446,6 +485,10 @@ impl ApprovalRequest {
 #[derive(Debug, Clone)]
 struct PendingApproval {
     request: ApprovalRequest,
+    /// Distinct human identities that have confirmed so far.
+    confirmations: BTreeSet<String>,
+    /// Whether local step-up completed for any confirmation.
+    step_up: bool,
 }
 
 /// Gateway-owned pending and consumed approvals.
@@ -459,19 +502,37 @@ impl ApprovalLedger {
     pub fn issue(&mut self, request: ApprovalRequest) {
         self.pending
             .entry((request.bot_id, request.run_id, request.op_hash))
-            .or_insert_with(|| PendingApproval { request });
+            .or_insert_with(|| PendingApproval {
+                request,
+                confirmations: BTreeSet::new(),
+                step_up: false,
+            });
     }
 
-    /// Record a trusted human decision and return a single-use proof.
-    pub fn approve(
+    /// Drop every pending gate whose fixed expiry has passed. Callers invoke
+    /// this on the approval clock so stale gates cannot be replayed later.
+    pub fn prune(&mut self, now: Timestamp) -> usize {
+        let before = self.pending.len();
+        self.pending
+            .retain(|_, pending| now <= pending.request.expires_at);
+        before - self.pending.len()
+    }
+
+    /// Record one trusted human confirmation. Returns `Ok(Some(proof))` only
+    /// once the class's full confirmation set is satisfied: `a2` needs one
+    /// human; `a3` needs two **distinct** humans plus local step-up.
+    pub fn confirm(
         &mut self,
         principal: &Principal,
         request: &ApprovalRequest,
-        step_up: bool,
+        confirmation: &Confirmation,
         now: Timestamp,
-    ) -> ToolResult<ApprovalProof> {
+    ) -> ToolResult<Option<ApprovalProof>> {
         let key = (request.bot_id, request.run_id, request.op_hash);
-        let pending = self.pending.get(&key).ok_or(ToolError::ApprovalExpired)?;
+        let pending = self
+            .pending
+            .get_mut(&key)
+            .ok_or(ToolError::ApprovalExpired)?;
         if pending.request != *request || now > request.expires_at {
             return Err(ToolError::ApprovalExpired);
         }
@@ -481,18 +542,31 @@ impl ApprovalLedger {
         {
             return Err(ToolError::ApprovalMismatch);
         }
-        if request.class.needs_step_up() && !step_up {
+        if confirmation.human_id.is_empty() || confirmation.human_id.len() > 128 {
+            return Err(ToolError::ApprovalMismatch);
+        }
+        if request.class.needs_step_up() && !confirmation.step_up {
             return Err(ToolError::StepUpRequired);
         }
-        let proof = ApprovalProof {
+        pending.confirmations.insert(confirmation.human_id.clone());
+        pending.step_up |= confirmation.step_up;
+        let satisfied = if request.class == ApprovalClass::A3 {
+            pending.confirmations.len() >= 2 && pending.step_up
+        } else {
+            !pending.confirmations.is_empty()
+        };
+        if !satisfied {
+            return Ok(None);
+        }
+        Ok(Some(ApprovalProof {
             op_hash: request.op_hash,
             policy_version: request.policy_version,
             grant_version: request.grant_version,
             expires_at: request.expires_at,
             approved_by_human: true,
-            step_up,
-        };
-        Ok(proof)
+            step_up: pending.step_up,
+            confirmed_by: pending.confirmations.iter().cloned().collect(),
+        }))
     }
 
     /// Verify and consume a proof before dispatch.
@@ -551,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn a3_requires_step_up_and_proofs_are_single_use() {
+    fn a3_requires_two_distinct_humans_step_up_and_single_use() {
         let principal = principal();
         let now = Timestamp::from_millis(10);
         let mut request = request(&principal, now);
@@ -560,12 +634,49 @@ mod tests {
         ledger.issue(request.clone());
         assert_eq!(
             ledger
-                .approve(&principal, &request, false, now)
+                .confirm(
+                    &principal,
+                    &request,
+                    &Confirmation::new("pastor", false),
+                    now
+                )
                 .unwrap_err()
                 .code(),
             "E_STEP_UP_REQUIRED"
         );
-        let proof = ledger.approve(&principal, &request, true, now).unwrap();
+        assert!(
+            ledger
+                .confirm(
+                    &principal,
+                    &request,
+                    &Confirmation::new("pastor", true),
+                    now
+                )
+                .unwrap()
+                .is_none()
+        );
+        // A second confirmation from the same human does not satisfy a3.
+        assert!(
+            ledger
+                .confirm(
+                    &principal,
+                    &request,
+                    &Confirmation::new("pastor", true),
+                    now
+                )
+                .unwrap()
+                .is_none()
+        );
+        let proof = ledger
+            .confirm(
+                &principal,
+                &request,
+                &Confirmation::new("second-human", true),
+                now,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(proof.confirmed_by.len(), 2);
         ledger.consume(&principal, &request, &proof, now).unwrap();
         assert_eq!(
             ledger
@@ -573,6 +684,29 @@ mod tests {
                 .unwrap_err()
                 .code(),
             "E_APPROVAL_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn expired_gates_are_pruned() {
+        let principal = principal();
+        let now = Timestamp::from_millis(10);
+        let request = request(&principal, now);
+        let mut ledger = ApprovalLedger::default();
+        ledger.issue(request.clone());
+        assert_eq!(ledger.prune(now), 0);
+        assert_eq!(ledger.prune(Timestamp::from_millis(2_000)), 1);
+        assert_eq!(
+            ledger
+                .confirm(
+                    &principal,
+                    &request,
+                    &Confirmation::new("pastor", true),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "E_APPROVAL_EXPIRED"
         );
     }
 }

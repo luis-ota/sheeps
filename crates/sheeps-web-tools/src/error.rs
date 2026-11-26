@@ -43,9 +43,18 @@ pub enum ToolError {
     /// The search provider refused the content or team.
     #[error("search provider denied the request")]
     SearchDenied,
-    /// The configured search region cannot serve this request.
+    /// Search provider region unavailable or incompatible with the client.
     #[error("search provider region is unavailable")]
     SearchRegion,
+    /// Web content was derived from an authenticated browser read.
+    #[error("authenticated browser content cannot become a web URL")]
+    WebTaintedUrl,
+    /// The web cell is not running behind the required netns/proxy.
+    #[error("web cell egress isolation is not proven")]
+    WebCell,
+    /// A one-shot notification could not be delivered.
+    #[error("public-web notification failed")]
+    Notification,
     /// The search provider is unavailable after bounded retries.
     #[error("search provider is unavailable")]
     SearchUnavailable,
@@ -67,7 +76,33 @@ pub enum ToolError {
     /// The audit sink could not durably accept the event.
     #[error("audit operation failed")]
     Audit,
-    /// The approval is unknown, expired, or already consumed.
+    /// The configured client and the requested/processing region disagree.
+    /// Refused before cache or any HTTP request.
+    #[error("search client region is incompatible with the requested region")]
+    ClientRegionMismatch,
+    /// The configured search client is not cleared to run in this region.
+    #[error("search client is not cleared for this region")]
+    ClientRegionDenied,
+    /// Personal data was found in egress outside the query text.
+    #[error("personal data is not accepted in web tool egress")]
+    PiiInEgress,
+    /// Secret material was found in egress outside the query text.
+    #[error("secret material is not accepted in web tool egress")]
+    SecretInEgress,
+    /// The provider requested a redirect or subresource the gateway cannot
+    /// verify as public and in-scope.
+    #[error("public-web redirect or subresource was denied")]
+    SubresourceDenied,
+    /// The web cell's required egress proxy/netns is not configured or verified.
+    #[error("public-web egress cell is not verified")]
+    EgressCellUnverified,
+    /// The requested tool is not a valid public-web catalog name.
+    #[error("public-web tool name is not valid")]
+    InvalidToolName,
+    /// An ambiguous/failed attempt consumed budget with no usable result.
+    #[error("public-web attempt was ambiguous")]
+    AmbiguousAttempt,
+    /// The approval has expired or been pruned.
     #[error("approval is expired or unknown")]
     ApprovalExpired,
     /// The approval does not match the exact operation.
@@ -76,6 +111,9 @@ pub enum ToolError {
     /// A local step-up is required.
     #[error("local step-up is required")]
     StepUpRequired,
+    /// A second distinct human confirmation is required.
+    #[error("a second distinct human confirmation is required")]
+    SecondConfirmationRequired,
     /// The URL is not canonical or is outside the origin grant.
     #[error("public-web URL was denied")]
     EgressDenied,
@@ -124,6 +162,17 @@ impl ToolError {
             Self::SearchAuth => "E_SEARCH_AUTH",
             Self::SearchDenied => "E_SEARCH_DENIED",
             Self::SearchRegion => "E_SEARCH_REGION",
+            Self::WebTaintedUrl => "E_WEB_TAINTED_URL",
+            Self::WebCell => "E_WEB_CELL",
+            Self::Notification => "E_NOTIFICATION",
+            Self::ClientRegionMismatch => "E_CLIENT_REGION_MISMATCH",
+            Self::ClientRegionDenied => "E_CLIENT_REGION_DENIED",
+            Self::PiiInEgress => "E_PII_IN_EGRESS",
+            Self::SecretInEgress => "E_SECRET_IN_EGRESS",
+            Self::SubresourceDenied => "E_SUBRESOURCE_DENIED",
+            Self::EgressCellUnverified => "E_WEB_CELL",
+            Self::InvalidToolName => "E_INVALID_TOOL_NAME",
+            Self::AmbiguousAttempt => "E_AMBIGUOUS_ATTEMPT",
             Self::SearchUnavailable => "E_SEARCH_UNAVAILABLE",
             Self::SearchTimeout => "E_SEARCH_TIMEOUT",
             Self::RateLimit(_) => "E_RATE_LIMIT",
@@ -134,6 +183,7 @@ impl ToolError {
             Self::ApprovalExpired => "E_APPROVAL_EXPIRED",
             Self::ApprovalMismatch => "E_APPROVAL_MISMATCH",
             Self::StepUpRequired => "E_STEP_UP_REQUIRED",
+            Self::SecondConfirmationRequired => "E_SECOND_CONFIRMATION_REQUIRED",
             Self::EgressDenied => "E_EGRESS_DENIED",
             Self::DnsDenied => "E_EGRESS_DENIED",
             Self::WebUnavailable => "E_UNAVAILABLE",

@@ -11,11 +11,12 @@ use sheeps_core::time::Timestamp;
 use sheeps_web_tools::artifact::{ArtifactReceipt, ArtifactSink};
 use sheeps_web_tools::audit::{AuditDecision, AuditEvent, AuditSink};
 use sheeps_web_tools::authorization::{
-    ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
+    Confirmation, ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
 };
 use sheeps_web_tools::class::{ApprovalClass, SearchTool, WebTool};
-use sheeps_web_tools::error::ToolResult;
+use sheeps_web_tools::error::{ToolError, ToolResult};
 use sheeps_web_tools::gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
+use sheeps_web_tools::ports::{EgressProof, EgressVerifier, NotificationSink};
 use sheeps_web_tools::protocol::{SearchOutcome, ToolCall, ToolOutcome};
 use sheeps_web_tools::search::{ExaClient, RetryPolicy, SqliteSearchCacheStore};
 use sheeps_web_tools::web::{AddressResolver, FirecrawlClient};
@@ -109,6 +110,41 @@ impl AddressResolver for PrivateResolver {
     }
 }
 
+#[derive(Default)]
+struct Notifier(Mutex<Vec<String>>);
+
+#[async_trait]
+impl NotificationSink for Notifier {
+    async fn notify(&self, key: &str, _message: &str) -> ToolResult<()> {
+        self.0.lock().unwrap().push(key.to_owned());
+        Ok(())
+    }
+}
+
+struct CellVerifier {
+    fail: bool,
+}
+
+#[async_trait]
+impl EgressVerifier for CellVerifier {
+    async fn verify(&self, _proof: &EgressProof) -> ToolResult<()> {
+        if self.fail {
+            Err(ToolError::EgressCellUnverified)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn egress_proof() -> EgressProof {
+    EgressProof::new(
+        "sheeps-web",
+        "http://127.0.0.1:8080",
+        sheeps_core::hash::ContentHash::compute_bytes(b"cell"),
+    )
+    .unwrap()
+}
+
 fn exa(server: &MockServer, region: SearchRegion) -> ExaClient {
     ExaClient::with_endpoint(
         region,
@@ -134,11 +170,13 @@ fn firecrawl(server: &MockServer) -> FirecrawlClient {
     .unwrap()
 }
 
-fn build_gateway(
+fn build_gateway_with(
     exa: ExaClient,
     firecrawl: FirecrawlClient,
     audit: Arc<Audit>,
     resolver: Arc<dyn AddressResolver>,
+    notifier: Arc<dyn NotificationSink>,
+    verifier: Arc<dyn EgressVerifier>,
 ) -> WebToolsGateway {
     WebToolsGateway::new(
         exa,
@@ -148,12 +186,31 @@ fn build_gateway(
         Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
         Arc::new(Artifacts::default()),
         resolver,
+        notifier,
+        verifier,
+        egress_proof(),
     )
     .with_limits(WebToolsLimits {
         batch_poll_attempts: 3,
         batch_poll_delay_ms: 0,
         ..WebToolsLimits::default()
     })
+}
+
+fn build_gateway(
+    exa: ExaClient,
+    firecrawl: FirecrawlClient,
+    audit: Arc<Audit>,
+    resolver: Arc<dyn AddressResolver>,
+) -> WebToolsGateway {
+    build_gateway_with(
+        exa,
+        firecrawl,
+        audit,
+        resolver,
+        Arc::new(Notifier::default()),
+        Arc::new(CellVerifier { fail: false }),
+    )
 }
 
 fn principal(search: SearchGrant, web: WebGrant) -> Principal {
@@ -390,6 +447,9 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
         Arc::new(Artifacts::default()),
         Arc::new(PublicResolver),
+        Arc::new(Notifier::default()),
+        Arc::new(CellVerifier { fail: false }),
+        egress_proof(),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     invoke(
@@ -694,12 +754,27 @@ async fn crawl_cap_raise_is_a3_step_up_and_handles_are_owner_scoped() {
     assert_eq!(request.class, ApprovalClass::A3);
     assert_eq!(
         gateway
-            .approve(&principal, &request, false)
+            .confirm(&principal, &request, &Confirmation::new("first", false))
             .unwrap_err()
             .code(),
         "E_STEP_UP_REQUIRED"
     );
-    let proof = gateway.approve(&principal, &request, true).unwrap();
+    assert!(
+        gateway
+            .confirm(&principal, &request, &Confirmation::new("first", true))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        gateway
+            .confirm(&principal, &request, &Confirmation::new("first", true))
+            .unwrap()
+            .is_none()
+    );
+    let proof = gateway
+        .confirm(&principal, &request, &Confirmation::new("second", true))
+        .unwrap()
+        .unwrap();
     let started = gateway
         .invoke(
             &principal,
@@ -787,33 +862,44 @@ async fn batch_is_a1_notified_and_returns_an_artifact() {
         .mount(&server)
         .await;
     let audit = Arc::new(Audit::default());
-    let mut gateway = build_gateway(
+    let notifier = Arc::new(Notifier::default());
+    let mut gateway = build_gateway_with(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         Arc::clone(&audit),
         Arc::new(PublicResolver),
+        notifier.clone(),
+        Arc::new(CellVerifier { fail: false }),
     );
     let principal = principal(
         SearchGrant::empty(),
         web_grant().max_class(ApprovalClass::A1),
     );
-    let outcome = invoke(
-        &mut gateway,
-        &principal,
-        "web.batch",
-        json!({"urls": ["https://example.com/docs"]}),
-    )
-    .await
-    .unwrap();
+    let outcome = gateway
+        .invoke(
+            &principal,
+            call("web.batch", json!({"urls": ["https://example.com/docs"]})),
+            RequestMeta {
+                notification_key: Some("announce-batch".into()),
+                ..RequestMeta::default()
+            },
+        )
+        .await
+        .unwrap();
     assert!(matches!(outcome, ToolOutcome::WebBatch(_)));
+    assert_eq!(notifier.0.lock().unwrap().as_slice(), ["announce-batch"]);
+    let events = audit.events();
+    assert_eq!(events[events.len() - 2].decision, AuditDecision::Pending);
+    assert_eq!(events.last().unwrap().decision, AuditDecision::Notified);
     assert_eq!(
-        audit.events().last().unwrap().decision,
-        AuditDecision::Notified
+        events.last().unwrap().notification_key.as_deref(),
+        Some("announce-batch")
     );
+    assert!(events.last().unwrap().egress_proof_digest.is_some());
 }
 
 #[tokio::test]
-async fn cache_purge_is_a2_and_unknown_tools_are_audited() {
+async fn cache_purge_is_a2_and_unknown_tools_are_rejected() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/search"))
@@ -865,16 +951,20 @@ async fn cache_purge_is_a2_and_unknown_tools_are_audited() {
     .await
     .unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    let events_before = audit.events().len();
     assert_eq!(
         invoke(&mut gateway, &principal, "web.act", json!({}))
             .await
             .unwrap_err()
             .code(),
-        "E_UNKNOWN_TOOL"
+        "E_INVALID_TOOL_NAME"
     );
-    assert_eq!(
-        audit.events().last().unwrap().decision,
-        AuditDecision::Denied
+    assert_eq!(audit.events().len(), events_before);
+    assert!(
+        audit
+            .events()
+            .iter()
+            .all(|event| !event.tool.contains("web.act"))
     );
 }
 
@@ -905,4 +995,45 @@ async fn malformed_provider_json_and_missing_cost_are_handled_without_raw_errors
     .unwrap_err();
     assert_eq!(error.code(), "E_HTTP");
     assert!(!error.to_string().contains("not-json"));
+}
+
+#[tokio::test]
+async fn tainted_urls_and_unproven_cells_never_reach_the_provider() {
+    let server = MockServer::start().await;
+    let mut gateway = build_gateway(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        Arc::new(Audit::default()),
+        Arc::new(PublicResolver),
+    );
+    let principal = principal(SearchGrant::empty(), web_grant());
+    let tainted = principal
+        .clone()
+        .with_web_taint(ContentTaint::Authenticated);
+    let arguments = json!({"url": "https://example.com/docs"});
+    assert_eq!(
+        invoke(&mut gateway, &tainted, "web.read", arguments.clone())
+            .await
+            .unwrap_err()
+            .code(),
+        "E_WEB_TAINTED_URL"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    let mut gateway = build_gateway_with(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        Arc::new(Audit::default()),
+        Arc::new(PublicResolver),
+        Arc::new(Notifier::default()),
+        Arc::new(CellVerifier { fail: true }),
+    );
+    assert_eq!(
+        invoke(&mut gateway, &principal, "web.read", arguments)
+            .await
+            .unwrap_err()
+            .code(),
+        "E_WEB_CELL"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

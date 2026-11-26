@@ -29,6 +29,7 @@ pub mod clock;
 pub mod error;
 pub mod gateway;
 pub mod http;
+pub mod ports;
 pub mod protocol;
 pub mod search;
 pub mod web;
@@ -36,8 +37,8 @@ pub mod web;
 pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
 pub use audit::{AuditDecision, AuditEvent, AuditSink, CacheLayer};
 pub use authorization::{
-    ApprovalProof, ApprovalRequest, ContentTaint, Principal, RequestMeta, SearchGrant,
-    SearchRegion, ToolCall, WebGrant,
+    ApprovalProof, ApprovalRequest, Confirmation, ContentTaint, Principal, RequestMeta,
+    SearchGrant, SearchRegion, ToolCall, WebGrant,
 };
 pub use budget::{BudgetLedger, BudgetScope, QuotaLedger};
 pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
@@ -45,6 +46,7 @@ pub use clock::SystemClock;
 pub use error::{ToolError, ToolResult};
 pub use gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
 pub use http::{HttpRequest, HttpResponse, HttpTransport, ReqwestTransport};
+pub use ports::{EgressProof, EgressVerifier, NotificationSink};
 pub use protocol::{
     CacheInfo, CostInfo, CostSource, DeepOutput, Provenance, SearchOutcome, SearchResult,
     SearchStatusOutcome, ToolOutcome, ToolRequest,
