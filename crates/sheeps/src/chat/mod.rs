@@ -14,7 +14,8 @@ mod view;
 
 use std::sync::Arc;
 
-pub use coordinator::{ChatCoordinator, ChatOptions};
+#[allow(unused_imports)]
+pub use coordinator::{ActionPolicy, ActionRule, ChatCoordinator, ChatOptions};
 
 use sheeps_herdr::chat::{ChatAdapterConfig, HerdrChatAdapter};
 use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort};
@@ -37,6 +38,13 @@ pub fn run(options: ChatOptions) -> Result<(), String> {
     )
     .map_err(|error| format!("chat adapter: {error}"))?;
     let plain = options.plain;
-    let coordinator = ChatCoordinator::open(options, Box::new(adapter), store)?;
+    let confirm = options.confirm_action_policy;
+    let policy = options.action_policy.clone();
+    let mut coordinator = ChatCoordinator::open(options, Box::new(adapter), store)?;
+    if confirm {
+        let policy = policy.ok_or("--confirm-action-policy needs --action-policy")?;
+        coordinator.confirm_action_policy(&policy)?;
+        return Ok(());
+    }
     tui::run(coordinator, plain)
 }

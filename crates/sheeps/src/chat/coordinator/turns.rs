@@ -110,6 +110,11 @@ impl ChatCoordinator {
         self.store
             .finish_chat_turn(turn, outcome, exit_code, error_class, now)
             .map_err(|error| format!("finish turn: {error}"))?;
+        // No once/turn grant outlives the turn that asked for it. Flock grants
+        // are unaffected and remain human-revocable.
+        self.store
+            .revoke_turn_grants(turn, now)
+            .map_err(|error| format!("revoke turn grants: {error}"))?;
         let text = match outcome {
             TurnOutcome::Succeeded => "turn completed by the adapter",
             TurnOutcome::Failed => "turn failed by the adapter",

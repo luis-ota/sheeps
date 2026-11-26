@@ -268,8 +268,8 @@ fn map_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEventRecord> {
         policy_version: row.get(7)?,
         payload: parse_json(&row.get::<_, String>(8)?, "audit payload")
             .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        correlation_id: row.get(9)?,
-        occurred_at_ms: row.get(10)?,
+        correlation_id: row.get(10)?,
+        occurred_at_ms: row.get(11)?,
     })
 }
 

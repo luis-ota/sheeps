@@ -5,7 +5,7 @@
 **Scope:** the chat surface, its control-plane domain, the durability guarantees and the adapter contract. Build order M0–M6, tests and acceptance criteria.
 **Companions:** [bot chat product](../product/bot-chat.md), [engineering foundation](foundation.md), [target architecture](../architecture/target.md), [herdr-core study](../research/herdr-core.md), [implementation notes](bot-chat-m0-m3-notes.md).
 
-**Integration condition.** M4-1..M4-6 are fixed, but action mediation remains intentionally disabled: the tick never calls `ChatAdapter::take_requested_actions`, and the live policy is `FencePolicy::restrictive`, so its allowlist is empty. The gate vocabulary stays inert until a separate audit certifies the mediation path.
+**Integration condition.** M4-1..M4-6 are fixed. Action mediation is wired into the coordinator tick, but it is opt-in and default deny: `ChatAdapter::take_requested_actions` is called only when a versioned allowlist was written explicitly for one sheep and one workspace and a human confirmed that exact revision. With no confirmed policy, the live policy stays `FencePolicy::restrictive`, its allowlist is empty and no action is polled, gated or executed. Even inside a confirmed policy, evaluation never authorizes `read` or `write` automatically: only a human-approved, turn-bound grant can release an action; everything else opens a gate that requires nonce-bound display evidence.
 
 ## 1. constraints
 

@@ -93,6 +93,12 @@ pub enum Command {
         /// text mode: no color or styles
         #[arg(long)]
         plain: bool,
+        /// operator-authored action allowlist; absent means default deny
+        #[arg(long, value_name = "PATH")]
+        action_policy: Option<PathBuf>,
+        /// confirm the loaded allowlist revision and exit
+        #[arg(long)]
+        confirm_action_policy: bool,
         /// sheep program and arguments, after `--`
         #[arg(last = true, value_name = "ARGV")]
         command: Vec<String>,
