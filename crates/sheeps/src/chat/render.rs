@@ -181,6 +181,9 @@ fn gate_command_lines(gate: &super::view::GateView) -> Vec<String> {
     if !gate.command.paths.is_empty() {
         lines.push(format!("touches: {}", gate.command.paths.join(", ")));
     }
+    if !gate.command.env_refs.is_empty() {
+        lines.push(format!("env: {}", gate.command.env_refs.join(", ")));
+    }
     lines
 }
 
@@ -430,7 +433,9 @@ pub fn draw(
     }
 
     let compact = main_area.width < 100;
-    let gate_height = if snapshot.active.gate.is_some() { 8 } else { 0 };
+    let gate_height = snapshot.active.gate.as_ref().map_or(0, |gate| {
+        (gate_lines(&snapshot.active, gate, ui.plain).len() as u16).saturating_add(2)
+    });
     let composer_height = if gate_height > 0 {
         8
     } else {
@@ -451,8 +456,9 @@ pub fn draw(
     let input_area = chunks[2];
     let hint_area = chunks[3];
     // The proof exists only when every command line was drawn whole: the argv,
-    // the cwd, the risk/expiry line and the affected paths. A truncated line
-    // means the human did not see the command, so no decision is possible.
+    // the cwd, the risk/expiry line, affected paths and environment references.
+    // A truncated line means the human did not see the command, so no decision
+    // is possible.
     let visible_gate = snapshot.active.gate.as_ref().and_then(|gate| {
         if ui.mode != Mode::Gate {
             return None;
@@ -467,7 +473,9 @@ pub fn draw(
                 !text.chars().any(char::is_control)
                     && Line::from(text.as_str()).width() <= inner_width
             });
-        fits.then(|| sheeps_core::chat::CommandEvidence::shown(gate.id, gate.command.clone()))
+        fits.then(|| {
+            sheeps_core::chat::CommandEvidence::shown_by_view(gate.id, gate.command.clone())
+        })
     });
 
     frame.render_widget(
@@ -761,6 +769,45 @@ mod tests {
             .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
             .unwrap();
         assert!(visible.is_some());
+    }
+
+    #[test]
+    fn gate_shows_env_refs_and_requires_them_to_fit() {
+        let mut snap = snapshot();
+        let mut command = test_command(vec!["deploy".into()], "/repo", Vec::new());
+        command.env_refs.push("DEPLOY_ENV".into());
+        snap.active.gate = Some(GateView {
+            id: ChatApprovalId::from_ulid(ulid::Ulid::new()),
+            command,
+            risk: "execute".into(),
+            reason: None,
+            expires_in: "1m".into(),
+            index: 1,
+            total: 1,
+        });
+        let text = render_at(80, 24, &ui(Mode::Gate), &snap);
+        assert!(text.contains("env: DEPLOY_ENV"));
+
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut visible = None;
+        terminal
+            .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
+            .unwrap();
+        assert!(visible.is_some());
+        assert_eq!(
+            visible.as_ref().unwrap().command().env_refs,
+            vec!["DEPLOY_ENV".to_owned()]
+        );
+
+        snap.active.gate.as_mut().unwrap().command.env_refs = vec!["E".repeat(120)];
+        terminal
+            .draw(|frame| visible = draw(&snap, &ui(Mode::Gate), frame))
+            .unwrap();
+        assert_eq!(
+            visible, None,
+            "an env-ref line that does not fit leaves the command unseen"
+        );
     }
 
     #[test]

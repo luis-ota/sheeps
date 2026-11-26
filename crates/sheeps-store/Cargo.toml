@@ -21,6 +21,7 @@ ulid = { workspace = true }
 [dev-dependencies]
 proptest = "1.7"
 tempfile = "3"
+sheeps-core = { path = "../sheeps-core", features = ["test-utils"] }
 
 [lints]
 workspace = true

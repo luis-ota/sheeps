@@ -184,6 +184,71 @@ pub(crate) fn cancel_pending_gates_for_turn(
     cancel_pending_gates(transaction, gates, "turn ended before decision", now)
 }
 
+/// Revokes unused `once` and `turn` grants when their authorizing turn closes.
+/// Flock grants deliberately survive the turn and are not touched here.
+pub(crate) fn revoke_turn_grants(
+    transaction: &rusqlite::Transaction<'_>,
+    turn: TurnId,
+    now: Timestamp,
+) -> Result<u32, StoreError> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT id, approval_id, session_id FROM grants
+             WHERE turn_id = ?1 AND scope IN ('once', 'turn')
+             AND revoked_at_ms IS NULL AND used_at_ms IS NULL",
+        )
+        .map_err(StoreError::from_sqlite)?;
+    let rows = statement
+        .query_map([turn.to_string()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(StoreError::from_sqlite)?;
+    let mut grants = Vec::new();
+    for row in rows {
+        let (raw_grant, raw_approval, raw_session) = row.map_err(StoreError::from_sqlite)?;
+        grants.push((
+            GrantId::parse(&raw_grant).map_err(|_| StoreError::Corrupt)?,
+            parse_approval(&raw_approval)?,
+            parse_session(&raw_session)?,
+        ));
+    }
+    drop(statement);
+
+    let mut count = 0;
+    for (grant, approval, session) in grants {
+        let changed = transaction.execute(
+            "UPDATE grants SET revoked_at_ms = ?2
+             WHERE id = ?1 AND scope IN ('once', 'turn')
+             AND revoked_at_ms IS NULL AND used_at_ms IS NULL",
+            rusqlite::params![grant.to_string(), ms(now)],
+        )?;
+        if changed == 0 {
+            continue;
+        }
+        append_audit(
+            transaction,
+            format!("aud_{}", Ulid::new()),
+            now,
+            "system",
+            None,
+            "grant.revoked",
+            &serde_json::json!({
+                "session_id": session.to_string(),
+                "grant_id": grant.to_string(),
+                "approval_id": approval.to_string(),
+                "turn_id": turn.to_string(),
+                "reason": "turn ended",
+            }),
+        )?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Cancels pending gates whose turn is already closed. Covers rows written
 /// before the turn-end cancellation existed as well as a crash between the two
 /// updates.
@@ -468,6 +533,9 @@ impl Store {
             "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND revoked_at_ms IS NULL
              AND used_at_ms IS NULL AND expires_at_ms > ?2
              AND (?3 IS NULL OR session_id = ?3 OR scope = 'flock')
+             AND (scope = 'flock' OR turn_id IN (
+                 SELECT id FROM turns WHERE state IN ('pending', 'running', 'waiting_human')
+             ))
              ORDER BY issued_at_ms"
         );
         let session_raw = session.map(|session| session.to_string());
@@ -498,13 +566,14 @@ impl Store {
             .hash()
             .map_err(|_| StoreError::InvalidValue("command hash".to_owned()))?;
         let transaction = self.transaction()?;
-        // A `turn` grant is only eligible in the turn it was bound to; the
-        // domain `consume` repeats the check after the row is loaded.
+        // Both `once` and `turn` grants are eligible only in the turn they
+        // were bound to. Flock grants are the sole cross-turn scope. The
+        // domain `consume` repeats the binding check after the row is loaded.
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND command_hash = ?2
              AND revoked_at_ms IS NULL AND used_at_ms IS NULL AND expires_at_ms > ?3
              AND (session_id = ?4 OR scope = 'flock')
-             AND (scope <> 'turn' OR turn_id = ?5)
+             AND (scope = 'flock' OR turn_id = ?5)
              ORDER BY issued_at_ms LIMIT 1"
         );
         let Some(mut record) = super::find_optional(
@@ -526,7 +595,8 @@ impl Store {
         let changed = transaction.execute(
             "UPDATE grants SET used_at_ms = ?2, used_turn_id = ?3
              WHERE id = ?1 AND used_at_ms IS NULL AND revoked_at_ms IS NULL
-             AND expires_at_ms > ?2",
+             AND expires_at_ms > ?2
+             AND (scope = 'flock' OR turn_id = ?3)",
             rusqlite::params![record.id.to_string(), ms(now), turn.to_string()],
         )?;
         if changed != 1 {
@@ -694,6 +764,51 @@ impl Store {
             &[&session.to_string()],
             map_approval,
         )
+    }
+
+    /// Records a refused gate decision without changing the approval or
+    /// issuing a grant. The reason is explicit and contains no actor identity.
+    pub fn record_chat_decision_refusal(
+        &mut self,
+        session: SessionId,
+        approval: Option<ChatApprovalId>,
+        decision: &str,
+        reason: &str,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        validate_text(decision, "decision", 32)?;
+        validate_text(reason, "reason", 200)?;
+        let transaction = self.transaction()?;
+        let seq = next_seq(&transaction, session, now)?;
+        insert_event(
+            &transaction,
+            sheeps_core::chat::ChatEventId::from_ulid(Ulid::new()),
+            session,
+            seq,
+            "approval.refused",
+            &serde_json::json!({
+                "approval_id": approval.map(|approval| approval.to_string()),
+                "decision": decision,
+                "reason": reason,
+            }),
+            now,
+        )?;
+        append_audit(
+            &transaction,
+            format!("aud_{}", Ulid::new()),
+            now,
+            "system",
+            None,
+            "approval.refused",
+            &serde_json::json!({
+                "session_id": session.to_string(),
+                "approval_id": approval.map(|approval| approval.to_string()),
+                "decision": decision,
+                "reason": reason,
+            }),
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Records a policy denial without creating a gate.

@@ -26,19 +26,26 @@ following decisions where the schema could have been read two ways.
   `unknown` and never re-dispatches it. Deadline expiry is a separate sweep.
 - **gates.** Decision keys are `a`, `t`, `f` and `d` only. `enter` has no decision path in the keymap. A decision
   requires a typed `CommandEvidence` carrying the approval id and the whole `ActionCommand` (argv, cwd, paths and
-  env refs); the store compares it with the persisted approval, so changing any field invalidates it. The
-  decision maker is identified by the real uid (`/proc/self/status`), not by `$USER`.
+  env refs); the store compares it with the persisted approval, so changing any field invalidates it. The default
+  core API has no public evidence constructor: only the chat-view feature can create one, after `draw` renders and
+  fit-checks every field, including `env_refs`.
 - **grants.** A grant is inserted in the same transaction as the approval and is single-use: `used_at` and
-  `used_turn_id` are written by an atomic conditional update before the action is allowed. Reusing it is a replay
-  and fails; `active_grants` only returns unused, unrevoked and unexpired rows.
+  `used_turn_id` are written by an atomic conditional update before the action is allowed. `once` and `turn` grants
+  are bound to the approval turn and unused rows are revoked when that turn closes; only `flock` grants outlive it.
+  Reusing a grant is a replay and fails; `active_grants` only returns unused, unrevoked, unexpired rows for an open
+  bound turn or a flock grant.
 - **queue barrier.** A pending gate holds the queue and blocks the composer: `gate` outranks `working` in
   `derive_state`, so `claim` and `submit` both stop. After `approve`/`deny` the next tick recomputes the state
   and resumes dispatch of the already queued items. `fail` or `unknown` is written on every post-claim path, so
   an item never stays stuck in `dispatching`.
-- **policy.** The MVP policy has no allowlist entries and no persistent configuration yet. Risk and action family
-  are derived from argv, with the adapter's declared values acting as a floor. Rules must use explicit argv
-  prefixes (no shell indirection and a subcommand for multi-verb programs). A destructive action or an
-  always-gated family produces a gate; denied actions are audited with `policy.denied` and a system line.
+- **policy.** The MVP policy has no allowlist entries and no persistent configuration yet. Read is a positive
+  classification from shared program semantics; unknown programs and executable-bearing options fail closed to
+  `Execute` or `Destructive`. Rule validation and risk derivation use the same tables, and a rule cannot match
+  dangerous trailing arguments. The fence refuses opaque shell strings and attached short-option values, and it
+  resolves dangling symlinks before adding a missing suffix.
+- **decision identity.** The actor is the effective uid from `geteuid`, never `$USER`, `/proc` or a placeholder.
+  If identity is unavailable, approve/deny fail closed, leave the gate pending and append an `approval.refused`
+  audit event with the reason and no actor id.
 - **flock identity.** `--flock` is optional; the default id is `flock_<16 hex>` derived from the canonical working
   directory hash. Explicit ids are validated as `[A-Za-z0-9._-]{1,128}` so a name is never confused with a
   different checkout that happens to share its directory name.

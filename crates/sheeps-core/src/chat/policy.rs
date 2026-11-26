@@ -100,9 +100,17 @@ impl Fence {
         if !cwd.starts_with(&self.root) {
             return FenceVerdict::Outside;
         }
+        if uses_shell_indirection(&command.argv) {
+            return FenceVerdict::Outside;
+        }
         // The program itself is executed, not written; every other path-like
-        // argument must resolve inside the write scope.
+        // argument must resolve inside the write scope. Attached short-option
+        // values have no trustworthy arity table here, so they are refused
+        // instead of being skipped.
         for token in command.argv.iter().skip(1) {
+            if has_attached_short_options(token) {
+                return FenceVerdict::Outside;
+            }
             let Some(candidate) = argv_path(token) else {
                 continue;
             };
@@ -141,6 +149,36 @@ fn argv_path(token: &str) -> Option<&str> {
     looks_like_path(candidate).then_some(candidate)
 }
 
+/// Attached short-option values are ambiguous without a per-program arity
+/// table. Refusing them is safer than treating `-o/tmp/out` as a flag.
+fn has_attached_short_options(token: &str) -> bool {
+    token
+        .strip_prefix('-')
+        .is_some_and(|flags| !flags.starts_with('-') && flags.chars().count() > 1)
+}
+
+/// Shell scripts cannot be certified from argv alone. Wrapper programs are
+/// opened conservatively so `sudo -u root sh -c ...` is refused too.
+fn uses_shell_indirection(argv: &[String]) -> bool {
+    let Some(first) = argv.first().map(|token| program_name(token)) else {
+        return false;
+    };
+    if SHELL_PROGRAMS.contains(&first) || first == "eval" {
+        return true;
+    }
+    if [
+        "env", "sudo", "command", "exec", "xargs", "timeout", "nohup", "nice", "stdbuf",
+    ]
+    .contains(&first)
+    {
+        return argv
+            .iter()
+            .skip(1)
+            .any(|token| SHELL_PROGRAMS.contains(&program_name(token)));
+    }
+    false
+}
+
 /// Returns the path carried by an `ActionCommand::paths` entry, if any.
 ///
 /// `branch:fix/retry` and `env:prod` are labels, not filesystem paths; only
@@ -163,9 +201,9 @@ fn looks_like_path(value: &str) -> bool {
     !value.is_empty() && !value.starts_with('-')
 }
 
-/// Resolves `raw` against `base`, following symlinks in every existing
-/// ancestor. A non-existent suffix is appended lexically after the deepest
-/// existing ancestor was canonicalized.
+/// Resolves `raw` against `base`, following every symlink component. A
+/// dangling symlink is still a symlink: its target is resolved before any
+/// missing suffix is appended, so `root/link/new-file` cannot hide an escape.
 fn resolve_from(base: &Path, raw: &str) -> Option<PathBuf> {
     if raw.contains('\0') {
         return None;
@@ -176,33 +214,78 @@ fn resolve_from(base: &Path, raw: &str) -> Option<PathBuf> {
     } else {
         base.join(candidate)
     };
-    let mut existing = joined.as_path();
-    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(mut resolved) = std::fs::canonicalize(existing) {
-            for component in suffix.iter().rev() {
-                match Path::new(component).components().next() {
-                    Some(Component::Normal(name)) => resolved.push(name),
-                    Some(Component::CurDir) => {}
-                    Some(Component::ParentDir) => {
-                        if !resolved.pop() {
-                            return None;
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-            return Some(resolved);
+    resolve_path(joined, 0)
+}
+
+fn path_parts(path: &Path) -> Vec<std::ffi::OsString> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name.to_os_string()),
+            Component::ParentDir => Some(std::ffi::OsString::from("..")),
+            Component::RootDir => Some(std::ffi::OsString::from("/")),
+            Component::Prefix(prefix) => Some(prefix.as_os_str().to_os_string()),
+            Component::CurDir => None,
+        })
+        .collect()
+}
+
+fn push_resolved_part(resolved: &mut PathBuf, part: std::ffi::OsString) -> Option<()> {
+    if part.as_os_str() == std::ffi::OsStr::new("..") {
+        if !resolved.pop() {
+            return None;
         }
-        let last = existing.components().next_back()?;
-        suffix.push(match last {
-            Component::Normal(name) => name.to_os_string(),
-            Component::ParentDir => std::ffi::OsString::from(".."),
-            Component::CurDir => std::ffi::OsString::from("."),
-            Component::RootDir | Component::Prefix(_) => return None,
-        });
-        existing = existing.parent()?;
+    } else if part.as_os_str() == std::ffi::OsStr::new("/") {
+        resolved.push(Path::new("/"));
+    } else {
+        resolved.push(part);
     }
+    Some(())
+}
+
+fn resolve_path(path: PathBuf, links: usize) -> Option<PathBuf> {
+    resolve_pending(path_parts(&path).into(), PathBuf::new(), links)
+}
+
+fn resolve_pending(
+    mut pending: std::collections::VecDeque<std::ffi::OsString>,
+    mut resolved: PathBuf,
+    links: usize,
+) -> Option<PathBuf> {
+    if links > 40 {
+        return None;
+    }
+    while let Some(part) = pending.pop_front() {
+        push_resolved_part(&mut resolved, part)?;
+        match std::fs::symlink_metadata(&resolved) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&resolved).ok()?;
+                resolved.pop();
+                for component in path_parts(&target).into_iter().rev() {
+                    pending.push_front(component);
+                }
+                return resolve_pending(pending, resolved, links + 1);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // No later component can be a symlink below a missing
+                // ancestor. A later `..` could walk back to an existing
+                // symlink, so refuse that ambiguous suffix instead of
+                // normalizing it lexically.
+                if pending
+                    .iter()
+                    .any(|part| part.as_os_str() == std::ffi::OsStr::new(".."))
+                {
+                    return None;
+                }
+                for remaining in pending {
+                    push_resolved_part(&mut resolved, remaining)?;
+                }
+                return Some(resolved);
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(resolved)
 }
 
 /// Flock allowlist rule, matched against canonical argv.
@@ -215,10 +298,10 @@ pub struct CommandRule {
 }
 
 impl CommandRule {
-    /// Validates that the rule is explicit: non-empty argv, no empty token, no
-    /// shell indirection and a subcommand for multi-verb programs.
+    /// Validates that the rule is explicit and covers only a positively known,
+    /// non-executable family. Destructive and executable-bearing semantics
+    /// come from the same tables used by risk derivation.
     pub fn validate(&self) -> Result<(), String> {
-        const SHELLS: &[&str] = &["sh", "bash", "zsh", "env", "xargs", "sudo", "eval", "exec"];
         const MULTI_VERB: &[&str] = &[
             "git", "cargo", "npm", "pnpm", "bun", "docker", "gh", "kubectl",
         ];
@@ -228,22 +311,26 @@ impl CommandRule {
         if self.argv_prefix.iter().any(|token| token.trim().is_empty()) {
             return Err("allowlist rule has an empty token".into());
         }
-        let program = std::path::Path::new(first)
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or(first.as_str());
-        if SHELLS.contains(&program) {
+        let program = program_name(first);
+        let Some(semantics) = program_semantics(program) else {
+            return Err(format!("allowlist program is not recognized: {program}"));
+        };
+        if semantics.destructive || semantics.executable {
             return Err(format!(
-                "allowlist cannot start with shell indirection {program}"
+                "allowlist cannot cover destructive or executable program {program}"
             ));
         }
         if MULTI_VERB.contains(&program) && self.argv_prefix.len() < 2 {
             return Err(format!("allowlist needs an explicit {program} subcommand"));
         }
+        if argv_has_forbidden_rule_semantics(&self.argv_prefix) {
+            return Err("allowlist cannot cover destructive or executable arguments".into());
+        }
         Ok(())
     }
 
-    /// Matches only when argv starts with the exact prefix.
+    /// Matches only when argv starts with the exact prefix and the full argv
+    /// does not add destructive or executable-bearing arguments.
     pub fn matches(&self, command: &ActionCommand) -> bool {
         command.kind == self.family
             && command.argv.len() >= self.argv_prefix.len()
@@ -252,6 +339,7 @@ impl CommandRule {
                 .iter()
                 .zip(&self.argv_prefix)
                 .all(|(a, b)| a == b)
+            && !argv_has_forbidden_rule_semantics(&command.argv)
     }
 }
 
@@ -265,20 +353,11 @@ pub struct FencePolicy {
 }
 
 impl FencePolicy {
-    /// Validates that no rule covers a destructive verb.
+    /// Validates that no rule covers a destructive or executable-bearing
+    /// command. `CommandRule::validate` is the single enforcement point.
     pub fn new(version: impl Into<String>, rules: Vec<CommandRule>) -> Result<Self, String> {
-        const DESTRUCTIVE: &[&str] = &[
-            "rm", "rmdir", "drop", "reset", "push", "deploy", "publish", "chmod", "chown", "sudo",
-        ];
         for rule in &rules {
             rule.validate()?;
-            if let Some(verb) = rule
-                .argv_prefix
-                .iter()
-                .find(|token| DESTRUCTIVE.contains(&token.to_ascii_lowercase().as_str()))
-            {
-                return Err(format!("allowlist cannot cover destructive verb {verb}"));
-            }
         }
         Ok(Self {
             version: version.into(),
@@ -331,19 +410,237 @@ pub fn derive_action_kind(argv: &[String], declared: ActionKind) -> ActionKind {
     }
 }
 
-/// Derives the risk from argv. The declared class is a floor: argv can raise
-/// the risk but never lower it.
-const DESTRUCTIVE_TOKENS: &[&str] = &[
-    "rm", "rmdir", "unlink", "drop", "reset", "push", "deploy", "publish", "chmod", "chown",
-    "chgrp", "sudo", "mkfs", "shutdown", "reboot", "truncate",
+/// Positive program semantics. Unknown programs are never read or reusable;
+/// they fall back to `Execute` and require a gate.
+#[derive(Debug, Clone, Copy)]
+struct ProgramSemantics {
+    name: &'static str,
+    read: bool,
+    network: bool,
+    destructive: bool,
+    executable: bool,
+    destructive_options: &'static [&'static str],
+    executable_options: &'static [&'static str],
+}
+
+const PROGRAM_SEMANTICS: &[ProgramSemantics] = &[
+    ProgramSemantics::read("cat"),
+    ProgramSemantics::read("ls"),
+    ProgramSemantics::read("head"),
+    ProgramSemantics::read("tail"),
+    ProgramSemantics::read("grep"),
+    ProgramSemantics {
+        name: "rg",
+        read: true,
+        executable_options: &["--pre", "--hostname-bin"],
+        ..ProgramSemantics::read("rg")
+    },
+    ProgramSemantics::read("stat"),
+    ProgramSemantics::read("diff"),
+    ProgramSemantics::read("wc"),
+    ProgramSemantics::read("pwd"),
+    ProgramSemantics::read("file"),
+    ProgramSemantics::read("readlink"),
+    ProgramSemantics::read("realpath"),
+    ProgramSemantics::network("curl"),
+    ProgramSemantics::network("wget"),
+    ProgramSemantics {
+        name: "ssh",
+        network: true,
+        executable: true,
+        ..ProgramSemantics::known("ssh")
+    },
+    ProgramSemantics {
+        name: "scp",
+        network: true,
+        executable: true,
+        ..ProgramSemantics::known("scp")
+    },
+    ProgramSemantics {
+        name: "rsync",
+        network: true,
+        executable: true,
+        destructive_options: &["--delete"],
+        ..ProgramSemantics::known("rsync")
+    },
+    ProgramSemantics::destructive("rm"),
+    ProgramSemantics::destructive("rmdir"),
+    ProgramSemantics::destructive("unlink"),
+    ProgramSemantics::destructive("mv"),
+    ProgramSemantics::destructive("dd"),
+    ProgramSemantics::destructive("tee"),
+    ProgramSemantics::destructive("install"),
+    ProgramSemantics::destructive("shred"),
+    ProgramSemantics::destructive("wipefs"),
+    ProgramSemantics::destructive("mkfs"),
+    ProgramSemantics::destructive("fdisk"),
+    ProgramSemantics::destructive("sfdisk"),
+    ProgramSemantics::destructive("parted"),
+    ProgramSemantics::destructive("chmod"),
+    ProgramSemantics::destructive("chown"),
+    ProgramSemantics::destructive("chgrp"),
+    ProgramSemantics::destructive("kill"),
+    ProgramSemantics::destructive("pkill"),
+    ProgramSemantics::destructive("shutdown"),
+    ProgramSemantics::destructive("reboot"),
+    ProgramSemantics::destructive("halt"),
+    ProgramSemantics::destructive("poweroff"),
+    ProgramSemantics::destructive("truncate"),
+    ProgramSemantics::destructive("mount"),
+    ProgramSemantics::destructive("umount"),
+    ProgramSemantics::executable("sh"),
+    ProgramSemantics::executable("bash"),
+    ProgramSemantics::executable("zsh"),
+    ProgramSemantics::executable("dash"),
+    ProgramSemantics::executable("ksh"),
+    ProgramSemantics::executable("fish"),
+    ProgramSemantics::executable("csh"),
+    ProgramSemantics::executable("tcsh"),
+    ProgramSemantics::executable("pwsh"),
+    ProgramSemantics::executable("powershell"),
+    ProgramSemantics::executable("env"),
+    ProgramSemantics::executable("sudo"),
+    ProgramSemantics::executable("xargs"),
+    ProgramSemantics::executable("eval"),
+    ProgramSemantics::executable("exec"),
+    ProgramSemantics::executable("command"),
+    ProgramSemantics::executable("nohup"),
+    ProgramSemantics::executable("timeout"),
+    ProgramSemantics::executable("nice"),
+    ProgramSemantics::executable("stdbuf"),
+    ProgramSemantics::executable("awk"),
+    ProgramSemantics {
+        name: "sed",
+        executable: true,
+        destructive_options: &["-i"],
+        ..ProgramSemantics::executable("sed")
+    },
+    ProgramSemantics {
+        name: "perl",
+        executable: true,
+        destructive_options: &["-i", "-pi"],
+        executable_options: &["-e", "-E"],
+        ..ProgramSemantics::executable("perl")
+    },
+    ProgramSemantics {
+        name: "python",
+        executable: true,
+        executable_options: &["-c"],
+        ..ProgramSemantics::executable("python")
+    },
+    ProgramSemantics {
+        name: "python3",
+        executable: true,
+        executable_options: &["-c"],
+        ..ProgramSemantics::executable("python3")
+    },
+    ProgramSemantics {
+        name: "ruby",
+        executable: true,
+        executable_options: &["-e"],
+        ..ProgramSemantics::executable("ruby")
+    },
+    ProgramSemantics {
+        name: "node",
+        executable: true,
+        executable_options: &["-e", "--eval"],
+        ..ProgramSemantics::executable("node")
+    },
+    ProgramSemantics {
+        name: "php",
+        executable: true,
+        executable_options: &["-r"],
+        ..ProgramSemantics::executable("php")
+    },
+    ProgramSemantics {
+        name: "lua",
+        executable: true,
+        executable_options: &["-e"],
+        ..ProgramSemantics::executable("lua")
+    },
+    ProgramSemantics {
+        name: "find",
+        executable: true,
+        destructive_options: &["-delete"],
+        executable_options: &["-exec", "-execdir", "-ok", "-okdir"],
+        ..ProgramSemantics::executable("find")
+    },
+    ProgramSemantics::known("git"),
+    ProgramSemantics::known("cargo"),
+    ProgramSemantics::known("npm"),
+    ProgramSemantics::known("pnpm"),
+    ProgramSemantics::known("bun"),
+    ProgramSemantics::known("docker"),
+    ProgramSemantics::known("gh"),
+    ProgramSemantics::known("kubectl"),
+    ProgramSemantics::known("terraform"),
+];
+
+impl ProgramSemantics {
+    const fn known(name: &'static str) -> Self {
+        Self {
+            name,
+            read: false,
+            network: false,
+            destructive: false,
+            executable: false,
+            destructive_options: &[],
+            executable_options: &[],
+        }
+    }
+
+    const fn read(name: &'static str) -> Self {
+        Self {
+            read: true,
+            ..Self::known(name)
+        }
+    }
+
+    const fn network(name: &'static str) -> Self {
+        Self {
+            network: true,
+            ..Self::known(name)
+        }
+    }
+
+    const fn destructive(name: &'static str) -> Self {
+        Self {
+            destructive: true,
+            ..Self::known(name)
+        }
+    }
+
+    const fn executable(name: &'static str) -> Self {
+        Self {
+            executable: true,
+            ..Self::known(name)
+        }
+    }
+}
+
+/// Destructive verbs and subcommands. Both risk derivation and rule
+/// validation consult this table, including option values such as
+/// `--delete` and `--pre=rm`.
+const DESTRUCTIVE_VERBS: &[&str] = &[
+    "rm", "rmdir", "unlink", "mv", "dd", "tee", "install", "shred", "wipefs", "mkfs", "delete",
+    "destroy", "drop", "reset", "clean", "push", "deploy", "publish", "chmod", "chown", "chgrp",
+    "sudo", "shutdown", "reboot", "halt", "poweroff", "truncate", "mount", "umount", "kill",
 ];
 const NETWORK_TOKENS: &[&str] = &[
     "curl", "wget", "ssh", "scp", "rsync", "fetch", "clone", "install", "pull", "push",
 ];
-const READ_TOKENS: &[&str] = &[
-    "cat", "ls", "head", "tail", "grep", "rg", "stat", "diff", "status",
+const SHELL_PROGRAMS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "csh",
+    "tcsh",
+    "pwsh",
+    "powershell",
 ];
-const SHELL_PROGRAMS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
 
 /// Program name without a directory prefix.
 fn program_name(token: &str) -> &str {
@@ -353,25 +650,127 @@ fn program_name(token: &str) -> &str {
         .unwrap_or(token)
 }
 
-/// Risk of the argv seen literally.
+fn program_semantics(program: &str) -> Option<&'static ProgramSemantics> {
+    PROGRAM_SEMANTICS
+        .iter()
+        .find(|semantics| semantics.name == program)
+        .or_else(|| {
+            if program.starts_with("mkfs.") {
+                PROGRAM_SEMANTICS
+                    .iter()
+                    .find(|semantics| semantics.name == "mkfs")
+            } else {
+                None
+            }
+        })
+}
+
+fn token_is_destructive(token: &str) -> bool {
+    let bare = token.trim_start_matches('-');
+    [token, bare]
+        .into_iter()
+        .chain(
+            bare.split_once('=')
+                .into_iter()
+                .flat_map(|(flag, value)| [flag, value].into_iter()),
+        )
+        .any(|candidate| {
+            let candidate = program_name(candidate);
+            DESTRUCTIVE_VERBS.contains(&candidate)
+                || program_semantics(candidate).is_some_and(|semantics| semantics.destructive)
+        })
+}
+
+fn has_option_prefix(args: &[String], prefixes: &[&str]) -> bool {
+    args.iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .any(|argument| prefixes.iter().any(|prefix| argument.starts_with(prefix)))
+}
+
+fn option_payloads<'a>(args: &'a [String], option: &str) -> Vec<Option<&'a str>> {
+    let mut payloads = Vec::new();
+    for (index, argument) in args.iter().enumerate() {
+        if argument == "--" {
+            break;
+        }
+        if argument == option {
+            payloads.push(args.get(index + 1).map(String::as_str));
+        } else if let Some(value) = argument.strip_prefix(option) {
+            if option.starts_with("--") {
+                if let Some(value) = value.strip_prefix('=') {
+                    payloads.push(Some(value));
+                }
+            } else if !value.is_empty() {
+                payloads.push(Some(value));
+            }
+        }
+    }
+    payloads
+}
+
+fn argv_has_forbidden_rule_semantics(argv: &[String]) -> bool {
+    let program = argv.first().map(|token| program_name(token)).unwrap_or("");
+    if program_semantics(program)
+        .is_some_and(|semantics| semantics.destructive || semantics.executable)
+    {
+        return true;
+    }
+    if argv.iter().any(|token| token_is_destructive(token)) {
+        return true;
+    }
+    program_semantics(program).is_some_and(|semantics| {
+        has_option_prefix(&argv[1..], semantics.destructive_options)
+            || semantics
+                .executable_options
+                .iter()
+                .any(|option| !option_payloads(&argv[1..], option).is_empty())
+    })
+}
+
+/// Risk of the argv seen literally. Read is a positive classification; all
+/// unknown programs and all executable-bearing options fail closed.
 fn literal_risk(argv: &[String]) -> RiskClass {
     let program = argv.first().map(|token| program_name(token)).unwrap_or("");
-    let mut derived = if READ_TOKENS.contains(&program) {
-        RiskClass::Read
-    } else if NETWORK_TOKENS.contains(&program) {
-        RiskClass::Network
-    } else {
-        RiskClass::Execute
+    let semantics = program_semantics(program);
+    let mut derived = match semantics {
+        Some(semantics) if semantics.destructive => RiskClass::Destructive,
+        Some(semantics) if semantics.executable => RiskClass::Execute,
+        Some(semantics) if semantics.network => RiskClass::Network,
+        Some(semantics) if semantics.read => RiskClass::Read,
+        _ => RiskClass::Execute,
     };
     for token in argv {
-        if DESTRUCTIVE_TOKENS.contains(&token.as_str()) {
+        if token_is_destructive(token) {
             return RiskClass::Destructive;
         }
-        if NETWORK_TOKENS.contains(&token.as_str()) && derived < RiskClass::Network {
+        let bare = token.trim_start_matches('-');
+        if NETWORK_TOKENS.contains(&bare) && derived < RiskClass::Network {
             derived = RiskClass::Network;
         }
     }
+    if let Some(semantics) = semantics {
+        if has_option_prefix(&argv[1..], semantics.destructive_options) {
+            return RiskClass::Destructive;
+        }
+        for option in semantics.executable_options {
+            for payload in option_payloads(&argv[1..], option) {
+                let payload_risk = payload.map_or(RiskClass::Execute, executable_payload_risk);
+                derived = derived.max(RiskClass::Execute).max(payload_risk);
+            }
+        }
+    }
     derived
+}
+
+fn executable_payload_risk(payload: &str) -> RiskClass {
+    if payload
+        .split_whitespace()
+        .next()
+        .is_some_and(token_is_destructive)
+    {
+        return RiskClass::Destructive;
+    }
+    script_risk(payload)
 }
 
 /// What the option scan could prove about an inline `-c` command.
@@ -452,7 +851,7 @@ fn script_risk(script: &str) -> RiskClass {
         if token.is_empty() {
             continue;
         }
-        if DESTRUCTIVE_TOKENS.contains(&token) {
+        if token_is_destructive(token) {
             return RiskClass::Destructive;
         }
         if NETWORK_TOKENS.contains(&token) && derived < RiskClass::Network {
@@ -589,7 +988,7 @@ pub fn evaluate(
 mod tests {
     use super::*;
     use crate::chat::gate::{ChatApproval, DecisionScope, HumanActor};
-    use crate::chat::ids::{ChatApprovalId, GrantId, SessionId};
+    use crate::chat::ids::{ChatApprovalId, GrantId, SessionId, TurnId};
     use ulid::Ulid;
 
     fn exec(argv: &[&str]) -> ActionCommand {
@@ -606,7 +1005,7 @@ mod tests {
         let mut approval = ChatApproval::request(
             ChatApprovalId::from_ulid(Ulid::new()),
             SessionId::from_ulid(Ulid::new()),
-            None,
+            Some(TurnId::from_ulid(Ulid::new())),
             command.clone(),
             RiskClass::Network,
             None,
@@ -737,6 +1136,65 @@ mod tests {
     }
 
     #[test]
+    fn fence_refuses_shell_strings_and_attached_short_options() {
+        let root = tempfile::tempdir().unwrap();
+        let fence = fence(root.path());
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["sh", "-c", "cat /etc/passwd"])),
+            FenceVerdict::Outside,
+            "an inline shell script cannot be certified from argv"
+        );
+        assert_eq!(
+            fence.check(&exec_in(
+                root.path(),
+                &["sudo", "-u", "root", "sh", "-c", "cat /etc/passwd"]
+            )),
+            FenceVerdict::Outside,
+            "a shell behind a wrapper is still opaque"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["eval", "cat /etc/passwd"])),
+            FenceVerdict::Outside,
+            "eval is shell indirection too"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cc", "-o/tmp/out", "main.c"])),
+            FenceVerdict::Outside,
+            "an attached output path must not be skipped"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cc", "-I/etc", "main.c"])),
+            FenceVerdict::Outside,
+            "an attached include path must not be skipped"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cc", "-o", "output", "main.c"])),
+            FenceVerdict::Inside,
+            "separate path operands remain parseable"
+        );
+    }
+
+    #[test]
+    fn fence_resolves_dangling_symlinks_before_appending_suffixes() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let missing_target = outside.path().join("not-created-yet");
+        std::os::unix::fs::symlink(&missing_target, root.path().join("link")).unwrap();
+        let fence = fence(root.path());
+
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "link/new-file"])),
+            FenceVerdict::Outside,
+            "a dangling link must not be treated as a normal directory"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "new-file"])),
+            FenceVerdict::Inside,
+            "a genuinely new file inside the root is still allowed"
+        );
+    }
+
+    #[test]
     fn policy_order_matters() {
         let policy = FencePolicy::restrictive("p1");
         let command = exec(&["cargo", "test"]);
@@ -861,6 +1319,199 @@ mod tests {
             RiskClass::Destructive,
             "declared is a floor"
         );
+    }
+
+    #[test]
+    fn read_programs_are_positive_and_executable_options_escalate() {
+        for program in [
+            "cat", "ls", "head", "tail", "grep", "rg", "stat", "diff", "wc", "pwd", "file",
+            "readlink", "realpath",
+        ] {
+            assert_eq!(
+                derive_risk(&argv(&[program, "input"]), RiskClass::Read),
+                RiskClass::Read,
+                "{program}"
+            );
+        }
+        for command in [
+            argv(&["rg", "--pre", "rm -rf x"]),
+            argv(&["rg", "--pre=rm -rf x"]),
+            argv(&["rg", "--hostname-bin", "/tmp/hostname-helper"]),
+            argv(&["rg", "--hostname-bin=/tmp/hostname-helper"]),
+        ] {
+            let risk = derive_risk(&command, RiskClass::Read);
+            assert!(risk >= RiskClass::Execute, "{command:?}: {risk:?}");
+            let action =
+                ActionCommand::new(ActionKind::Exec, command, "/repo", Vec::new()).unwrap();
+            let grants: Vec<Grant> = Vec::new();
+            let context = Evaluation {
+                adapter: AdapterSupport::Declared,
+                fence: FenceVerdict::Inside,
+                grants: &grants,
+            };
+            assert_eq!(
+                evaluate(
+                    &action,
+                    risk,
+                    &context,
+                    &FencePolicy::restrictive("p1"),
+                    Timestamp::from_millis(10)
+                ),
+                PolicyOutcome::Gate { risk },
+                "executable-bearing read options must gate"
+            );
+        }
+        assert_eq!(
+            derive_risk(&argv(&["rg", "--pre", "rm -rf x"]), RiskClass::Read),
+            RiskClass::Destructive
+        );
+        assert_eq!(
+            derive_risk(&argv(&["rg", "pattern", "file"]), RiskClass::Read),
+            RiskClass::Read
+        );
+    }
+
+    #[test]
+    fn destructive_and_executable_examples_fail_closed() {
+        let examples = [
+            argv(&["mv", "a", "b"]),
+            argv(&["dd", "if=/dev/zero", "of=out"]),
+            argv(&["tee", "out"]),
+            argv(&["install", "src", "dst"]),
+            argv(&["shred", "secret"]),
+            argv(&["wipefs", "/dev/sda"]),
+            argv(&["find", ".", "-delete"]),
+            argv(&["sed", "-i", "s/a/b/", "file"]),
+            argv(&["perl", "-pi", "-e", "s/a/b/", "file"]),
+            argv(&["python", "-c", "print(1)"]),
+            argv(&["git", "clean", "-fdx"]),
+            argv(&["rsync", "--delete", "src/", "dst/"]),
+            argv(&["docker", "rm", "container"]),
+            argv(&["kubectl", "delete", "pod", "name"]),
+            argv(&["xargs", "echo"]),
+        ];
+        for command in examples {
+            assert!(
+                derive_risk(&command, RiskClass::Read) >= RiskClass::Execute,
+                "{command:?}"
+            );
+            assert!(
+                FencePolicy::new(
+                    "p1",
+                    vec![CommandRule {
+                        family: ActionKind::Exec,
+                        argv_prefix: command.clone(),
+                    }]
+                )
+                .is_err(),
+                "{command:?}"
+            );
+        }
+        assert_eq!(
+            derive_risk(&argv(&["unknown-program"]), RiskClass::Read),
+            RiskClass::Execute
+        );
+        assert!(
+            FencePolicy::new(
+                "p1",
+                vec![CommandRule {
+                    family: ActionKind::Exec,
+                    argv_prefix: vec!["unknown-program".into()],
+                }]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn command_tables_cannot_drift_between_rules_and_risk() {
+        for semantics in PROGRAM_SEMANTICS {
+            if semantics.destructive || semantics.executable {
+                let prefix = vec![semantics.name.to_string()];
+                assert!(
+                    FencePolicy::new(
+                        "p1",
+                        vec![CommandRule {
+                            family: ActionKind::Exec,
+                            argv_prefix: prefix.clone(),
+                        }]
+                    )
+                    .is_err(),
+                    "{}",
+                    semantics.name
+                );
+                assert!(
+                    derive_risk(&prefix, RiskClass::Read) >= RiskClass::Execute,
+                    "{}",
+                    semantics.name
+                );
+            }
+            for option in semantics.executable_options {
+                let command = vec![semantics.name.to_string(), (*option).into(), "echo".into()];
+                assert!(
+                    FencePolicy::new(
+                        "p1",
+                        vec![CommandRule {
+                            family: ActionKind::Exec,
+                            argv_prefix: command.clone(),
+                        }]
+                    )
+                    .is_err(),
+                    "{} {option}",
+                    semantics.name
+                );
+                assert!(
+                    derive_risk(&command, RiskClass::Read) >= RiskClass::Execute,
+                    "{} {option}",
+                    semantics.name
+                );
+            }
+            for option in semantics.destructive_options {
+                let command = vec![semantics.name.to_string(), (*option).into()];
+                assert_eq!(
+                    derive_risk(&command, RiskClass::Read),
+                    RiskClass::Destructive,
+                    "{} {option}",
+                    semantics.name
+                );
+            }
+        }
+        for verb in DESTRUCTIVE_VERBS {
+            let command = vec!["git".to_string(), (*verb).to_string()];
+            assert_eq!(
+                derive_risk(&command, RiskClass::Read),
+                RiskClass::Destructive,
+                "{verb}"
+            );
+            assert!(
+                FencePolicy::new(
+                    "p1",
+                    vec![CommandRule {
+                        family: ActionKind::Exec,
+                        argv_prefix: command,
+                    }]
+                )
+                .is_err(),
+                "{verb}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_safe_rule_cannot_cover_dangerous_trailing_arguments() {
+        let rule = CommandRule {
+            family: ActionKind::Exec,
+            argv_prefix: vec!["rg".into(), "pattern".into()],
+        };
+        assert!(rule.validate().is_ok());
+        let dangerous = ActionCommand::new(
+            ActionKind::Exec,
+            vec!["rg".into(), "pattern".into(), "--pre".into(), "echo".into()],
+            "/repo",
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(!rule.matches(&dangerous));
     }
 
     #[test]

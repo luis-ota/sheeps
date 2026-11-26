@@ -1,8 +1,8 @@
 //! Gates: human decisions with a typed proof.
 //!
-//! Action mediation is intentionally not wired until the M4 blockers in
-//! `docs/engineering/bot-chat-plan.md` are fixed. A gate is decided only when
-//! its exact command was proven visible.
+//! Action mediation remains intentionally disabled until a separate audit
+//! certifies the path. A gate is decided only when its exact command was
+//! proven visible and the effective uid is available.
 
 use sheeps_core::chat::{
     ActionCommand, ChatApproval, ChatApprovalId, CommandEvidence, DecisionKey, FenceVerdict,
@@ -24,6 +24,26 @@ impl ChatCoordinator {
         if !evidence.matches(&gate) {
             return Err("gate changed; review the command before deciding".to_owned());
         }
+        let actor = match self.actor() {
+            Ok(actor) => actor.to_owned(),
+            Err(reason) => {
+                let decision = if key.scope().is_some() {
+                    "approve"
+                } else {
+                    "deny"
+                };
+                self.store
+                    .record_chat_decision_refusal(
+                        self.session,
+                        Some(gate.id),
+                        decision,
+                        reason,
+                        self.now(),
+                    )
+                    .map_err(|error| format!("record decision refusal: {error}"))?;
+                return Err(format!("decision refused: {reason}"));
+            }
+        };
         let now = self.now();
         match key.scope() {
             Some(scope) => {
@@ -32,7 +52,7 @@ impl ChatCoordinator {
                         DecideChatApproval {
                             approval_id: gate.id,
                             scope,
-                            decided_by: self.actor.clone(),
+                            decided_by: actor.clone(),
                             evidence: evidence.clone(),
                             note: None,
                             decided_at: now,
@@ -47,7 +67,7 @@ impl ChatCoordinator {
                     .deny_chat_gate(
                         DenyChatApproval {
                             approval_id: gate.id,
-                            decided_by: self.actor.clone(),
+                            decided_by: actor.clone(),
                             evidence: evidence.clone(),
                             note: None,
                             decided_at: now,

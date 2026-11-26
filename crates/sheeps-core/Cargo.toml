@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Only the chat view crate may construct visibility evidence in production.
+chat-view-proof = []
+# Integration tests need a constructor without opening the production view API.
+test-utils = []
+
 [dependencies]
 schemars = { workspace = true }
 secrecy = { workspace = true }
