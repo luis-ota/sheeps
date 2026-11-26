@@ -19,7 +19,8 @@
 //!   append-only triggers, external head anchor for tail integrity, and
 //!   `E_INTERRUPTED` reconciliation on reopen;
 //! - pinned-address CONNECT egress proxy and a live cell-identity verifier;
-//! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required.
+//! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required;
+//! - explicit, fail-closed production composition with a grant-bound proxy.
 //!
 //! The crate is not yet wired into the `sheeps` composition root. Production
 //! deployment still requires the isolated web cell that routes Firecrawl Local
@@ -29,8 +30,10 @@ pub mod artifact;
 pub mod audit;
 pub mod authorization;
 pub mod budget;
+mod canonical;
 pub mod class;
 pub mod clock;
+pub mod composition;
 pub mod egress;
 pub mod error;
 pub mod gateway;
@@ -39,6 +42,7 @@ pub mod ports;
 pub mod protocol;
 pub mod search;
 pub mod secrets;
+mod sqlite_path;
 pub mod web;
 
 pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
@@ -53,6 +57,10 @@ pub use authorization::{
 pub use budget::{BudgetLedger, BudgetScope, QuotaLedger};
 pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
 pub use clock::SystemClock;
+pub use composition::{
+    CompositionBuilder, DurableAudit, GrantBoundProxy, WebToolsComposition, WebToolsSecrets,
+    execution_binding_digest,
+};
 pub use egress::{
     Dialer, EgressProxy, OriginAllowlist, ProxyEgressVerifier, TcpDialer, UpstreamStream,
 };

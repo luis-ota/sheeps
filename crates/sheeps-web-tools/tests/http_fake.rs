@@ -30,6 +30,17 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const NOW: u64 = 1_700_000_000_000;
 
+fn test_cache() -> SqliteSearchCacheStore {
+    let directory = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let directory = directory.keep();
+    SqliteSearchCacheStore::open(directory.join("cache.sqlite3")).unwrap()
+}
+
 /// In-memory stand-in for the single transactional ledger. Each append counts
 /// as one write so tests can inject a failure at an exact point in the flow.
 #[derive(Default)]
@@ -281,7 +292,7 @@ fn build_gateway_with(
         firecrawl,
         FixedClock::new(),
         ledger,
-        Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
+        Box::new(test_cache()),
         Arc::new(Artifacts::default()),
         resolver,
         notifier,
@@ -542,7 +553,7 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         firecrawl(&server),
         clock.clone(),
         ledger,
-        Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
+        Box::new(test_cache()),
         Arc::new(Artifacts::default()),
         Arc::new(PublicResolver),
         Arc::new(Notifier::default()),
@@ -1364,7 +1375,7 @@ async fn cache_hit_keeps_original_retrieval_time_and_avoided_estimate() {
         firecrawl(&server),
         clock.clone(),
         Arc::new(Audit::default()),
-        Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
+        Box::new(test_cache()),
         Arc::new(Artifacts::default()),
         Arc::new(PublicResolver),
         Arc::new(Notifier::default()),

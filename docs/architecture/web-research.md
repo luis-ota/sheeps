@@ -1,6 +1,8 @@
 # Web research architecture
 
-**Status:** architecture proposal, not approved, no implementation.
+**Status:** architecture proposal, not fully approved. `sheeps-web-tools`
+implements the composition contract in §11.9, but the crate is not wired into
+the `sheeps` binary yet.
 **Date:** 2026-11-25.
 **Scope:** the three web-facing tool families and how a sheep is routed between them: **Exa** for semantic discovery (`search.*`), **Firecrawl Local** for reading and crawling known public URLs (`web.*`), and **Browse** for authenticated navigation on the pastor's browser (`browser.*`). Covers the routing policy, cost, cache, privacy, fallback, approvals, and tests.
 **Basis:** [browser architecture](browser.md), [web crawl architecture](web-crawl.md), [capataz architecture](capataz.md), [Sheeps Server](automation-server.md), [target architecture](target.md), [MVP](../product/mvp.md).
@@ -492,6 +494,115 @@ web_credential_payload_denied_total    # must be reviewed, not ignored
 browser_grant_active{bot}
 browser_route_fallback_total{from,to}  # must be 0 except the §9.2 web-to-browser case
 ```
+
+## 11.9 Composition contract (implemented in `sheeps-web-tools`)
+
+The crate turns the previously documented-only composition conventions into
+typed constructors. **This branch does not wire them into the `sheeps` binary.**
+The composition root opens durable resources, loads credentials, and calls
+`WebToolsComposition::new(CompositionBuilder::new()…)` once per cell/run.
+
+### Mandatory dependencies
+
+`CompositionBuilder::new()` starts empty. Every field below is required; there
+is no in-memory fallback, no accepting verifier, and no no-op sink.
+`WebToolsComposition::new()` is the explicit production composition path, but
+`WebToolsGateway::new()` remains a public lower-level constructor for tests and
+specialized callers; it is not itself a guarantee of durable production
+dependencies. Production composition must use the builder contract described
+here.
+
+| Field | Production value | Refusal when absent |
+|---|---|---|
+| `clock` | `SystemClock` | `E_INVALID_REQUEST` |
+| `secrets` | `WebToolsSecrets::load/from_environment` | `E_SECRET_UNAVAILABLE` |
+| `ledger` | `DurableAudit::open(path)` | `E_AUDIT` |
+| `cache` | `SqliteSearchCacheStore::open(absolute_path_in_private_dir)` | `E_CACHE` |
+| `artifacts` | `LocalArtifactStore` on a private root | `E_ARTIFACT` |
+| `resolver` | `SystemResolver` | `E_INVALID_REQUEST` |
+| `notifier` | operator's durable idempotent sink | `E_NOTIFICATION` |
+| `egress_verifier` | `ProxyEgressVerifier` by default (injection seam only in test builds) | none; live proxy verified on every web dispatch |
+| `proof` | `EgressProof` with loopback proxy, cell, allowlist, and execution-binding digests | `E_WEB_CELL` |
+| `grant` | effective run `WebGrant` | `E_EGRESS_DENIED` |
+| `principal` | exact bot/run/workspace, web and search taints, and effective web and search grants for this execution | `E_SCOPE` |
+| `cell_digest` | digest advertised by the proxy | `E_WEB_CELL` |
+| `exa_region` | `SearchRegion::Us` / `::Eu` | `E_INVALID_REQUEST` |
+| `firecrawl_endpoint` | loopback Firecrawl Local endpoint | `E_INVALID_REQUEST` |
+
+`policy_version` and `limits` are the only optional inputs. They are policy
+hard caps, not in-memory stores, and default to version `1` and
+`WebToolsLimits::default()`.
+
+### Fail-closed invariants at construction
+
+- `DurableAudit` wraps **one** `SqliteAuditLedger`. A `Pending` event and its effect intent, or a final event and
+  the intent removal, commit in one transaction. Two independent stores would
+  break §9 and §8.7 atomicity; the wrapper exposes only the ledger-backed audit
+  interface. It rejects `:memory:`, SQLite URI paths, relative paths, symlinks,
+  and database files outside an existing private directory.
+- The production cache must be opened as a SQLite file in an absolute private
+  directory. Its in-memory constructor is test-only, and the builder rejects a
+  volatile cache even if supplied through an internal test path.
+- `WebToolsSecrets` requires both credentials and an explicit
+  `FIRECRAWL_CLOUD=off`; a missing switch is refused, never defaulted. It is
+  not serializable, and its `Debug` redacts both values. Composition `Debug`
+  redacts the cell digest and proof. Audit stores only the proof digest, not its
+  netns, proxy URL, or cell digest; no key or token is written to logs, audit
+  rows, or the database.
+- The proof's `cell_digest`, exact canonical-origin allowlist digest, and
+  execution digest must match both the composition inputs and values reported
+  by the live proxy health check. The execution digest covers the bot, run and
+  workspace identity, the web and search taints, and the complete effective
+  `WebGrant` and `SearchGrant`; it is built from explicit length-prefixed
+  fields, so it cannot fail or collapse to a shared constant. A broader proxy
+  cannot be substituted using a matching cell digest alone; any mismatch is
+  `E_WEB_CELL` before gateway dispatch.
+- Production composition always verifies the live cell with
+  `ProxyEgressVerifier`. The verifier injection seam exists only in test
+  builds, so no caller can substitute an accepting verifier in production.
+- `ExaClient::new` pins `api.exa.ai` or `api.eu.exa.ai` from `exa_region`;
+  `FirecrawlClient::new` refuses a non-loopback endpoint. Region, cloud
+  fallback, DLP, taint, and SSRF checks remain in the gateway and adapters;
+  composition adds no bypass and no fallback.
+- An empty `WebGrant` cannot produce a proxy: `OriginAllowlist::from_grant`
+  refuses an empty set, and the gateway independently re-checks every URL
+  against the same grant.
+
+### Grant → proxy origin flow
+
+`WebGrant.origins` is the single source of the CONNECT proxy's allowlist:
+
+```text
+effective WebGrant + bound bot/run/workspace identity
+  → private GrantBoundProxy construction (OriginAllowlist::from_grant)
+  → EgressProxy bound to those canonical origins
+  → cell health reports cell, allowlist, and execution-binding digests
+  → EgressProof must match those three values
+  → gateway verifies the live cell before every web dispatch
+  → proxy rechecks the origin at CONNECT and pins validated public IPs
+```
+
+A proxy instance belongs to one grant and one execution binding. Composition
+also binds the expected bot, run, workspace, web and search taints, and the
+complete effective `WebGrant` and `SearchGrant` from its `Principal`, and
+exposes no API for substituting a proxy grant. Its `invoke` rejects any
+identity, taint, or grant divergence before gateway invocation, DNS resolution,
+audit-side effect, or provider dispatch. A `Principal` with the same identity
+and grants but `web_taint=Authenticated` or a divergent search grant or
+`search_taint` is refused with `E_SCOPE` and never reaches the gateway. In particular, reducing a principal's grant cannot leave a wider
+proxy usable through the composed invocation path. A cell serving concurrent
+runs needs one composition, grant-bound proxy, and matching proof per run. The
+gateway verifies the live cell identity on each dispatch and the proxy checks
+the origin at CONNECT and pins validated public IPs (§5.4 of
+[web-crawl.md](web-crawl.md)); a redirect or DNS rebinding cannot escape the
+grant.
+
+### Still outside this crate
+
+Binary wiring, the operator-asserted netns isolation, and persisted run
+budget/quota records remain open. The in-process `BudgetLedger`/`QuotaLedger`
+are not a claim of durable multi-process accounting. Correctness tests use
+local fakes only; no test in this composition path reaches the public internet.
 
 ## 12. Risks and open questions
 

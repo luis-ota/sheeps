@@ -83,6 +83,14 @@ impl OriginAllowlist {
     pub fn contains(&self, origin: &str) -> bool {
         self.origins.contains(origin)
     }
+
+    /// Stable digest of the exact canonical origins served by this proxy.
+    pub fn digest(&self) -> ContentHash {
+        let mut canonical =
+            crate::canonical::Canonical::new("sheeps-web-tools/origin-allowlist/v1");
+        canonical.list("origins", self.origins.iter().cloned().collect());
+        canonical.finish()
+    }
 }
 
 /// Production dialer: plain TCP to the pinned IP with a connect deadline.
@@ -104,6 +112,7 @@ impl Dialer for TcpDialer {
 /// Loopback CONNECT proxy that pins every tunnel to validated public addresses.
 pub struct EgressProxy {
     cell_digest: ContentHash,
+    execution_digest: ContentHash,
     resolver: Arc<dyn AddressResolver>,
     dialer: Arc<dyn Dialer>,
     allowlist: OriginAllowlist,
@@ -111,14 +120,16 @@ pub struct EgressProxy {
 
 impl EgressProxy {
     /// Build a proxy for one web cell identity and one request's origin grant.
-    pub fn new(
+    pub(crate) fn new(
         cell_digest: ContentHash,
+        execution_digest: ContentHash,
         resolver: Arc<dyn AddressResolver>,
         dialer: Arc<dyn Dialer>,
         allowlist: OriginAllowlist,
     ) -> Self {
         Self {
             cell_digest,
+            execution_digest,
             resolver,
             dialer,
             allowlist,
@@ -159,7 +170,12 @@ impl EgressProxy {
         }
         match method {
             "GET" if target == HEALTH_PATH => {
-                let body = serde_json::json!({"cell": self.cell_digest.to_string()}).to_string();
+                let body = serde_json::json!({
+                    "cell": self.cell_digest.to_string(),
+                    "allowlist": self.allowlist.digest().to_string(),
+                    "execution": self.execution_digest.to_string(),
+                })
+                .to_string();
                 respond(&mut client, "200 OK", &body).await;
                 Ok(())
             }
@@ -310,7 +326,13 @@ impl EgressVerifier for ProxyEgressVerifier {
         let address = loopback_address(&proof.proxy).ok_or(ToolError::EgressCellUnverified)?;
         let expected = proof.cell_digest.to_string();
         match tokio::time::timeout(VERIFY_TIMEOUT, probe_cell(address)).await {
-            Ok(Some(cell)) if cell == expected => Ok(()),
+            Ok(Some((cell, allowlist, execution)))
+                if cell == expected
+                    && allowlist == proof.allowlist_digest.to_string()
+                    && execution == proof.execution_digest.to_string() =>
+            {
+                Ok(())
+            }
             _ => Err(ToolError::EgressCellUnverified),
         }
     }
@@ -327,7 +349,7 @@ fn loopback_address(proxy: &str) -> Option<SocketAddr> {
     address.ip().is_loopback().then_some(address)
 }
 
-async fn probe_cell(address: SocketAddr) -> Option<String> {
+async fn probe_cell(address: SocketAddr) -> Option<(String, String, String)> {
     let mut stream = TcpStream::connect(address).await.ok()?;
     let request =
         format!("GET {HEALTH_PATH} HTTP/1.1\r\nHost: egress.invalid\r\nConnection: close\r\n\r\n");
@@ -344,7 +366,11 @@ async fn probe_cell(address: SocketAddr) -> Option<String> {
         return None;
     }
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
-    value.get("cell")?.as_str().map(str::to_owned)
+    Some((
+        value.get("cell")?.as_str()?.to_owned(),
+        value.get("allowlist")?.as_str()?.to_owned(),
+        value.get("execution")?.as_str()?.to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -381,7 +407,23 @@ mod tests {
         dialer: Arc<dyn Dialer>,
     ) -> EgressProxy {
         let allowlist = OriginAllowlist::new(["https://example.com".to_owned()]).unwrap();
-        EgressProxy::new(cell_digest, resolver, dialer, allowlist)
+        EgressProxy::new(
+            cell_digest,
+            ContentHash::compute_bytes(b"test-execution"),
+            resolver,
+            dialer,
+            allowlist,
+        )
+    }
+
+    fn test_proof(proxy: String) -> EgressProof {
+        let allowlist = OriginAllowlist::new(["https://example.com".to_owned()]).unwrap();
+        EgressProof::new("web-cell", proxy, cell())
+            .unwrap()
+            .with_binding(
+                allowlist.digest(),
+                ContentHash::compute_bytes(b"test-execution"),
+            )
     }
 
     /// DNS fake: answers in order, then answers private for every later lookup,
@@ -611,7 +653,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_reports_the_cell_identity_only() {
+    async fn health_reports_cell_allowlist_and_execution_bindings() {
         let proxy = Arc::new(test_proxy(
             cell(),
             SequenceResolver::new(vec![]),
@@ -627,6 +669,15 @@ mod tests {
         client.read_to_string(&mut response).await.unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(response.contains(&cell().to_string()));
+        assert!(
+            response.contains(
+                &OriginAllowlist::new(["https://example.com".to_owned()])
+                    .unwrap()
+                    .digest()
+                    .to_string()
+            )
+        );
+        assert!(response.contains(&ContentHash::compute_bytes(b"test-execution").to_string()));
     }
 
     #[tokio::test]
@@ -640,12 +691,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(Arc::clone(&proxy).serve(listener));
 
-        let proof =
-            EgressProof::new("web-cell", format!("http://127.0.0.1:{port}"), cell()).unwrap();
+        let proof = test_proof(format!("http://127.0.0.1:{port}"));
         assert!(ProxyEgressVerifier.verify(&proof).await.is_ok());
 
-        let localhost =
-            EgressProof::new("web-cell", format!("http://localhost:{port}"), cell()).unwrap();
+        let localhost = test_proof(format!("http://localhost:{port}"));
         assert!(ProxyEgressVerifier.verify(&localhost).await.is_ok());
 
         let foreign = EgressProof::new(
@@ -653,7 +702,13 @@ mod tests {
             format!("http://127.0.0.1:{port}"),
             ContentHash::compute_bytes(b"another-cell"),
         )
-        .unwrap();
+        .unwrap()
+        .with_binding(
+            OriginAllowlist::new(["https://example.com".to_owned()])
+                .unwrap()
+                .digest(),
+            ContentHash::compute_bytes(b"test-execution"),
+        );
         assert_eq!(
             ProxyEgressVerifier.verify(&foreign).await.unwrap_err(),
             ToolError::EgressCellUnverified
@@ -666,8 +721,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let proof =
-            EgressProof::new("web-cell", format!("http://127.0.0.1:{port}"), cell()).unwrap();
+        let proof = test_proof(format!("http://127.0.0.1:{port}"));
         assert_eq!(
             ProxyEgressVerifier.verify(&proof).await.unwrap_err(),
             ToolError::EgressCellUnverified

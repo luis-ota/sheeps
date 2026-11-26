@@ -64,8 +64,29 @@ approval classes, and opaque handle ownership.
 
 ## Composition status
 
-The crate is implemented but not yet wired into the `sheeps` binary. Available
-building blocks:
+The crate is implemented but not yet wired into the `sheeps` binary. The
+composition contract is now made of explicit types, not documentation-only
+conventions:
+
+- `WebToolsSecrets::load/from_environment`: both credentials loaded once from
+  an env var or a `0600` file, with `FIRECRAWL_CLOUD=off` required. Values are
+  never serialized, logged, or written to the audit database.
+- `DurableAudit`: one `SqliteAuditLedger` behind the audit interface; the
+  ledger itself atomically stores a `Pending` event and its intent. There
+  is no in-memory constructor on this path.
+- `CompositionBuilder` → `WebToolsComposition::new`: every production
+  dependency (clock, secrets, durable ledger, durable L2/L3 cache, durable
+  artifact store, DNS resolver, notifier, egress verifier, proxy/netns proof,
+  effective `WebGrant`, cell digest, Exa region, loopback Firecrawl endpoint)
+  is mandatory. A missing or inconsistent field fails closed; hard caps are
+  the only values with defaults.
+- `GrantBoundProxy::from_grant`: the production caller of
+  `OriginAllowlist::from_grant`. The effective run's `WebGrant` becomes the
+  CONNECT proxy's exact origin allowlist, so redirects cannot widen egress.
+  Each composition owns one execution identity and grant-bound proxy; create a
+  separate composition rather than substituting grants or sharing proxies.
+
+Other available building blocks:
 
 - `SqliteAuditLedger`: one SQLite database for the hash-chained audit log and
   its pending-intent ledger. A `Pending` event plus its intent, and a final
