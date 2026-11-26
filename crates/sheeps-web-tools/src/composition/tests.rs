@@ -128,21 +128,6 @@ impl Dialer for SpyDialer {
     }
 }
 
-struct SpyVerifier(Arc<DispatchSpies>);
-
-#[async_trait]
-impl EgressVerifier for SpyVerifier {
-    async fn verify(&self, _proof: &EgressProof) -> ToolResult<()> {
-        self.0.verifier.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-
-    async fn verify_connect(&self, expected: &[IpAddr], observed: &[IpAddr]) -> ToolResult<()> {
-        self.0.connect_verifier.fetch_add(1, Ordering::SeqCst);
-        crate::ports::verify_pinned_addresses(expected, observed)
-    }
-}
-
 struct ObservedProxyVerifier(Arc<DispatchSpies>);
 
 #[async_trait]
@@ -441,31 +426,43 @@ async fn reduced_principal_grant_is_rejected_before_redirect_dispatch() {
         .tools([crate::class::WebTool::Read])
         .allow_origin("https://example.com");
     let broad = narrow.clone().allow_origin("https://redirected.example");
-    let principal = execution_principal(narrow.clone());
-    let broad_principal = execution_principal(broad.clone());
-    let allowlist = OriginAllowlist::from_grant(&narrow).unwrap();
-    let proof = EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
+    let principal = execution_principal(broad.clone());
+    let reduced_principal = execution_principal(narrow.clone());
+    let allowlist = OriginAllowlist::from_grant(&broad).unwrap();
+    let spies = Arc::new(DispatchSpies::default());
+    let (endpoint, proxy_task) = serve_proxy(
+        allowlist.clone(),
+        execution_binding_digest(&principal),
+        Arc::clone(&spies),
+    )
+    .await;
+    let proof = EgressProof::new("web-cell", endpoint, cell())
         .unwrap()
         .with_binding(allowlist.digest(), execution_binding_digest(&principal));
     let provider = mock_redirect_provider().await;
-    let spies = Arc::new(DispatchSpies::default());
     let builder = full_builder(directory.path())
-        .grant(narrow.clone())
+        .grant(broad.clone())
         .principal(principal.clone())
         .egress_proof(proof);
     let mut composition = WebToolsComposition::new(
         builder
             .resolver(Arc::new(SpyResolver(Arc::clone(&spies))))
-            .egress_verifier(Arc::new(SpyVerifier(Arc::clone(&spies))))
+            .egress_verifier(Arc::new(ObservedProxyVerifier(Arc::clone(&spies))))
             .firecrawl_endpoint(provider.uri()),
     )
     .unwrap();
+    assert!(
+        composition
+            .grant_proxy()
+            .allowlist()
+            .contains("https://redirected.example")
+    );
     let call = || ToolCall {
         name: "web.read".into(),
         arguments: json!({"url": "https://example.com/"}),
     };
     let error = composition
-        .invoke(&broad_principal, call(), RequestMeta::default())
+        .invoke(&reduced_principal, call(), RequestMeta::default())
         .await
         .unwrap_err();
     assert_eq!(error, ToolError::Scope);
@@ -476,26 +473,20 @@ async fn reduced_principal_grant_is_rejected_before_redirect_dispatch() {
     assert_eq!(spies.dialer.load(Ordering::SeqCst), 0);
     assert!(provider.received_requests().await.unwrap().is_empty());
 
-    // Mutation harness: directly invoking the gateway is equivalent to
-    // removing only ensure_execution from WebToolsComposition::invoke.
-    // The fixture's provider reports a redirect to B; the broad Principal
-    // authorizes B, so this path must dispatch and makes the assertion above
-    // fail if the execution guard is removed.
-    let mutant_result = crate::gateway::ToolGateway::invoke(
-        &mut composition.gateway,
-        &broad_principal,
-        call(),
-        RequestMeta::default(),
-    )
-    .await;
-    assert!(
-        mutant_result.is_ok(),
-        "guardless mutant path: {mutant_result:?}"
-    );
+    // Run the test-only mutant that removes only ensure_execution. The narrow
+    // principal is allowed to read A, so the provider is called; its simulated
+    // redirect to B is rejected afterward because B is outside that grant.
+    // This demonstrates that removing the guard makes the zero-dispatch
+    // assertions above fail, even though redirect validation still works.
+    let mutant_result = composition
+        .invoke_without_execution_guard_for_test(&reduced_principal, call(), RequestMeta::default())
+        .await;
+    assert_eq!(mutant_result.unwrap_err(), ToolError::EgressDenied);
     assert_eq!(spies.verifier.load(Ordering::SeqCst), 1);
     assert!(spies.resolver.load(Ordering::SeqCst) >= 2);
     assert_eq!(spies.connect_verifier.load(Ordering::SeqCst), 1);
     assert_eq!(provider.received_requests().await.unwrap().len(), 1);
+    proxy_task.abort();
 }
 
 #[tokio::test]

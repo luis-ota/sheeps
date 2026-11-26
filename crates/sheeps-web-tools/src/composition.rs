@@ -294,6 +294,19 @@ impl WebToolsComposition {
         crate::gateway::ToolGateway::invoke(&mut self.gateway, principal, call, meta).await
     }
 
+    /// Deliberate test mutant: dispatch through the gateway without the
+    /// composition's execution-identity guard, to prove the no-dispatch test
+    /// detects removal of that guard. Never compiled into production builds.
+    #[cfg(test)]
+    async fn invoke_without_execution_guard_for_test(
+        &mut self,
+        principal: &Principal,
+        call: crate::authorization::ToolCall,
+        meta: crate::authorization::RequestMeta,
+    ) -> ToolResult<crate::protocol::ToolOutcome> {
+        crate::gateway::ToolGateway::invoke(&mut self.gateway, principal, call, meta).await
+    }
+
     /// Record a trusted human confirmation for an approval issued by this
     /// execution. Divergent principals cannot confirm another run's request.
     pub fn confirm(
