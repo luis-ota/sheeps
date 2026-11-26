@@ -47,12 +47,20 @@ fn skip_csi(characters: &mut std::str::Chars<'_>) {
 }
 
 fn skip_string_sequence(characters: &mut std::str::Chars<'_>) {
+    let mut escape = false;
     for character in characters.by_ref() {
+        if escape {
+            escape = false;
+            if character == '\\' {
+                break;
+            }
+            continue;
+        }
         if character == '\u{7}' {
             break;
         }
-        if character == '\u{1b}' && characters.next() == Some('\\') {
-            break;
+        if character == '\u{1b}' {
+            escape = true;
         }
     }
 }
