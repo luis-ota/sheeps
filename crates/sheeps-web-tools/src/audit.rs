@@ -175,6 +175,26 @@ pub trait AuditLedger: Send + Sync {
     fn invalidate_recovery(&self);
 }
 
+/// The pending-intent half of the durable ledger.
+///
+/// It must be served by the same store as the audit chain: a `Pending` event
+/// and its intent, or a final event and the intent removal, commit in one
+/// transaction. A composition that supplied two independent stores would break
+/// that guarantee, so production injects one durable ledger behind both roles.
+/// This trait is implemented by the composition wrapper, not by the raw
+/// [`SqliteAuditLedger`], to keep the existing `AuditLedger` method calls
+/// unambiguous.
+pub trait PendingStore: Send + Sync {
+    /// Atomically append a `Pending` event and persist its effect intent.
+    fn begin(&self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()>;
+    /// Atomically append a final event and remove its effect intent.
+    fn finish(&self, key: &str, event: &AuditEvent) -> ToolResult<()>;
+    /// Close intents left open by a previous process, once per process.
+    fn recover(&self, now: Timestamp) -> ToolResult<usize>;
+    /// Require another recovery pass after a failed final event.
+    fn invalidate_recovery(&self);
+}
+
 /// Simpler write-only sink still used by in-process test recorders.
 #[async_trait]
 pub trait AuditSink: Send + Sync {
