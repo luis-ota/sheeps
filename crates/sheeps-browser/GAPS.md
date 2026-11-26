@@ -1,9 +1,11 @@
 # Browser integration gaps
 
 **Status: not production, not wired.** This merge must not be labeled
-production-ready and is not wired into the `sheeps` composition root:
-`crates/sheeps` never constructs a `BrowserGateway`, calls `open_run_profile`,
-or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
+production-ready and is not wired into the `sheeps` composition root. It touches
+only `crates/sheeps-browser` and the workspace lock entry; **it does not change
+`crates/sheeps`**, which never constructs a `BrowserGateway`, calls
+`open_run_profile`, or supplies `ProfileFiles`. F0/F1 are partial and the gaps
+below are open.
 
 ## Severity register
 
@@ -217,8 +219,8 @@ or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
   after a grant downgrade, is `E_CONFLICT` and never a replay.
 - A cached `open` is not replayable once `tabs.close` removed its tab; the retry
   sees `E_CONFLICT` and no second tab is created. A cached `tabs.close` after the
-  session is forgotten is likewise `E_CONFLICT`, not the original `Closed`
-  outcome.
+  session is forgotten reauthorizes against a handle that no longer resolves, so
+  the retry sees `E_TAB_GONE`, not the original `Closed` outcome.
 - An `a2`/`a3` outcome is never replayed from cache: a retry with the same key
   asks for a fresh human decision, and a gated `open` is never replayed either.
 - Entries are capped per run (256); a new key past the cap is refused before the

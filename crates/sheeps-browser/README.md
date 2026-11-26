@@ -1,9 +1,15 @@
 # sheeps-browser
 
-> **Status: not production.** This merge must not be deployed or enabled for
-> real sheep. The crate is **not wired into the composition root** (`crates/sheeps`
-> never constructs a `BrowserGateway`), F0/F1 are only partial, and the gaps in `GAPS.md` (F1
-> residual and F2–F10, with F2/F3 high) remain open.
+> **Status: not production, not wired.** This merge must not be deployed,
+> enabled for real sheep, or labeled production. It touches only
+> `crates/sheeps-browser` and the workspace lock entry: **it does not change
+> `crates/sheeps`**, which never constructs a `BrowserGateway`, calls
+> `open_run_profile`, or supplies `ProfileFiles`. F0/F1 are only partial, and
+> the gaps in `GAPS.md` (F1 residual and F2–F10, with F2/F3 high) remain open.
+>
+> **F6 (low):** the diagnostic CLI passes the `open` URL in argv, so a query
+> token can be visible in the process list. The CLI is diagnostic only; product
+> traffic uses the MCP wire, which does not put the URL in argv.
 
 Browse is the only browser backend for Sheeps sheep, and **no sheep talks to
 Browse directly**. This crate is the browser slice of the coordinator's
@@ -100,7 +106,7 @@ a retry of a gated `open` never opens a second tab from cache.
   argv-visible, it refuses value-bearing tools (`fill`, `type`, `press`,
   `select`, `drag`, `upload`); those exist only on the MCP wire. The `open` URL
   itself still travels in argv, so a query token is visible in the process list
-  (F6); the CLI path is diagnostic only and product traffic uses MCP.
+  (F6, low). The CLI path is diagnostic only; product traffic uses MCP.
 - Both wires share one primitive table in `adapter.rs`; `eval` and the other
   forbidden primitives are absent from every public path.
 - The in-memory `adapter::fake::FakeBrowse` is compiled only under `#[cfg(test)]`.
