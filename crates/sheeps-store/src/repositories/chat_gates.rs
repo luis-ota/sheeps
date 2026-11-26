@@ -47,6 +47,46 @@ fn authenticate_actor(_decided_by: &str) -> Result<(), StoreError> {
     ))
 }
 
+/// Reads the display binding of a pending gate: the nonce issued by the
+/// coordinator and the time the in-process TUI render path marked it displayed.
+fn display_binding(
+    connection: &rusqlite::Connection,
+    approval: ChatApprovalId,
+) -> Result<(Option<String>, Option<i64>), StoreError> {
+    connection
+        .query_row(
+            "SELECT display_nonce, displayed_at_ms FROM chat_approvals WHERE id = ?1",
+            [approval.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(StoreError::from_sqlite)
+}
+
+/// Verifies that the evidence's nonce is the one issued for this gate and that
+/// the trusted TUI render path marked the gate displayed with that same nonce.
+/// A draw made outside that path (for example with a `TestBackend`) can produce
+/// an evidence value, but its nonce never matches a pending gate here.
+fn ensure_gate_displayed(
+    connection: &rusqlite::Connection,
+    approval: ChatApprovalId,
+    evidence_nonce: &str,
+) -> Result<(), StoreError> {
+    let (issued, displayed_at) = display_binding(connection, approval)?;
+    let issued = issued
+        .ok_or_else(|| StoreError::InvalidValue("gate has no issued display nonce".to_owned()))?;
+    if issued != evidence_nonce {
+        return Err(StoreError::InvalidValue(
+            "the display nonce does not match this gate".to_owned(),
+        ));
+    }
+    if displayed_at.is_none() {
+        return Err(StoreError::InvalidValue(
+            "the gate was not displayed by the trusted TUI".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn load_approval(
     connection: &rusqlite::Connection,
     approval: ChatApprovalId,
@@ -393,6 +433,11 @@ impl Store {
                 "the exact command is not visible".to_owned(),
             ));
         }
+        // A proof is accepted only when the nonce it carries was issued for
+        // this pending gate and the trusted in-process TUI render path marked
+        // the gate displayed with that same nonce. A draw made outside that
+        // path cannot manufacture the store-side display record.
+        ensure_gate_displayed(&transaction, approval.id, decision.evidence.nonce())?;
         let grant = approval
             .approve(grant_id, decision.scope, &actor, decision.decided_at)
             .map_err(gate_error)?;
@@ -485,6 +530,7 @@ impl Store {
                 "the exact command is not visible".to_owned(),
             ));
         }
+        ensure_gate_displayed(&transaction, approval.id, decision.evidence.nonce())?;
         approval
             .deny(&actor, decision.note.clone(), decision.decided_at)
             .map_err(gate_error)?;
@@ -560,14 +606,19 @@ impl Store {
         now: Timestamp,
     ) -> Result<Vec<Grant>, StoreError> {
         validate_text(flock_id, "flock_id", 128)?;
+        // A grant can only be used when the turn belongs to the session and the
+        // session belongs to the flock. Without these joins a caller could pass
+        // a turn from another session (or a session from another flock) and
+        // authorize work in a context the human never saw.
         let sql = format!(
             "SELECT {GRANT_COLUMNS} FROM grants WHERE flock_id = ?1 AND revoked_at_ms IS NULL
              AND used_at_ms IS NULL AND expires_at_ms > ?2
              AND (session_id = ?3 OR scope = 'flock')
              AND (scope = 'flock' OR turn_id = ?4)
              AND EXISTS (
-                 SELECT 1 FROM turns WHERE id = ?4
-                 AND state IN ('pending', 'running', 'waiting_human')
+                 SELECT 1 FROM turns t JOIN chat_sessions s ON s.id = t.session_id
+                 WHERE t.id = ?4 AND t.session_id = ?3 AND s.flock_id = ?1
+                 AND t.state IN ('pending', 'running', 'waiting_human')
              )
              ORDER BY issued_at_ms"
         );
@@ -633,6 +684,9 @@ impl Store {
         // One conditional UPDATE ... RETURNING both selects and consumes the
         // grant. Turn binding, expiry, revocation and single-use are enforced
         // in the same atomic statement.
+        // Bind the turn to the session and the session to the flock in both
+        // the selection and the final UPDATE: a grant from another session or
+        // flock can never be consumed, even with a turn id the caller knows.
         let sql = format!(
             "UPDATE grants SET used_at_ms = ?3, used_turn_id = ?5
              WHERE id = (
@@ -641,16 +695,20 @@ impl Store {
                  AND (session_id = ?4 OR scope = 'flock')
                  AND (scope = 'flock' OR turn_id = ?5)
                  AND EXISTS (
-                     SELECT 1 FROM turns WHERE id = ?5
-                     AND state IN ('pending', 'running', 'waiting_human')
+                     SELECT 1 FROM turns t
+                     JOIN chat_sessions cs ON cs.id = t.session_id
+                     WHERE t.id = ?5 AND t.session_id = ?4 AND cs.flock_id = ?1
+                     AND t.state IN ('pending', 'running', 'waiting_human')
                  )
                  ORDER BY issued_at_ms LIMIT 1
              )
              AND used_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ?3
              AND (scope = 'flock' OR turn_id = ?5)
              AND EXISTS (
-                 SELECT 1 FROM turns WHERE id = ?5
-                 AND state IN ('pending', 'running', 'waiting_human')
+                 SELECT 1 FROM turns t
+                 JOIN chat_sessions cs ON cs.id = t.session_id
+                 WHERE t.id = ?5 AND t.session_id = ?4 AND cs.flock_id = ?1
+                 AND t.state IN ('pending', 'running', 'waiting_human')
              )
              RETURNING {GRANT_COLUMNS}"
         );
@@ -875,6 +933,58 @@ impl Store {
             }),
         )?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Ensures a display nonce exists for a pending gate. Called by the
+    /// coordinator whenever it publishes a view model containing that gate.
+    /// The nonce is minted once per pending gate and stays stable across
+    /// refreshes, so evidence drawn earlier remains valid until the gate is
+    /// decided.
+    pub fn issue_gate_display(
+        &mut self,
+        approval: ChatApprovalId,
+        nonce: &str,
+    ) -> Result<(), StoreError> {
+        validate_text(nonce, "display_nonce", 128)?;
+        self.connection()
+            .execute(
+                "UPDATE chat_approvals SET display_nonce = ?2
+                 WHERE id = ?1 AND state = 'pending' AND display_nonce IS NULL",
+                rusqlite::params![approval.to_string(), nonce],
+            )
+            .map_err(StoreError::from_sqlite)?;
+        Ok(())
+    }
+
+    /// Reads the nonce currently issued for a pending gate, if any. The
+    /// coordinator uses this to put the same nonce into the view model on every
+    /// refresh instead of minting a new one each time.
+    pub fn gate_display_nonce(
+        &mut self,
+        approval: ChatApprovalId,
+    ) -> Result<Option<String>, StoreError> {
+        display_binding(self.connection(), approval).map(|(nonce, _)| nonce)
+    }
+
+    /// Marks a pending gate as displayed by the trusted in-process TUI render
+    /// path. The nonce must be the one the coordinator issued for that gate;
+    /// a draw made elsewhere cannot set this flag because only the binary's
+    /// render path calls this method with a capability in hand.
+    pub fn mark_gate_displayed(
+        &mut self,
+        approval: ChatApprovalId,
+        nonce: &str,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        validate_text(nonce, "display_nonce", 128)?;
+        self.connection()
+            .execute(
+                "UPDATE chat_approvals SET displayed_at_ms = ?3
+                 WHERE id = ?1 AND state = 'pending' AND display_nonce = ?2",
+                rusqlite::params![approval.to_string(), nonce, ms(now)],
+            )
+            .map_err(StoreError::from_sqlite)?;
         Ok(())
     }
 

@@ -32,7 +32,8 @@ pub(crate) const TURN_COLUMNS: &str = "id, session_id, request_message_id, queue
 
 pub(crate) const APPROVAL_COLUMNS: &str = "id, session_id, turn_id, action_kind, command_json, \
      command_hash, risk_class, affected_paths_json, reason, policy_version, state, scope, \
-     requested_at_ms, expires_at_ms, decided_at_ms, decided_by, decision_note";
+     requested_at_ms, expires_at_ms, decided_at_ms, decided_by, decision_note, \
+     display_nonce, displayed_at_ms";
 
 pub(crate) const GRANT_COLUMNS: &str = "id, approval_id, session_id, scope, command_hash, \
      paths_json, issued_by, issued_at_ms, expires_at_ms, revoked_at_ms, used_at_ms, used_turn_id, \

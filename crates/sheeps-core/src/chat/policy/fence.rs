@@ -77,6 +77,13 @@ impl Fence {
         if program.semantics.executable {
             return FenceVerdict::Outside;
         }
+        // Options that spawn an arbitrary program or pager are executable
+        // payloads hidden behind a read command (e.g. `rg --pre`, `git
+        // --open-files-in-pager`). They must never be certified as inside,
+        // in both `--opt value` and `--opt=value` forms.
+        if has_executable_option(&command.argv[1..], program.semantics.executable_options) {
+            return FenceVerdict::Outside;
+        }
         for token in command.argv.iter().skip(1) {
             if has_attached_short_options(token) {
                 return FenceVerdict::Outside;
@@ -115,6 +122,22 @@ fn argv_path(token: &str) -> Option<&str> {
     // file name inside the fence; inspecting the value catches the real write.
     let candidate = token.split_once('=').map_or(token, |(_, value)| value);
     looks_like_path(candidate).then_some(candidate)
+}
+
+/// An executable-bearing option of a read program (for example `rg --pre`,
+/// `git --open-files-in-pager`) hides an effect argv cannot prove. Match the
+/// exact option and the `--option=value` form; both must make the fence refuse.
+fn has_executable_option(args: &[String], options: &[&str]) -> bool {
+    args.iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .any(|argument| {
+            options.iter().any(|option| {
+                argument == option
+                    || argument
+                        .strip_prefix(option)
+                        .is_some_and(|rest| rest.starts_with('='))
+            })
+        })
 }
 
 fn has_attached_short_options(token: &str) -> bool {

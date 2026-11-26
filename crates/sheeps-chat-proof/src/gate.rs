@@ -4,17 +4,24 @@
 //! alone never decides: a decision needs a scope key and a human actor. The
 //! store separately requires render evidence from the trusted view boundary.
 //! Nothing in this module imports ratatui: evidence types are usable with no
-//! rendering dependency, and the render boundary lives in `render`.
+//! rendering dependency, and the render boundary lives in the `sheeps` binary.
 
 use sheeps_core::chat::{ActionCommand, ChatApprovalId};
 
 /// Proof that the exact command of one approval was fully rendered to the
-/// human. The constructor is private; the only source of proofs is the render
-/// boundary, which produces a [`RenderCapability`] after a complete draw.
+/// human by the trusted TUI. The constructor is private; the only sanctioned
+/// source of proofs is the in-process TUI render path of the `sheeps` binary,
+/// which consumes a [`RenderCapability`] after a complete draw.
+///
+/// The `nonce` binds the proof to a gate the store recorded as displayed. A
+/// drawing produced outside that path (for example with a `TestBackend`) can
+/// fabricate a `CommandEvidence`, but the store refuses it unless the nonce is
+/// the one it issued for the pending gate and marked as displayed by the TUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandEvidence {
     approval_id: ChatApprovalId,
     command: ActionCommand,
+    nonce: String,
 }
 
 impl CommandEvidence {
@@ -23,6 +30,7 @@ impl CommandEvidence {
         Self {
             approval_id: capability.approval_id,
             command: capability.command,
+            nonce: capability.nonce,
         }
     }
 
@@ -35,15 +43,23 @@ impl CommandEvidence {
     pub fn command(&self) -> &ActionCommand {
         &self.command
     }
+
+    /// The display nonce issued by the coordinator for this gate. The store
+    /// only accepts a decision when this nonce matches the pending gate's
+    /// issued nonce and that gate was marked displayed by the trusted TUI.
+    pub fn nonce(&self) -> &str {
+        &self.nonce
+    }
 }
 
-/// Non-forgeable capability created only by a complete render. Its fields are
-/// private to this crate and it has no constructor, so no caller can build one.
-/// Consuming it is the sole path to a `CommandEvidence`.
+/// Non-forgeable capability created only by a complete render of the gate. Its
+/// fields are private to this crate and it has no public constructor, so no
+/// caller can build one. Consuming it is the sole path to a `CommandEvidence`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderCapability {
     pub(crate) approval_id: ChatApprovalId,
     pub(crate) command: ActionCommand,
+    pub(crate) nonce: String,
 }
 
 impl RenderCapability {
@@ -53,7 +69,9 @@ impl RenderCapability {
     }
 }
 
-/// Visible gate: replaces the composer and carries no proof by itself.
+/// Visible gate: replaces the composer and carries no proof by itself. The
+/// `nonce` is minted by the coordinator when it publishes the view model and
+/// is the token the TUI render path binds into the evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateView {
     pub id: ChatApprovalId,
@@ -63,6 +81,7 @@ pub struct GateView {
     pub expires_in: String,
     pub index: u32,
     pub total: u32,
+    pub nonce: String,
 }
 
 /// Every line that carries data covered by the proof: argv, cwd, action kind,
@@ -120,6 +139,7 @@ mod tests {
             expires_in: "1m".into(),
             index: 1,
             total: 1,
+            nonce: "shown_test".into(),
         }
     }
 
@@ -158,9 +178,11 @@ mod tests {
         let evidence = RenderCapability {
             approval_id: gate.id,
             command: gate.command.clone(),
+            nonce: gate.nonce.clone(),
         }
         .into_evidence();
         assert!(evidence.matches(&approval(gate.command.clone())));
+        assert_eq!(evidence.nonce(), "shown_test");
         let mut changed = gate.command.clone();
         changed.argv.push("extra".into());
         assert!(!evidence.matches(&approval(changed)));

@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use sheeps_chat_proof::{CommandEvidence, GateView, draw_gate};
+use sheeps_chat_proof::{CommandEvidence, GateView};
 use sheeps_core::chat::{
     AckEvidence, AckKind, ActionCommand, ActionKind, AdapterError, AdapterErrorClass,
     AdapterHealth, AdapterObservation, ChatAdapter, ChatApproval, ChatApprovalId, DecisionKey,
@@ -106,7 +106,14 @@ impl ChatAdapter for FakeAdapter {
     }
 }
 
-fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
+/// Simulates the in-process TUI path: issue a display nonce, mark the gate
+/// displayed through the trusted store method, then render into a TestBackend.
+fn render_evidence(store: &mut Store, approval: &ChatApproval) -> CommandEvidence {
+    let nonce = format!("display_{}", approval.id);
+    store.issue_gate_display(approval.id, &nonce).unwrap();
+    store
+        .mark_gate_displayed(approval.id, &nonce, Timestamp::from_millis(1))
+        .unwrap();
     let gate = GateView {
         id: approval.id,
         command: approval.command.clone(),
@@ -115,13 +122,14 @@ fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
         expires_in: "10m".into(),
         index: 1,
         total: 1,
+        nonce: nonce.clone(),
     };
     let backend = ratatui::backend::TestBackend::new(120, 24);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     let mut evidence = None;
     terminal
         .draw(|frame| {
-            evidence = draw_gate(
+            evidence = sheeps_chat_proof::render_gate(
                 frame,
                 frame.area(),
                 approval.session_id,
@@ -294,7 +302,7 @@ fn unavailable_identity_refuses_gate_decisions_without_a_grant() {
             now,
         )
         .unwrap();
-    let proof = render_evidence(&approval);
+    let proof = render_evidence(&mut coordinator.store, &approval);
     coordinator.actor = Err("effective uid unavailable");
 
     for key in [DecisionKey::ApproveOnce, DecisionKey::Deny] {

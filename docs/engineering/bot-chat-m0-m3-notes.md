@@ -27,9 +27,12 @@ following decisions where the schema could have been read two ways.
 - **gates.** Decision keys are `a`, `t`, `f` and `d` only. `enter` has no decision path in the keymap. A decision
   requires a typed `CommandEvidence` carrying the approval id and the whole `ActionCommand` (argv, cwd, paths and
   env refs); the store compares it with the persisted approval, so changing any field invalidates it.
-  `sheeps-chat-proof` owns the evidence type and its private render capability: only `draw_gate` can create a
-  proof, after it renders and fit-checks every field, including `env_refs`. A compile-fail test verifies that no
-  constructor is public with all features enabled.
+  `sheeps-chat-proof` owns the evidence type and its private render capability: only the in-process TUI render path
+  (`render_gate`, called from the `sheeps` binary's draw path) can create a proof, after it renders and fit-checks
+  every field, including `env_refs`. The coordinator issues a fresh display nonce for the visible gate, the render
+  binds it into the evidence and marks the gate displayed in the store; a decision is accepted only when that nonce
+  matches the pending gate. This is an in-process boundary, not isolation between code in the same process.
+  A compile-fail test verifies that no constructor is public with all features enabled.
 - **grants.** A grant is inserted in the same transaction as the approval and is single-use: `used_at` and
   `used_turn_id` are written by an atomic conditional update before the action is allowed. `once` and `turn` grants
   are bound to the approval turn and unused rows are revoked when that turn closes; only `flock` grants outlive it.

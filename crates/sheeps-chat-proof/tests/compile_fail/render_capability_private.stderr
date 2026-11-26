@@ -1,4 +1,4 @@
-error[E0451]: fields `approval_id` and `command` of struct `RenderCapability` are private
+error[E0451]: fields `approval_id`, `command` and `nonce` of struct `RenderCapability` are private
   --> tests/compile_fail/render_capability_private.rs:16:9
    |
 15 |     let _ = RenderCapability {
@@ -7,3 +7,5 @@ error[E0451]: fields `approval_id` and `command` of struct `RenderCapability` ar
    |         ^^^^^^^^^^^ private field
 17 |         command,
    |         ^^^^^^^ private field
+18 |         nonce: "forged".into(),
+   |         ^^^^^ private field

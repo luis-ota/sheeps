@@ -431,7 +431,7 @@ pub fn draw(
 
     let mut visible_gate = None;
     if let Some(gate) = &snapshot.active.gate {
-        let rendered = sheeps_chat_proof::draw_gate(
+        let rendered = sheeps_chat_proof::render_gate(
             frame,
             input_area,
             snapshot.active.id,
@@ -630,6 +630,7 @@ mod tests {
             expires_in: "8m".into(),
             index: 1,
             total: 1,
+            nonce: "shown_test".into(),
         });
         let text = render_at(80, 24, &ui(Mode::Gate), &snap);
         assert!(text.contains(&format!("gate {}", snap.active.gate.as_ref().unwrap().id)));
@@ -648,6 +649,7 @@ mod tests {
             expires_in: "1m".into(),
             index: 1,
             total: 1,
+            nonce: "shown_test".into(),
         });
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -683,6 +685,7 @@ mod tests {
             expires_in: "1m".into(),
             index: 1,
             total: 1,
+            nonce: "shown_test".into(),
         });
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
@@ -716,6 +719,7 @@ mod tests {
             expires_in: "1m".into(),
             index: 1,
             total: 1,
+            nonce: "shown_test".into(),
         });
         let text = render_at(80, 24, &ui(Mode::Gate), &snap);
         assert!(text.contains("env: DEPLOY_ENV"));

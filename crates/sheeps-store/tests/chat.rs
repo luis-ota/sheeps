@@ -3,11 +3,11 @@
 mod common;
 
 use common::database_path;
-use sheeps_chat_proof::{CommandEvidence, GateView, draw_gate};
+use sheeps_chat_proof::{CommandEvidence, GateView};
 use sheeps_core::chat::{
     AckEvidence, AckKind, ActionCommand, ActionKind, ChatApproval, ChatApprovalId, DecisionScope,
-    MessageId, Origin, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId, SessionState,
-    Turn, TurnId, TurnOutcome, TurnState,
+    GateState, MessageId, Origin, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId,
+    SessionState, Turn, TurnId, TurnOutcome, TurnState,
 };
 use sheeps_core::time::Timestamp;
 use sheeps_store::Store;
@@ -31,7 +31,12 @@ fn open(directory: &tempfile::TempDir) -> Store {
     Store::open(database_path(directory)).expect("open store")
 }
 
-fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
+fn render_evidence(store: &mut Store, approval: &ChatApproval) -> CommandEvidence {
+    let nonce = format!("display_{}", approval.id);
+    store.issue_gate_display(approval.id, &nonce).unwrap();
+    store
+        .mark_gate_displayed(approval.id, &nonce, ts(1))
+        .unwrap();
     let gate = GateView {
         id: approval.id,
         command: approval.command.clone(),
@@ -40,13 +45,14 @@ fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
         expires_in: "10m".into(),
         index: 1,
         total: 1,
+        nonce: nonce.clone(),
     };
     let backend = ratatui::backend::TestBackend::new(120, 24);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     let mut evidence = None;
     terminal
         .draw(|frame| {
-            evidence = draw_gate(
+            evidence = sheeps_chat_proof::render_gate(
                 frame,
                 frame.area(),
                 approval.session_id,
@@ -54,7 +60,41 @@ fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
                 &gate,
                 true,
             )
-            .map(|capability| capability.into_evidence());
+            .map(sheeps_chat_proof::RenderCapability::into_evidence);
+        })
+        .unwrap();
+    evidence.expect("the complete gate fits the test backend")
+}
+
+/// Renders evidence with an arbitrary nonce without recording it in the
+/// store. This mimics a draw made outside the trusted TUI path (e.g. a
+/// `TestBackend` in another crate): the evidence value exists but the store
+/// never issued or marked that nonce.
+fn render_evidence_with_nonce(approval: &ChatApproval, nonce: &str) -> CommandEvidence {
+    let gate = GateView {
+        id: approval.id,
+        command: approval.command.clone(),
+        risk: approval.risk_class.word().to_owned(),
+        reason: approval.reason.clone(),
+        expires_in: "10m".into(),
+        index: 1,
+        total: 1,
+        nonce: nonce.to_owned(),
+    };
+    let backend = ratatui::backend::TestBackend::new(120, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let mut evidence = None;
+    terminal
+        .draw(|frame| {
+            evidence = sheeps_chat_proof::render_gate(
+                frame,
+                frame.area(),
+                approval.session_id,
+                "mimosa",
+                &gate,
+                true,
+            )
+            .map(sheeps_chat_proof::RenderCapability::into_evidence);
         })
         .unwrap();
     evidence.expect("the complete gate fits the test backend")
@@ -384,13 +424,14 @@ fn gate_approval_issues_grant_and_chained_audit() {
         SessionState::Gate
     );
 
+    let evidence = render_evidence(&mut store, &stored);
     let outcome = store
         .approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
                 decided_by: actor(),
-                evidence: render_evidence(&stored),
+                evidence,
                 note: None,
                 decided_at: ts(6),
             },
@@ -427,6 +468,113 @@ fn gate_approval_issues_grant_and_chained_audit() {
         .expect("audit decision");
     assert_eq!(decision.actor_kind, "human");
     assert_eq!(decision.actor_id.as_deref(), Some(actor().as_str()));
+}
+
+#[test]
+fn a_test_backend_draw_without_the_issued_nonce_is_refused() {
+    // Drawing into a TestBackend produces a well-formed CommandEvidence, but
+    // unless the store issued that nonce for the pending gate and the trusted
+    // TUI path marked it displayed, the decision must fail closed.
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let command = ActionCommand::new(
+        ActionKind::Exec,
+        vec!["git".into(), "status".into()],
+        "/repo",
+        Vec::new(),
+    )
+    .unwrap();
+    let approval = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session,
+        None,
+        command,
+        RiskClass::Network,
+        None,
+        "policy-1",
+        ts(2),
+        600_000,
+    )
+    .unwrap();
+    let approval_id = approval.id;
+    let stored = store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(2),
+        )
+        .unwrap();
+
+    // A plausible proof forged with a TestBackend, never issued by the store.
+    let forged = render_evidence_with_nonce(&stored, "forged_nonce");
+    let error = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Flock,
+                decided_by: actor(),
+                evidence: forged,
+                note: None,
+                decided_at: ts(3),
+            },
+            "test-flock",
+        )
+        .unwrap_err();
+    assert!(format!("{error}").contains("nonce"), "{error}");
+    assert_eq!(
+        store.chat_approval(approval_id).unwrap().state,
+        GateState::Pending
+    );
+
+    // Even with the issued nonce, the gate must have been marked displayed by
+    // the trusted path before a decision is accepted.
+    store
+        .issue_gate_display(approval_id, "issued_nonce")
+        .unwrap();
+    let issued_not_marked = render_evidence_with_nonce(&stored, "issued_nonce");
+    let error = store
+        .deny_chat_gate(
+            DenyChatApproval {
+                approval_id,
+                decided_by: actor(),
+                evidence: issued_not_marked,
+                note: None,
+                decided_at: ts(3),
+            },
+            "test-flock",
+        )
+        .unwrap_err();
+    assert!(format!("{error}").contains("display"), "{error}");
+    assert_eq!(
+        store.chat_approval(approval_id).unwrap().state,
+        GateState::Pending
+    );
+
+    // Only after the trusted path marks it displayed is the proof accepted.
+    store
+        .mark_gate_displayed(approval_id, "issued_nonce", ts(3))
+        .unwrap();
+    let marked = render_evidence_with_nonce(&stored, "issued_nonce");
+    store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Flock,
+                decided_by: actor(),
+                evidence: marked,
+                note: None,
+                decided_at: ts(4),
+            },
+            "test-flock",
+        )
+        .unwrap();
+    assert_eq!(
+        store.chat_approval(approval_id).unwrap().state,
+        GateState::Approved
+    );
 }
 
 #[test]
@@ -475,23 +623,25 @@ fn typed_actor_names_cannot_approve_or_deny_a_gate() {
         rustix::process::geteuid().as_raw().wrapping_add(1)
     );
     for typed in ["luis", "human", neighbour_uid.as_str()] {
+        let evidence = render_evidence(&mut store, &stored);
         let approved = store.approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
                 decided_by: typed.to_owned(),
-                evidence: render_evidence(&stored),
+                evidence,
                 note: None,
                 decided_at: ts(6),
             },
             "test-flock",
         );
         assert!(approved.is_err(), "approve accepted typed actor {typed:?}");
+        let evidence = render_evidence(&mut store, &stored);
         let denied = store.deny_chat_gate(
             DenyChatApproval {
                 approval_id,
                 decided_by: typed.to_owned(),
-                evidence: render_evidence(&stored),
+                evidence,
                 note: None,
                 decided_at: ts(6),
             },
@@ -509,13 +659,14 @@ fn typed_actor_names_cannot_approve_or_deny_a_gate() {
     );
 
     // The authenticated uid still decides normally.
+    let evidence = render_evidence(&mut store, &stored);
     let outcome = store
         .approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
                 decided_by: actor(),
-                evidence: render_evidence(&stored),
+                evidence,
                 note: None,
                 decided_at: ts(7),
             },
@@ -558,12 +709,13 @@ fn gate_denied_without_grant_and_gate_expired() {
             ts(2),
         )
         .unwrap();
+    let evidence = render_evidence(&mut store, &stored);
     let denied = store
         .deny_chat_gate(
             DenyChatApproval {
                 approval_id,
                 decided_by: actor(),
-                evidence: render_evidence(&stored),
+                evidence,
                 note: Some("not now".into()),
                 decided_at: ts(3),
             },
@@ -629,32 +781,30 @@ fn grant_does_not_apply_to_changed_command() {
         600_000,
     )
     .unwrap();
-    let evidence = render_evidence(&approval);
-    let outcome = {
-        let approval_id = approval.id;
-        store
-            .request_chat_approval(
-                NewChatApproval {
-                    approval,
-                    flock_id: "test-flock".into(),
-                },
-                ts(2),
-            )
-            .unwrap();
-        store
-            .approve_chat_gate(
-                DecideChatApproval {
-                    approval_id,
-                    scope: DecisionScope::Flock,
-                    decided_by: actor(),
-                    evidence,
-                    note: None,
-                    decided_at: ts(3),
-                },
-                "test-flock",
-            )
-            .unwrap()
-    };
+    let approval_id = approval.id;
+    let stored = store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(2),
+        )
+        .unwrap();
+    let evidence = render_evidence(&mut store, &stored);
+    let outcome = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Flock,
+                decided_by: actor(),
+                evidence,
+                note: None,
+                decided_at: ts(3),
+            },
+            "test-flock",
+        )
+        .unwrap();
     let grant = outcome.grant.unwrap();
     let mut changed = command.clone();
     changed.paths.push("branch:main".into());
@@ -740,9 +890,8 @@ fn grant_is_consumed_once_by_a_turn() {
         600_000,
     )
     .unwrap();
-    let evidence = render_evidence(&approval);
     let approval_id = approval.id;
-    store
+    let stored = store
         .request_chat_approval(
             NewChatApproval {
                 approval,
@@ -751,6 +900,7 @@ fn grant_is_consumed_once_by_a_turn() {
             ts(5),
         )
         .unwrap();
+    let evidence = render_evidence(&mut store, &stored);
     store
         .approve_chat_gate(
             DecideChatApproval {
@@ -789,6 +939,155 @@ fn grant_is_consumed_once_by_a_turn() {
             .active_grants("test-flock", Some(session), ts(8))
             .unwrap()
             .is_empty()
+    );
+}
+
+#[test]
+fn grant_consumption_requires_turn_session_and_flock_to_match() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+
+    // Session A in test-flock, with an open turn and an approved once grant.
+    let session_a = new_session(&mut store, "mimosa", 1);
+    let item_a = submit(&mut store, session_a, "cargo test", 2);
+    store.claim_chat_item(session_a, ts(3)).unwrap().unwrap();
+    let turn_a = turn_for(&mut store, session_a, item_a, 4);
+    let command = ActionCommand::new(
+        ActionKind::Exec,
+        vec!["cargo".into(), "test".into()],
+        "/repo",
+        Vec::new(),
+    )
+    .unwrap();
+    let approval = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session_a,
+        Some(turn_a),
+        command.clone(),
+        RiskClass::Execute,
+        None,
+        "policy-1",
+        ts(5),
+        600_000,
+    )
+    .unwrap();
+    let approval_id = approval.id;
+    let stored = store
+        .request_chat_approval(
+            NewChatApproval {
+                approval,
+                flock_id: "test-flock".into(),
+            },
+            ts(5),
+        )
+        .unwrap();
+    let evidence = render_evidence(&mut store, &stored);
+    store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Once,
+                decided_by: actor(),
+                evidence,
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        )
+        .unwrap();
+
+    // Session B, same flock, with its own open turn.
+    let session_b = new_session(&mut store, "bison", 1);
+    let item_b = submit(&mut store, session_b, "other", 2);
+    store.claim_chat_item(session_b, ts(3)).unwrap().unwrap();
+    let turn_b = turn_for(&mut store, session_b, item_b, 4);
+
+    // A's grant must not be consumable against B's turn, even though the
+    // caller passes session A and the flock is the same.
+    assert!(
+        store
+            .consume_grant_for("test-flock", session_a, &command, turn_b, ts(7))
+            .unwrap()
+            .is_none(),
+        "a turn from another session must not consume the grant"
+    );
+    assert!(
+        store
+            .active_grants_for_turn("test-flock", session_a, turn_b, ts(7))
+            .unwrap()
+            .is_empty(),
+        "active_grants_for_turn must bind the turn to the session"
+    );
+    // The legitimate turn still consumes it.
+    assert!(
+        store
+            .consume_grant_for("test-flock", session_a, &command, turn_a, ts(7))
+            .unwrap()
+            .is_some()
+    );
+
+    // A grant issued in one flock is not visible through another flock, even
+    // with a session and turn that both belong to that other flock.
+    let other_session = SessionId::from_ulid(Ulid::new());
+    store
+        .create_chat_session(NewChatSession {
+            id: other_session,
+            flock_id: "other-flock".into(),
+            bot_id: "other".into(),
+            title: "other flock".into(),
+            adapter_id: "fake".into(),
+            created_at: ts(1),
+        })
+        .unwrap();
+    let other_item = submit(&mut store, other_session, "task", 2);
+    store
+        .claim_chat_item(other_session, ts(3))
+        .unwrap()
+        .unwrap();
+    let other_turn = turn_for(&mut store, other_session, other_item, 4);
+    // Approve another grant, this time in test-flock but consumed via other-flock.
+    let approval2 = ChatApproval::request(
+        ChatApprovalId::from_ulid(Ulid::new()),
+        session_a,
+        Some(turn_a),
+        command.clone(),
+        RiskClass::Execute,
+        None,
+        "policy-1",
+        ts(5),
+        600_000,
+    )
+    .unwrap();
+    let approval2_id = approval2.id;
+    let stored2 = store
+        .request_chat_approval(
+            NewChatApproval {
+                approval: approval2,
+                flock_id: "test-flock".into(),
+            },
+            ts(5),
+        )
+        .unwrap();
+    let evidence2 = render_evidence(&mut store, &stored2);
+    store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id: approval2_id,
+                scope: DecisionScope::Once,
+                decided_by: actor(),
+                evidence: evidence2,
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        )
+        .unwrap();
+    assert!(
+        store
+            .consume_grant_for("other-flock", other_session, &command, other_turn, ts(7))
+            .unwrap()
+            .is_none(),
+        "a flock mismatch must not consume the grant"
     );
 }
 
@@ -934,7 +1233,7 @@ fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
     let turn = turn_for(&mut store, session, item, 4);
     let (approval_id, command) = turn_approval(&mut store, session, turn, 5);
     let stored = store.chat_approval(approval_id).unwrap();
-    let evidence = render_evidence(&stored);
+    let evidence = render_evidence(&mut store, &stored);
     let outcome = store
         .approve_chat_gate(
             DecideChatApproval {
@@ -991,13 +1290,14 @@ fn once_grant_cannot_outlive_its_turn() {
     let first_turn = turn_for(&mut store, session, first_item, 4);
     let (approval_id, command) = turn_approval(&mut store, session, first_turn, 5);
     let stored = store.chat_approval(approval_id).unwrap();
+    let render_proof = render_evidence(&mut store, &stored);
     let outcome = store
         .approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
                 decided_by: actor(),
-                evidence: render_evidence(&stored),
+                evidence: render_proof,
                 note: None,
                 decided_at: ts(6),
             },

@@ -15,5 +15,6 @@ fn main() {
     let _ = RenderCapability {
         approval_id,
         command,
+        nonce: "forged".into(),
     };
 }

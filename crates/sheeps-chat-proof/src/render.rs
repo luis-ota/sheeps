@@ -1,11 +1,16 @@
 //! Ratatui rendering boundary — the only producer of `RenderCapability`.
 //!
 //! Everything in this module is behind the `render` feature, so the evidence
-//! types stay usable without a UI dependency. `draw_gate` is the trusted
-//! boundary: it draws the complete gate and returns a capability only when
-//! every covered line fits on screen. `RenderCapability` has private fields
-//! and no constructor, so it cannot be forged; consuming it is the sole path
-//! to `CommandEvidence`.
+//! types stay usable without a UI dependency. `render_gate` draws the complete
+//! gate and returns a capability only when every covered line fits on screen.
+//! `RenderCapability` has private fields and no public constructor, so it
+//! cannot be forged; consuming it is the sole path to `CommandEvidence`.
+//!
+//! This is not a sandbox boundary: any code in the same process can call this
+//! function. What makes the proof meaningful is that only the `sheeps` binary's
+//! in-process TUI render path is allowed to turn a capability into evidence and
+//! mark the gate displayed in the store. Code drawing into a `TestBackend`
+//! outside that path produces a capability whose nonce the store will refuse.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -31,9 +36,9 @@ fn muted(plain: bool) -> Style {
 }
 
 /// Draws the gate from exactly the lines the fit check uses and returns the
-/// render capability only when all of them were drawn whole.
-#[cfg(feature = "render")]
-pub fn draw_gate(
+/// render capability only when all of them were drawn whole. The capability
+/// carries the nonce of the displayed gate, minted by the coordinator.
+pub fn render_gate(
     frame: &mut ratatui::Frame<'_>,
     area: ratatui::layout::Rect,
     session: SessionId,
@@ -87,6 +92,7 @@ pub fn draw_gate(
     fits.then(|| RenderCapability {
         approval_id: gate.id,
         command: gate.command.clone(),
+        nonce: gate.nonce.clone(),
     })
 }
 
@@ -100,7 +106,7 @@ mod tests {
     use sheeps_core::time::Timestamp;
     use ulid::Ulid;
 
-    fn gate() -> GateView {
+    fn gate(nonce: &str) -> GateView {
         let mut command = ActionCommand::new(
             ActionKind::Exec,
             vec!["/usr/bin/cat".into(), "file".into()],
@@ -117,6 +123,7 @@ mod tests {
             expires_in: "1m".into(),
             index: 1,
             total: 1,
+            nonce: nonce.to_owned(),
         }
     }
 
@@ -126,7 +133,9 @@ mod tests {
         let mut evidence = None;
         terminal
             .draw(|frame| {
-                evidence = draw_gate(
+                // The binary TUI is the only place that converts a capability
+                // into evidence; this test mimics that in-process conversion.
+                evidence = render_gate(
                     frame,
                     frame.area(),
                     SessionId::from_ulid(Ulid::new()),
@@ -150,15 +159,27 @@ mod tests {
     #[test]
     fn exact_render_covers_all_fields_and_requires_a_real_draw() {
         let source = include_str!("render.rs");
-        assert!(source.contains("fn draw_gate("));
+        assert!(source.contains("fn render_gate("));
         // The render capability is created only here, from a drawn frame.
         assert!(source.contains("fits.then(|| RenderCapability {"));
 
-        let (evidence, text) = render(&gate());
+        let (evidence, text) = render(&gate("shown_test"));
         assert!(text.contains("env: DEPLOY_ENV"));
         assert!(text.contains("touches: file:inside/a"));
         assert!(text.contains("kind: exec"));
         assert!(evidence.is_some());
+        assert_eq!(evidence.unwrap().nonce(), "shown_test");
+    }
+
+    #[test]
+    fn a_test_backend_draw_cannot_forge_a_store_accepted_proof() {
+        // Drawing outside the binary TUI path can still produce an evidence
+        // value, but its nonce is not recorded by the store. The store refuses
+        // it unless the nonce belongs to a pending gate marked displayed.
+        let (evidence, _) = render(&gate("forged_nonce"));
+        let evidence = evidence.expect("a TestBackend draw can build a capability");
+        assert_eq!(evidence.nonce(), "forged_nonce");
+        // The store-side refusal is proven in sheeps-store/tests/chat.rs.
     }
 
     #[test]
@@ -169,7 +190,7 @@ mod tests {
             |g: &mut GateView| g.command.env_refs = vec!["E".repeat(120)],
             |g: &mut GateView| g.command.cwd = "/".repeat(60),
         ] {
-            let mut gate = gate();
+            let mut gate = gate("shown_test");
             mutate(&mut gate);
             let (evidence, _) = render(&gate);
             assert!(
@@ -181,7 +202,7 @@ mod tests {
 
     #[test]
     fn changing_a_covered_field_invalidates_the_proof() {
-        let gate = gate();
+        let gate = gate("shown_test");
         let (evidence, _) = render(&gate);
         let evidence = evidence.unwrap();
         let mut changed = gate.command.clone();
