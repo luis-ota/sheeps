@@ -156,13 +156,11 @@ fn path_ref_value(raw: &str) -> Option<&str> {
     looks_like_path(value).then_some(value)
 }
 
+/// Anything that is not a flag can name a file: a bare name such as `link`
+/// is resolved too, because a bare symlink can point outside the root just
+/// like a path with slashes. Missing names resolve lexically inside the root.
 fn looks_like_path(value: &str) -> bool {
-    value.starts_with('/')
-        || value == "."
-        || value == ".."
-        || value.starts_with("./")
-        || value.starts_with("../")
-        || value.contains('/')
+    !value.is_empty() && !value.starts_with('-')
 }
 
 /// Resolves `raw` against `base`, following symlinks in every existing
@@ -376,22 +374,70 @@ fn literal_risk(argv: &[String]) -> RiskClass {
     derived
 }
 
+/// What the option scan could prove about an inline `-c` command.
+enum ShellInvocation<'a> {
+    /// These arguments start no inline command.
+    None,
+    /// The exact script that `-c` received.
+    Inline(&'a str),
+    /// A `-c` flag is present but its operand is missing or unparseable, so
+    /// the command cannot be certified as anything less than always gated.
+    Ambiguous,
+}
+
+/// Short shell options that take the next argument as their operand. Reading
+/// them as flags would let `bash -O extglob -c ...` hide the inline script.
+const SHELL_OPERAND_OPTIONS: &[char] = &['O', 'o'];
+/// Long shell options that take the next argument as their operand.
+const SHELL_LONG_OPERAND_OPTIONS: &[&str] = &["--rcfile", "--init-file"];
+
 /// Finds a shell `-c` command string in the arguments that follow a program.
-fn shell_command(args: &[String]) -> Option<&str> {
-    let mut arguments = args.iter();
-    while let Some(argument) = arguments.next() {
-        if argument == "--" {
-            return None;
+///
+/// Option operands are consumed instead of being mistaken for a script file,
+/// so `bash -O extglob -c 'rm -rf /'` is judged by `rm -rf /`. A `-c` without
+/// an operand is reported as ambiguous and treated as always gated.
+fn shell_command(args: &[String]) -> ShellInvocation<'_> {
+    let mut index = 0;
+    while index < args.len() {
+        let argument = &args[index];
+        if argument == "--" || argument == "-" {
+            return ShellInvocation::None;
         }
-        let Some(flags) = argument.strip_prefix('-') else {
+        if argument.starts_with("--") {
+            index += if SHELL_LONG_OPERAND_OPTIONS.contains(&argument.as_str()) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        let Some(flags) = argument
+            .strip_prefix('-')
+            .or_else(|| argument.strip_prefix('+'))
+        else {
             // First operand is a script file, not an inline command.
-            return None;
+            return ShellInvocation::None;
         };
-        if !argument.starts_with("--") && flags.contains('c') {
-            return arguments.next().map(String::as_str);
+        for (position, flag) in flags.char_indices() {
+            if flag == 'c' {
+                return match args.get(index + 1) {
+                    Some(script) => ShellInvocation::Inline(script),
+                    None => ShellInvocation::Ambiguous,
+                };
+            }
+            if SHELL_OPERAND_OPTIONS.contains(&flag) {
+                // The operands are attached to the option (`-Oextglob`) or are
+                // the next argument (`-O extglob`); either way the scan must
+                // skip them and keep looking for `-c`.
+                if position + flag.len_utf8() == flags.len() {
+                    index += 1;
+                }
+                break;
+            }
         }
+        index += 1;
     }
-    None
+    ShellInvocation::None
 }
 
 /// Risk of an inline shell script. It is split conservatively, so a quoted
@@ -426,8 +472,12 @@ pub fn derive_risk(argv: &[String], declared: RiskClass) -> RiskClass {
         if !SHELL_PROGRAMS.contains(&program_name(token)) {
             continue;
         }
-        if let Some(script) = shell_command(&argv[index + 1..]) {
-            derived = derived.max(script_risk(script));
+        match shell_command(&argv[index + 1..]) {
+            ShellInvocation::Inline(script) => derived = derived.max(script_risk(script)),
+            // A shell that asked for `-c` but whose script cannot be isolated
+            // is never reusable: the payload is unknown.
+            ShellInvocation::Ambiguous => derived = derived.max(RiskClass::Destructive),
+            ShellInvocation::None => {}
         }
     }
     derived.max(declared)
@@ -637,6 +687,16 @@ mod tests {
             "an argv path through a symlink must be resolved"
         );
         assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "link"])),
+            FenceVerdict::Outside,
+            "a bare name must be resolved as a possible path"
+        );
+        assert_eq!(
+            fence.check(&exec_in(root.path(), &["cat", "link/file"])),
+            FenceVerdict::Outside,
+            "a bare name in front of a missing suffix must still resolve"
+        );
+        assert_eq!(
             fence.check(&exec_in(root.path(), &["cat", "inside/file"])),
             FenceVerdict::Inside
         );
@@ -656,6 +716,18 @@ mod tests {
         let mut paths = exec_in(root.path(), &["true"]);
         paths.paths = vec!["file:/etc/passwd".into()];
         assert_eq!(fence.check(&paths), FenceVerdict::Outside);
+        paths.paths = vec!["link".into()];
+        assert_eq!(
+            fence.check(&paths),
+            FenceVerdict::Outside,
+            "a path ref without a slash must be resolved"
+        );
+        paths.paths = vec!["file:link".into()];
+        assert_eq!(
+            fence.check(&paths),
+            FenceVerdict::Outside,
+            "a typed path ref without a slash must be resolved"
+        );
         paths.paths = vec!["branch:fix/retry".into(), "file:inside/x".into()];
         assert_eq!(
             fence.check(&paths),
@@ -799,6 +871,13 @@ mod tests {
             argv(&["sudo", "bash", "-c", "rm -rf /tmp/pasture"]),
             argv(&["env", "-i", "PATH=/bin", "bash", "-c", "rm -rf /"]),
             argv(&["bash", "-lc", "chmod 777 /etc/shadow"]),
+            // Option operands must not hide the inline script.
+            argv(&["bash", "-O", "extglob", "-c", "rm -rf /tmp/pasture"]),
+            argv(&["bash", "+O", "extglob", "-c", "rm -rf /tmp/pasture"]),
+            argv(&["zsh", "-o", "extendedglob", "-c", "git push origin main"]),
+            argv(&["bash", "--norc", "-c", "chmod 777 /etc/shadow"]),
+            // A `-c` without its operand cannot be certified.
+            argv(&["bash", "-c"]),
         ] {
             assert_eq!(
                 derive_risk(&argv, RiskClass::Read),
@@ -808,6 +887,13 @@ mod tests {
         }
         assert_eq!(
             derive_risk(&argv(&["bash", "-c", "cargo test"]), RiskClass::Read),
+            RiskClass::Execute
+        );
+        assert_eq!(
+            derive_risk(
+                &argv(&["bash", "-O", "extglob", "-c", "cargo test"]),
+                RiskClass::Read
+            ),
             RiskClass::Execute
         );
         assert_eq!(

@@ -532,3 +532,6 @@ impl ChatCoordinator {
         &self.role
     }
 }
+
+#[cfg(test)]
+mod tests;

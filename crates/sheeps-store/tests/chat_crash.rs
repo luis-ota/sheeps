@@ -140,7 +140,7 @@ fn death_after_claim_becomes_unknown_without_resend() {
     );
     assert!(store.claim_chat_item(session, ts(11)).unwrap().is_none());
     let page = store.chat_timeline(session, 0, 10).unwrap();
-    assert_eq!(page.messages.len(), 1, "a mensagem aceita nunca se perde");
+    assert_eq!(page.messages.len(), 1, "an accepted message is never lost");
 }
 
 #[test]

@@ -198,6 +198,44 @@ impl Store {
         // Gates of turns closed in an earlier boot can still be pending when
         // this sweep starts; cancel them so nothing decidable outlives its turn.
         super::chat_gates::cancel_orphaned_turn_gates(&transaction, now)?;
+        // A lost terminal is not provable across a restart either. Reset the
+        // stale `disconnected` fact to `unknown` so the health sweep can
+        // confirm the adapter and dispatch can call `ensure_terminal` again.
+        // Otherwise a single lost terminal would absorb the session forever.
+        let mut disconnected: Vec<String> = Vec::new();
+        {
+            let mut statement = transaction
+                .prepare("SELECT id FROM chat_sessions WHERE connection = 'disconnected'")
+                .map_err(StoreError::from_sqlite)?;
+            let mut rows = statement.query([]).map_err(StoreError::from_sqlite)?;
+            while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+                disconnected.push(row.get(0)?);
+            }
+        }
+        for raw_session in disconnected {
+            let session = parse_session(&raw_session)?;
+            transaction.execute(
+                "UPDATE chat_sessions SET connection = 'unknown', updated_at_ms = ?2
+                 WHERE id = ?1",
+                rusqlite::params![session.to_string(), ms(now)],
+            )?;
+            refresh_state(&transaction, session, now)?;
+            append_audit(
+                &transaction,
+                format!("aud_{}", Ulid::new()),
+                now,
+                "system",
+                None,
+                "session.connection_reset",
+                &serde_json::json!({
+                    "session_id": session.to_string(),
+                    "from": "disconnected",
+                    "to": "unknown",
+                    "reason": "boot reconcile",
+                }),
+            )?;
+            report.sessions_touched += 1;
+        }
         transaction.commit()?;
         Ok(report)
     }

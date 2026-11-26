@@ -20,10 +20,12 @@ impl ChatCoordinator {
             AdapterHealth::Ready { .. } => {
                 self.notice = None;
                 for session in sessions {
-                    // Adapter readiness only clears an unconfirmable state. A
-                    // session marked disconnected lost its terminal, and only a
-                    // successful dispatch can prove a new one exists.
-                    if session.connection == ChatConnection::Unknown {
+                    // Readiness proves the adapter is reachable, not that the
+                    // old terminal survived. Clearing `disconnected` lets the
+                    // next dispatch call `ensure_terminal`, which either reuses
+                    // a live terminal or creates a new one before writing.
+                    // Without this, a lost terminal would absorb the session.
+                    if session.connection != ChatConnection::Ok {
                         let _ = self
                             .store
                             .set_chat_connection(session.id, ChatConnection::Ok, now);
