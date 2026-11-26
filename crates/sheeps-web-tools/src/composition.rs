@@ -331,10 +331,13 @@ impl WebToolsComposition {
     }
 
     fn ensure_execution(&self, principal: &Principal) -> ToolResult<()> {
-        if principal.bot_id != self.execution.principal.bot_id
-            || principal.run_id != self.execution.principal.run_id
-            || principal.workspace_id != self.execution.principal.workspace_id
-            || !same_web_grant(&principal.web, &self.execution.principal.web)
+        let expected = &self.execution.principal;
+        // The binding digest covers web and search taint and both effective
+        // grants, so any divergence in the execution identity is refused here.
+        if principal.bot_id != expected.bot_id
+            || principal.run_id != expected.run_id
+            || principal.workspace_id != expected.workspace_id
+            || execution_binding_digest(principal) != execution_binding_digest(expected)
         {
             return Err(ToolError::Scope);
         }
@@ -439,7 +442,10 @@ impl CompositionBuilder {
         self
     }
 
-    /// Inject the live web-cell egress verifier.
+    /// Test-only seam. Production composition always verifies the live cell
+    /// with [`crate::egress::ProxyEgressVerifier`]; no caller can substitute
+    /// an accepting verifier outside test builds.
+    #[cfg(test)]
     pub fn egress_verifier(mut self, egress: Arc<dyn EgressVerifier>) -> Self {
         self.egress = Some(egress);
         self
@@ -513,7 +519,10 @@ impl CompositionBuilder {
             .resolver
             .ok_or(ToolError::InvalidRequest("composition.resolver"))?;
         let notifier = self.notifier.ok_or(ToolError::Notification)?;
-        let egress = self.egress.ok_or(ToolError::EgressCellUnverified)?;
+        let egress: Arc<dyn EgressVerifier> = match self.egress {
+            Some(egress) => egress,
+            None => Arc::new(crate::egress::ProxyEgressVerifier),
+        };
         let proof = self.proof.ok_or(ToolError::EgressCellUnverified)?;
         let grant = self.grant.ok_or(ToolError::EgressDenied)?;
         let principal = self.principal.ok_or(ToolError::Scope)?;
@@ -563,28 +572,83 @@ fn same_web_grant(left: &WebGrant, right: &WebGrant) -> bool {
         && left.version == right.version
 }
 
-/// Stable digest the egress-cell proof must carry for this exact caller and
-/// effective web grant.
+/// Stable digest the egress-cell proof must carry for this exact caller: the
+/// bot, run and workspace identity, both taints, and both effective grants.
+/// Every field is encoded explicitly; no serializer or fallback constant runs.
 pub fn execution_binding_digest(principal: &Principal) -> ContentHash {
-    let grant = &principal.web;
-    ContentHash::compute_json(&serde_json::json!({
-        "bot_id": format!("{:?}", principal.bot_id),
-        "run_id": format!("{:?}", principal.run_id),
-        "workspace_id": principal.workspace_id,
-        "tools": grant.tools.iter().map(|tool| format!("{tool:?}")).collect::<Vec<_>>(),
-        "max_class": format!("{:?}", grant.max_class),
-        "origins": grant.origins,
-        "allow_http": grant.allow_http,
-        "max_pages_per_run": grant.max_pages_per_run,
-        "max_batch_urls": grant.max_batch_urls,
-        "max_crawl_pages": grant.max_crawl_pages,
-        "max_crawl_depth": grant.max_crawl_depth,
-        "max_inline_bytes": grant.max_inline_bytes,
-        "max_artifact_bytes": grant.max_artifact_bytes,
-        "max_requests_per_minute": grant.max_requests_per_minute,
-        "version": grant.version,
-    }))
-    .unwrap_or_else(|_| ContentHash::compute_bytes(b"invalid-execution-binding"))
+    let web = &principal.web;
+    let search = &principal.search;
+    let mut canonical = crate::canonical::Canonical::new("sheeps-web-tools/execution-binding/v2");
+    canonical
+        .text("bot_id", &principal.bot_id.to_string())
+        .text("run_id", &principal.run_id.to_string())
+        .text("workspace_id", &principal.workspace_id)
+        .text("web_taint", &format!("{:?}", principal.web_taint))
+        .text("search_taint", &format!("{:?}", principal.search_taint))
+        .list(
+            "web.tools",
+            web.tools.iter().map(|tool| format!("{tool:?}")).collect(),
+        )
+        .text("web.max_class", &format!("{:?}", web.max_class))
+        .list("web.origins", web.origins.iter().cloned().collect())
+        .text("web.allow_http", &web.allow_http.to_string())
+        .text("web.max_pages_per_run", &web.max_pages_per_run.to_string())
+        .text("web.max_batch_urls", &web.max_batch_urls.to_string())
+        .text("web.max_crawl_pages", &web.max_crawl_pages.to_string())
+        .text("web.max_crawl_depth", &web.max_crawl_depth.to_string())
+        .text("web.max_inline_bytes", &web.max_inline_bytes.to_string())
+        .text(
+            "web.max_artifact_bytes",
+            &web.max_artifact_bytes.to_string(),
+        )
+        .text(
+            "web.max_requests_per_minute",
+            &web.max_requests_per_minute.to_string(),
+        )
+        .text("web.version", &web.version.to_string())
+        .list(
+            "search.tools",
+            search
+                .tools
+                .iter()
+                .map(|tool| format!("{tool:?}"))
+                .collect(),
+        )
+        .text("search.max_class", &format!("{:?}", search.max_class))
+        .text("search.region", &format!("{:?}", search.region))
+        .text("search.data_class", &format!("{:?}", search.data_class))
+        .text(
+            "search.run_budget_micros",
+            &search.run_budget_micros.to_string(),
+        )
+        .text(
+            "search.deep_run_budget_micros",
+            &search.deep_run_budget_micros.to_string(),
+        )
+        .text(
+            "search.daily_budget_micros",
+            &search.daily_budget_micros.to_string(),
+        )
+        .text(
+            "search.max_queries_per_run",
+            &search.max_queries_per_run.to_string(),
+        )
+        .text(
+            "search.max_deep_calls_per_run",
+            &search.max_deep_calls_per_run.to_string(),
+        )
+        .text("search.max_results", &search.max_results.to_string())
+        .text(
+            "search.allow_wildcard_domains",
+            &search.allow_wildcard_domains.to_string(),
+        )
+        .text(
+            "search.allow_auto_degrade",
+            &search.allow_auto_degrade.to_string(),
+        )
+        .text("search.allow_stale", &search.allow_stale.to_string())
+        .text("search.version", &search.version.to_string());
+    canonical.finish()
 }
 
 struct Sealed {

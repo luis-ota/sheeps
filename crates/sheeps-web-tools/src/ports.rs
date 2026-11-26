@@ -100,14 +100,14 @@ impl EgressProof {
 
     /// Digest recorded in audit; never exposes the proof values themselves.
     pub fn digest(&self) -> ContentHash {
-        ContentHash::compute_json(&(
-            &self.netns,
-            &self.proxy,
-            self.cell_digest,
-            self.allowlist_digest,
-            self.execution_digest,
-        ))
-        .unwrap_or(self.cell_digest)
+        let mut canonical = crate::canonical::Canonical::new("sheeps-web-tools/egress-proof/v1");
+        canonical
+            .text("netns", &self.netns)
+            .text("proxy", &self.proxy)
+            .text("cell", &self.cell_digest.to_string())
+            .text("allowlist", &self.allowlist_digest.to_string())
+            .text("execution", &self.execution_digest.to_string());
+        canonical.finish()
     }
 }
 

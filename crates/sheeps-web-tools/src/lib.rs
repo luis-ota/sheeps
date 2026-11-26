@@ -30,6 +30,7 @@ pub mod artifact;
 pub mod audit;
 pub mod authorization;
 pub mod budget;
+mod canonical;
 pub mod class;
 pub mod clock;
 pub mod composition;

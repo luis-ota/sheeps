@@ -8,7 +8,7 @@ use sheeps_core::ids::{BotId, RunId};
 use ulid::Ulid;
 
 use super::*;
-use crate::authorization::{Principal, RequestMeta, ToolCall};
+use crate::authorization::{ContentTaint, Principal, RequestMeta, SearchGrant, ToolCall};
 use crate::clock::SystemClock;
 use crate::egress::{Dialer, EgressProxy, ProxyEgressVerifier, UpstreamStream};
 use crate::web::SystemResolver;
@@ -293,12 +293,11 @@ fn each_missing_dependency_and_volatile_store_fails_closed() {
         WebToolsComposition::new(b).unwrap_err(),
         ToolError::Notification
     );
+    // No injected verifier selects the production ProxyEgressVerifier, which
+    // checks the live proxy on every dispatch, so construction still succeeds.
     let mut b = full_builder(dir);
     b.egress = None;
-    assert_eq!(
-        WebToolsComposition::new(b).unwrap_err(),
-        ToolError::EgressCellUnverified
-    );
+    assert!(WebToolsComposition::new(b).is_ok());
     let mut b = full_builder(dir);
     b.proof = None;
     assert_eq!(
@@ -417,6 +416,118 @@ fn durable_audit_rejects_sqlite_memory_and_uri_paths() {
     ] {
         assert!(DurableAudit::open(path).is_err());
     }
+}
+
+#[test]
+fn execution_binding_covers_taint_and_search_grant() {
+    let base = execution_principal(
+        WebGrant::empty()
+            .tools([crate::class::WebTool::Read])
+            .allow_origin("https://example.com"),
+    );
+    let digest = execution_binding_digest(&base);
+    assert!(
+        digest
+            != execution_binding_digest(&base.clone().with_web_taint(ContentTaint::Authenticated))
+    );
+    assert!(
+        digest
+            != execution_binding_digest(
+                &base.clone().with_search_taint(ContentTaint::Authenticated)
+            )
+    );
+    assert!(
+        digest
+            != execution_binding_digest(&base.clone().with_search_grant(SearchGrant {
+                max_results: 9,
+                ..SearchGrant::empty()
+            }))
+    );
+}
+
+#[tokio::test]
+async fn divergent_taint_or_search_grant_is_rejected_before_dispatch() {
+    let directory = private_tempdir();
+    let grant = WebGrant::empty()
+        .tools([crate::class::WebTool::Read])
+        .allow_origin("https://example.com");
+    let principal = execution_principal(grant.clone());
+    let allowlist = OriginAllowlist::from_grant(&grant).unwrap();
+    let spies = Arc::new(DispatchSpies::default());
+    let (endpoint, proxy_task) = serve_proxy(
+        allowlist.clone(),
+        execution_binding_digest(&principal),
+        Arc::clone(&spies),
+    )
+    .await;
+    let proof = EgressProof::new("web-cell", endpoint, cell())
+        .unwrap()
+        .with_binding(allowlist.digest(), execution_binding_digest(&principal));
+    let provider = mock_redirect_provider().await;
+    let mut composition = WebToolsComposition::new(
+        full_builder(directory.path())
+            .grant(grant.clone())
+            .principal(principal.clone())
+            .resolver(Arc::new(SpyResolver(Arc::clone(&spies))))
+            .egress_verifier(Arc::new(ObservedProxyVerifier(Arc::clone(&spies))))
+            .egress_proof(proof)
+            .firecrawl_endpoint(provider.uri()),
+    )
+    .unwrap();
+    let read = || ToolCall {
+        name: "web.read".into(),
+        arguments: json!({"url": "https://example.com/"}),
+    };
+    let search = || ToolCall {
+        name: "search.query".into(),
+        arguments: json!({"query": "public research"}),
+    };
+
+    // Web taint diverges: refused by ensure_execution before the gateway's
+    // own taint check, so no resolver, verifier, dialer or provider runs.
+    let web_tainted = principal
+        .clone()
+        .with_web_taint(ContentTaint::Authenticated);
+    assert_eq!(
+        composition
+            .invoke(&web_tainted, read(), RequestMeta::default())
+            .await
+            .unwrap_err(),
+        ToolError::Scope
+    );
+    // Search grant and search taint diverge together.
+    let search_divergent = principal
+        .clone()
+        .with_search_grant(SearchGrant {
+            max_results: 9,
+            ..SearchGrant::empty()
+        })
+        .with_search_taint(ContentTaint::Authenticated);
+    assert_eq!(
+        composition
+            .invoke(&search_divergent, search(), RequestMeta::default())
+            .await
+            .unwrap_err(),
+        ToolError::Scope
+    );
+    // Search taint alone diverges.
+    let search_taint_only = principal
+        .clone()
+        .with_search_taint(ContentTaint::Authenticated);
+    assert_eq!(
+        composition
+            .invoke(&search_taint_only, search(), RequestMeta::default())
+            .await
+            .unwrap_err(),
+        ToolError::Scope
+    );
+
+    assert_eq!(spies.verifier.load(Ordering::SeqCst), 0);
+    assert_eq!(spies.resolver.load(Ordering::SeqCst), 0);
+    assert_eq!(spies.connect_verifier.load(Ordering::SeqCst), 0);
+    assert_eq!(spies.dialer.load(Ordering::SeqCst), 0);
+    assert!(provider.received_requests().await.unwrap().is_empty());
+    proxy_task.abort();
 }
 
 #[tokio::test]

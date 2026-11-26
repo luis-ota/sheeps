@@ -524,7 +524,7 @@ here.
 | `egress_verifier` | `ProxyEgressVerifier` (or operator verifier) | `E_WEB_CELL` |
 | `proof` | `EgressProof` with loopback proxy, cell, allowlist, and execution-binding digests | `E_WEB_CELL` |
 | `grant` | effective run `WebGrant` | `E_EGRESS_DENIED` |
-| `principal` | exact bot/run/workspace and effective grants for this execution | `E_SCOPE` |
+| `principal` | exact bot/run/workspace, web and search taints, and effective web and search grants for this execution | `E_SCOPE` |
 | `cell_digest` | digest advertised by the proxy | `E_WEB_CELL` |
 | `exa_region` | `SearchRegion::Us` / `::Eu` | `E_INVALID_REQUEST` |
 | `firecrawl_endpoint` | loopback Firecrawl Local endpoint | `E_INVALID_REQUEST` |
@@ -550,10 +550,16 @@ hard caps, not in-memory stores, and default to version `1` and
   netns, proxy URL, or cell digest; no key or token is written to logs, audit
   rows, or the database.
 - The proof's `cell_digest`, exact canonical-origin allowlist digest, and
-  bot/run/workspace plus effective-web-grant execution digest must match both
-  the composition inputs and values reported by the live proxy health check.
-  A broader proxy cannot be substituted using a matching cell digest alone;
-  any mismatch is `E_WEB_CELL` before gateway dispatch.
+  execution digest must match both the composition inputs and values reported
+  by the live proxy health check. The execution digest covers the bot, run and
+  workspace identity, the web and search taints, and the complete effective
+  `WebGrant` and `SearchGrant`; it is built from explicit length-prefixed
+  fields, so it cannot fail or collapse to a shared constant. A broader proxy
+  cannot be substituted using a matching cell digest alone; any mismatch is
+  `E_WEB_CELL` before gateway dispatch.
+- Production composition always verifies the live cell with
+  `ProxyEgressVerifier`. The verifier injection seam exists only in test
+  builds, so no caller can substitute an accepting verifier in production.
 - `ExaClient::new` pins `api.exa.ai` or `api.eu.exa.ai` from `exa_region`;
   `FirecrawlClient::new` refuses a non-loopback endpoint. Region, cloud
   fallback, DLP, taint, and SSRF checks remain in the gateway and adapters;
@@ -577,11 +583,13 @@ effective WebGrant + bound bot/run/workspace identity
 ```
 
 A proxy instance belongs to one grant and one execution binding. Composition
-also binds the expected bot, run, workspace, and complete effective `WebGrant`
-from its `Principal`, and exposes no API for substituting a proxy grant. Its
-`invoke` rejects any identity or grant divergence
-before gateway invocation, DNS resolution, audit-side effect, or provider
-dispatch. In particular, reducing a principal's grant cannot leave a wider
+also binds the expected bot, run, workspace, web and search taints, and the
+complete effective `WebGrant` and `SearchGrant` from its `Principal`, and
+exposes no API for substituting a proxy grant. Its `invoke` rejects any
+identity, taint, or grant divergence before gateway invocation, DNS resolution,
+audit-side effect, or provider dispatch. A `Principal` with the same identity
+and grants but `web_taint=Authenticated` or a divergent search grant or
+`search_taint` is refused with `E_SCOPE` and never reaches the gateway. In particular, reducing a principal's grant cannot leave a wider
 proxy usable through the composed invocation path. A cell serving concurrent
 runs needs one composition, grant-bound proxy, and matching proof per run. The
 gateway verifies the live cell identity on each dispatch and the proxy checks

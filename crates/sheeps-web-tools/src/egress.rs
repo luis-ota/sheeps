@@ -86,8 +86,10 @@ impl OriginAllowlist {
 
     /// Stable digest of the exact canonical origins served by this proxy.
     pub fn digest(&self) -> ContentHash {
-        ContentHash::compute_json(&self.origins)
-            .unwrap_or_else(|_| ContentHash::compute_bytes(b"invalid-allowlist"))
+        let mut canonical =
+            crate::canonical::Canonical::new("sheeps-web-tools/origin-allowlist/v1");
+        canonical.list("origins", self.origins.iter().cloned().collect());
+        canonical.finish()
     }
 }
 
