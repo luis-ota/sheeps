@@ -64,12 +64,17 @@ pub struct JobStatus {
     pub pages: Vec<ScrapeResponse>,
 }
 
+/// Only responses explicitly labelled with this source are local. Any other
+/// `source` value is treated as a cloud fallback.
+const DEFAULT_LOCAL_SOURCE: &str = "local";
+
 /// Firecrawl Local client with a private local token.
 pub struct FirecrawlClient {
     endpoint: String,
     token: SecretString,
     transport: Arc<dyn HttpTransport>,
     timeout: Duration,
+    local_source: String,
 }
 
 impl FirecrawlClient {
@@ -123,7 +128,23 @@ impl FirecrawlClient {
             token,
             transport,
             timeout,
+            local_source: DEFAULT_LOCAL_SOURCE.to_owned(),
         })
+    }
+
+    /// Configure the exact `source` label this cell's local engine reports.
+    /// Every other source value is refused as a cloud fallback.
+    pub fn with_local_source(mut self, label: impl Into<String>) -> ToolResult<Self> {
+        let label = label.into();
+        if label.is_empty()
+            || label.len() > 64
+            || label.chars().any(char::is_control)
+            || label.trim() != label
+        {
+            return Err(ToolError::InvalidRequest("local_source"));
+        }
+        self.local_source = label;
+        Ok(self)
     }
 
     /// Scrape one public URL as fixed local formats.
@@ -327,7 +348,7 @@ impl FirecrawlClient {
                 ToolError::HttpTimeout => ToolError::WebUnavailable,
                 other => other,
             })?;
-        ensure_local(&response)?;
+        ensure_local(&response, &self.local_source)?;
         if response.status == 401 || response.status == 403 {
             return Err(ToolError::WebUnavailable);
         }
@@ -350,35 +371,58 @@ fn parse_response<T: serde::de::DeserializeOwned>(
     response.json()
 }
 
-fn ensure_local(response: &crate::http::HttpResponse) -> ToolResult<()> {
+fn ensure_local(response: &crate::http::HttpResponse, local_source: &str) -> ToolResult<()> {
+    // A header is authoritative even for an empty body: the engine may signal
+    // its cloud fallback without returning a document.
+    if response
+        .header("x-firecrawl-cloud")
+        .is_some_and(|value| !is_off_header(value))
+    {
+        return Err(ToolError::CloudFallback);
+    }
+    if response
+        .header("x-firecrawl-source")
+        .is_some_and(|value| !value.trim().eq_ignore_ascii_case(local_source))
+    {
+        return Err(ToolError::CloudFallback);
+    }
     if response.body.is_empty() {
         return Ok(());
     }
     let value: Value = serde_json::from_slice(&response.body).map_err(|_| ToolError::Http)?;
-    if contains_cloud_source(&value) {
+    if contains_cloud_source(&value, local_source) {
         return Err(ToolError::CloudFallback);
     }
     Ok(())
 }
 
-fn contains_cloud_source(value: &Value) -> bool {
+fn is_off_header(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "off" | "false" | "0" | "no" | "local"
+    )
+}
+
+fn contains_cloud_source(value: &Value, local_source: &str) -> bool {
     match value {
         Value::Object(object) => object.iter().any(|(key, value)| {
             let flagged = match key.as_str() {
-                "source" => value.as_str().is_some_and(is_cloud_label),
-                "cloud" | "isCloud" | "cloudFallback" => value.as_bool() == Some(true),
+                // Fail closed on every unknown label, not just known cloud names.
+                "source" => value
+                    .as_str()
+                    .is_some_and(|label| !label.eq_ignore_ascii_case(local_source)),
+                "cloud" | "isCloud" | "cloudFallback" | "cloud_used" => {
+                    value.as_bool() == Some(true)
+                }
                 _ => false,
             };
-            flagged || contains_cloud_source(value)
+            flagged || contains_cloud_source(value, local_source)
         }),
-        Value::Array(values) => values.iter().any(contains_cloud_source),
+        Value::Array(values) => values
+            .iter()
+            .any(|value| contains_cloud_source(value, local_source)),
         _ => false,
     }
-}
-
-fn is_cloud_label(label: &str) -> bool {
-    let label = label.to_ascii_lowercase();
-    label == "cloud" || label.starts_with("firecrawl-cloud")
 }
 
 fn loopback_host(host: &str) -> bool {
@@ -536,7 +580,7 @@ mod tests {
             body: br#"{"data":{"metadata":{"source":"firecrawl-cloud"}}}"#.to_vec(),
         };
         assert_eq!(
-            ensure_local(&response).unwrap_err().code(),
+            ensure_local(&response, "local").unwrap_err().code(),
             "E_CLOUD_FALLBACK"
         );
     }
@@ -556,7 +600,7 @@ mod tests {
                 body: body.as_bytes().to_vec(),
             };
             assert_eq!(
-                ensure_local(&response).unwrap_err().code(),
+                ensure_local(&response, "local").unwrap_err().code(),
                 "E_CLOUD_FALLBACK",
                 "{body}"
             );
@@ -566,7 +610,66 @@ mod tests {
             headers: Default::default(),
             body: br#"{"data":{"cloud":false,"source":"local"}}"#.to_vec(),
         };
-        assert!(ensure_local(&local).is_ok());
+        assert!(ensure_local(&local, "local").is_ok());
+    }
+
+    #[test]
+    fn cloud_headers_fail_closed_even_without_a_body() {
+        for (name, value) in [
+            ("x-firecrawl-cloud", "true"),
+            ("x-firecrawl-cloud", "1"),
+            ("x-firecrawl-cloud", "cloud"),
+            ("x-firecrawl-source", "firecrawl-cloud"),
+            ("x-firecrawl-source", "scrape"),
+        ] {
+            let mut headers = std::collections::BTreeMap::new();
+            headers.insert(name.to_owned(), value.to_owned());
+            let response = crate::http::HttpResponse {
+                status: 200,
+                headers,
+                body: Vec::new(),
+            };
+            assert_eq!(
+                ensure_local(&response, "local").unwrap_err().code(),
+                "E_CLOUD_FALLBACK",
+                "{name}={value}"
+            );
+        }
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("x-firecrawl-cloud".into(), "off".into());
+        headers.insert("x-firecrawl-source".into(), "LOCAL".into());
+        let local = crate::http::HttpResponse {
+            status: 200,
+            headers,
+            body: Vec::new(),
+        };
+        assert!(ensure_local(&local, "local").is_ok());
+    }
+
+    #[test]
+    fn any_source_other_than_the_configured_local_label_is_cloud() {
+        for body in [
+            r#"{"source":"scrape"}"#,
+            r#"{"data":{"metadata":{"source":"firecrawl-cloud"}}}"#,
+            r#"{"pages":[{"source":"remote"}]}"#,
+        ] {
+            let response = crate::http::HttpResponse {
+                status: 200,
+                headers: Default::default(),
+                body: body.as_bytes().to_vec(),
+            };
+            assert_eq!(
+                ensure_local(&response, "local").unwrap_err().code(),
+                "E_CLOUD_FALLBACK",
+                "{body}"
+            );
+        }
+        let configured = crate::http::HttpResponse {
+            status: 200,
+            headers: Default::default(),
+            body: br#"{"source":"cell-7"}"#.to_vec(),
+        };
+        assert!(ensure_local(&configured, "cell-7").is_ok());
     }
 
     #[test]

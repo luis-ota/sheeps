@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +11,9 @@ use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::ports::Clock;
 use sheeps_core::time::Timestamp;
 use sheeps_web_tools::artifact::{ArtifactReceipt, ArtifactSink};
-use sheeps_web_tools::audit::{AuditDecision, AuditEvent, AuditSink, SqlitePendingStore};
+use sheeps_web_tools::audit::{
+    AuditDecision, AuditEvent, AuditLedger, INTERRUPTED_CODE, PendingRecord,
+};
 use sheeps_web_tools::authorization::{
     Confirmation, ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
 };
@@ -26,20 +30,93 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const NOW: u64 = 1_700_000_000_000;
 
+/// In-memory stand-in for the single transactional ledger. Each append counts
+/// as one write so tests can inject a failure at an exact point in the flow.
 #[derive(Default)]
-struct Audit(Mutex<Vec<AuditEvent>>);
+struct Audit {
+    events: Mutex<Vec<AuditEvent>>,
+    pending: Mutex<BTreeMap<String, PendingRecord>>,
+    recovered: AtomicBool,
+    writes: AtomicUsize,
+    fail_on: Mutex<Option<usize>>,
+}
 
 impl Audit {
     fn events(&self) -> Vec<AuditEvent> {
-        self.0.lock().unwrap().clone()
+        self.events.lock().unwrap().clone()
+    }
+
+    fn fail_on(&self, write: usize) {
+        *self.fail_on.lock().unwrap() = Some(write);
+    }
+
+    fn allow_all_writes(&self) {
+        *self.fail_on.lock().unwrap() = None;
+    }
+
+    fn tick(&self) -> ToolResult<()> {
+        let write = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
+        if *self.fail_on.lock().unwrap() == Some(write) {
+            Err(ToolError::Audit)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn push(&self, event: AuditEvent) {
+        self.events.lock().unwrap().push(event);
     }
 }
 
-#[async_trait]
-impl AuditSink for Audit {
-    async fn record(&self, event: AuditEvent) -> ToolResult<()> {
-        self.0.lock().unwrap().push(event);
+impl AuditLedger for Audit {
+    fn record(&self, event: AuditEvent) -> ToolResult<()> {
+        self.tick()?;
+        self.push(event);
         Ok(())
+    }
+
+    fn begin(&self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()> {
+        self.tick()?;
+        self.pending.lock().unwrap().insert(
+            key.to_owned(),
+            PendingRecord {
+                key: key.to_owned(),
+                begun_at: now,
+                event: event.clone(),
+            },
+        );
+        self.push(event.clone());
+        Ok(())
+    }
+
+    fn finish(&self, key: &str, event: &AuditEvent) -> ToolResult<()> {
+        self.tick()?;
+        self.pending.lock().unwrap().remove(key);
+        self.push(event.clone());
+        Ok(())
+    }
+
+    fn recover(&self, now: Timestamp) -> ToolResult<usize> {
+        if self.recovered.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        let open: Vec<PendingRecord> = self.pending.lock().unwrap().values().cloned().collect();
+        for record in &open {
+            self.tick()?;
+            let mut interrupted = record.event.clone();
+            interrupted.occurred_at = now;
+            interrupted.decision = AuditDecision::Denied;
+            interrupted.error_code = Some(INTERRUPTED_CODE.to_owned());
+            interrupted.result_bytes = 0;
+            self.push(interrupted);
+        }
+        self.pending.lock().unwrap().clear();
+        self.recovered.store(true, Ordering::SeqCst);
+        Ok(open.len())
+    }
+
+    fn invalidate_recovery(&self) {
+        self.recovered.store(false, Ordering::SeqCst);
     }
 }
 
@@ -194,7 +271,7 @@ fn firecrawl(server: &MockServer) -> FirecrawlClient {
 fn build_gateway_with(
     exa: ExaClient,
     firecrawl: FirecrawlClient,
-    audit: Arc<Audit>,
+    ledger: Arc<dyn AuditLedger>,
     resolver: Arc<dyn AddressResolver>,
     notifier: Arc<dyn NotificationSink>,
     verifier: Arc<dyn EgressVerifier>,
@@ -203,14 +280,13 @@ fn build_gateway_with(
         exa,
         firecrawl,
         FixedClock::new(),
-        audit,
+        ledger,
         Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
         Arc::new(Artifacts::default()),
         resolver,
         notifier,
         verifier,
         egress_proof(),
-        Box::new(SqlitePendingStore::in_memory().unwrap()),
     )
     .with_limits(WebToolsLimits {
         batch_poll_attempts: 3,
@@ -460,19 +536,18 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         .await;
     let audit = Arc::new(Audit::default());
     let clock = FixedClock::new();
-    let audit_sink: Arc<dyn AuditSink> = audit.clone();
+    let ledger: Arc<dyn AuditLedger> = audit.clone();
     let mut gateway = WebToolsGateway::new(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
         clock.clone(),
-        audit_sink,
+        ledger,
         Box::new(SqliteSearchCacheStore::in_memory().unwrap()),
         Arc::new(Artifacts::default()),
         Arc::new(PublicResolver),
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
-        Box::new(SqlitePendingStore::in_memory().unwrap()),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     invoke(
@@ -892,10 +967,11 @@ async fn a3_pending_audit_and_notification_precede_dispatch() {
         .expect(1)
         .mount(&server)
         .await;
+    let ledger: Arc<dyn AuditLedger> = audit.clone();
     let mut gateway = build_gateway_with(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
-        Arc::clone(&audit),
+        ledger,
         Arc::new(PublicResolver),
         notifier.clone(),
         Arc::new(CellVerifier { fail: false }),
@@ -989,10 +1065,11 @@ async fn batch_is_a1_notified_and_returns_an_artifact() {
         .await;
     let audit = Arc::new(Audit::default());
     let notifier = Arc::new(Notifier::default());
+    let ledger: Arc<dyn AuditLedger> = audit.clone();
     let mut gateway = build_gateway_with(
         exa(&server, SearchRegion::Us),
         firecrawl(&server),
-        Arc::clone(&audit),
+        ledger,
         Arc::new(PublicResolver),
         notifier.clone(),
         Arc::new(CellVerifier { fail: false }),
@@ -1293,7 +1370,6 @@ async fn cache_hit_keeps_original_retrieval_time_and_avoided_estimate() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
-        Box::new(SqlitePendingStore::in_memory().unwrap()),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     let first = invoke(
@@ -1370,4 +1446,86 @@ async fn every_effect_records_a_pending_event_and_reconciles_it() {
         .count();
     assert_eq!(pending, 2);
     assert_eq!(events.last().unwrap().decision, AuditDecision::Allowed);
+}
+
+#[tokio::test]
+async fn final_audit_failure_reopens_recovery_on_the_next_call() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(exa_success())
+        .mount(&server)
+        .await;
+    let audit = Arc::new(Audit::default());
+    // First write is the `Pending` intent; the second is the final event.
+    audit.fail_on(2);
+    let mut gateway = build_gateway(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        Arc::clone(&audit),
+        Arc::new(PublicResolver),
+    );
+    let principal = principal(search_grant(), WebGrant::empty());
+    let arguments = json!({"query": "public docs"});
+    assert_eq!(
+        invoke(&mut gateway, &principal, "search.query", arguments.clone())
+            .await
+            .unwrap_err(),
+        ToolError::Audit
+    );
+    assert!(
+        !audit
+            .events()
+            .iter()
+            .any(|event| event.error_code.as_deref() == Some(INTERRUPTED_CODE))
+    );
+
+    // With the sink healthy, the next invocation closes the orphaned intent.
+    audit.allow_all_writes();
+    invoke(&mut gateway, &principal, "search.query", arguments)
+        .await
+        .unwrap();
+    assert!(
+        audit
+            .events()
+            .iter()
+            .any(|event| event.error_code.as_deref() == Some(INTERRUPTED_CODE))
+    );
+}
+
+#[tokio::test]
+async fn failed_pending_begin_leaves_no_orphan_pending_event() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(exa_success())
+        .mount(&server)
+        .await;
+    let audit = Arc::new(Audit::default());
+    audit.fail_on(1);
+    let mut gateway = build_gateway(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        Arc::clone(&audit),
+        Arc::new(PublicResolver),
+    );
+    let principal = principal(search_grant(), WebGrant::empty());
+    assert_eq!(
+        invoke(
+            &mut gateway,
+            &principal,
+            "search.query",
+            json!({"query": "public docs"})
+        )
+        .await
+        .unwrap_err(),
+        ToolError::Audit
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(
+        audit
+            .events()
+            .iter()
+            .all(|event| event.decision != AuditDecision::Pending)
+    );
 }

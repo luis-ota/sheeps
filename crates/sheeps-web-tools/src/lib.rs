@@ -15,7 +15,9 @@
 //! - public URL canonicalization, exact origin grants, and DNS SSRF checks;
 //! - Firecrawl cloud-fallback refusal and opaque crawl handles;
 //! - bounded retries, response caps, sanitization, and artifact receipts;
-//! - hash-chained SQLite audit with `E_INTERRUPTED` reconciliation on reopen;
+//! - one transactional SQLite ledger for audit events and pending intents,
+//!   append-only triggers, external head anchor for tail integrity, and
+//!   `E_INTERRUPTED` reconciliation on reopen;
 //! - pinned-address CONNECT egress proxy and a live cell-identity verifier;
 //! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required.
 //!
@@ -41,8 +43,8 @@ pub mod web;
 
 pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
 pub use audit::{
-    AuditDecision, AuditEvent, AuditSink, CacheLayer, INTERRUPTED_CODE, PendingLedger,
-    PendingRecord, PendingStore, Provider, SqliteAuditSink, SqlitePendingStore,
+    AuditDecision, AuditEvent, AuditLedger, AuditSink, CacheLayer, INTERRUPTED_CODE, PendingRecord,
+    Provider, SqliteAuditLedger,
 };
 pub use authorization::{
     ApprovalProof, ApprovalRequest, Confirmation, ContentTaint, Principal, RequestMeta,
@@ -51,7 +53,9 @@ pub use authorization::{
 pub use budget::{BudgetLedger, BudgetScope, QuotaLedger};
 pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
 pub use clock::SystemClock;
-pub use egress::{Dialer, EgressProxy, ProxyEgressVerifier, TcpDialer, UpstreamStream};
+pub use egress::{
+    Dialer, EgressProxy, OriginAllowlist, ProxyEgressVerifier, TcpDialer, UpstreamStream,
+};
 pub use error::{ToolError, ToolResult};
 pub use gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
 pub use http::{HttpRequest, HttpResponse, HttpTransport, ReqwestTransport};

@@ -14,6 +14,7 @@
 //! A second lookup never happens, so a DNS rebinding between validation and
 //! connect cannot change the target.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +24,7 @@ use sheeps_core::hash::ContentHash;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::authorization::WebGrant;
 use crate::error::{ToolError, ToolResult};
 use crate::ports::{EgressProof, EgressVerifier};
 use crate::web::url::{AddressResolver, canonicalize, is_public};
@@ -49,6 +51,40 @@ pub trait Dialer: Send + Sync {
     async fn dial(&self, address: SocketAddr) -> ToolResult<Box<dyn UpstreamStream>>;
 }
 
+/// Exact canonical origins a cell may tunnel to. The proxy refuses every
+/// CONNECT outside this set, so a redirect or subresource discovered by the
+/// provider cannot turn a narrow grant into arbitrary public egress.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OriginAllowlist {
+    origins: BTreeSet<String>,
+}
+
+impl OriginAllowlist {
+    /// Build an allowlist from canonical origin strings. An empty set is
+    /// refused: a cell with no grant has no egress.
+    pub fn new(origins: impl IntoIterator<Item = String>) -> ToolResult<Self> {
+        let mut allowed = BTreeSet::new();
+        for raw in origins {
+            let canonical = canonicalize(&raw, true)?;
+            allowed.insert(canonical.origin);
+        }
+        if allowed.is_empty() {
+            return Err(ToolError::EgressDenied);
+        }
+        Ok(Self { origins: allowed })
+    }
+
+    /// Bind the proxy to the exact origins of one request's `WebGrant`.
+    pub fn from_grant(grant: &WebGrant) -> ToolResult<Self> {
+        Self::new(grant.origins.iter().cloned())
+    }
+
+    /// Whether a canonical origin was granted.
+    pub fn contains(&self, origin: &str) -> bool {
+        self.origins.contains(origin)
+    }
+}
+
 /// Production dialer: plain TCP to the pinned IP with a connect deadline.
 #[derive(Debug, Default)]
 pub struct TcpDialer;
@@ -70,19 +106,22 @@ pub struct EgressProxy {
     cell_digest: ContentHash,
     resolver: Arc<dyn AddressResolver>,
     dialer: Arc<dyn Dialer>,
+    allowlist: OriginAllowlist,
 }
 
 impl EgressProxy {
-    /// Build a proxy for one web cell identity.
+    /// Build a proxy for one web cell identity and one request's origin grant.
     pub fn new(
         cell_digest: ContentHash,
         resolver: Arc<dyn AddressResolver>,
         dialer: Arc<dyn Dialer>,
+        allowlist: OriginAllowlist,
     ) -> Self {
         Self {
             cell_digest,
             resolver,
             dialer,
+            allowlist,
         }
     }
 
@@ -153,6 +192,13 @@ impl EgressProxy {
                 return Err(error);
             }
         };
+        // A public address is not enough: the tunnel must stay inside the
+        // request's explicit origin grant. Provider redirects and discovered
+        // links are rechecked here, where the actual connection is made.
+        if !self.allowlist.contains(&canonical.origin) {
+            respond(&mut client, "403 Forbidden", "").await;
+            return Err(ToolError::EgressDenied);
+        }
         let answers = match self.resolver.resolve(&canonical.host, HTTPS_PORT).await {
             Ok(answers) => answers,
             Err(error) => {
@@ -328,6 +374,16 @@ mod tests {
         ContentHash::compute_bytes(b"cell-one")
     }
 
+    /// Test proxy pinned to the same narrow grant as the web tests.
+    fn test_proxy(
+        cell_digest: ContentHash,
+        resolver: Arc<dyn AddressResolver>,
+        dialer: Arc<dyn Dialer>,
+    ) -> EgressProxy {
+        let allowlist = OriginAllowlist::new(["https://example.com".to_owned()]).unwrap();
+        EgressProxy::new(cell_digest, resolver, dialer, allowlist)
+    }
+
     /// DNS fake: answers in order, then answers private for every later lookup,
     /// which is what a rebinding attacker would publish.
     struct SequenceResolver {
@@ -424,7 +480,7 @@ mod tests {
         let resolver = SequenceResolver::new(vec![vec![public()], vec![private()]]);
         let (mut upstream_client, upstream_server) = duplex(16 * 1024);
         let dialer = FakeDialer::new(None, Some(upstream_server));
-        let proxy = Arc::new(EgressProxy::new(cell(), resolver.clone(), dialer.clone()));
+        let proxy = Arc::new(test_proxy(cell(), resolver.clone(), dialer.clone()));
         let (mut client, server) = duplex(16 * 1024);
         let session = tokio::spawn(async move { proxy.handle(server).await });
 
@@ -453,11 +509,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redirect_to_an_ungranted_origin_is_refused_at_connect() {
+        // The DNS fake answers "public" for any hostname, so only the origin
+        // allowlist can stop a provider redirect out of the grant.
+        let resolver = SequenceResolver::new(vec![vec![public()], vec![public()]]);
+        let (_upstream_client, upstream_server) = duplex(1024);
+        let dialer = FakeDialer::new(None, Some(upstream_server));
+        let proxy = Arc::new(test_proxy(cell(), resolver.clone(), dialer.clone()));
+
+        let granted = status_of(
+            Arc::clone(&proxy),
+            b"CONNECT example.com:443 HTTP/1.1\r\n\r\n",
+        )
+        .await;
+        assert!(granted.starts_with("HTTP/1.1 200"), "{granted}");
+
+        let redirected =
+            status_of(proxy, b"CONNECT attacker.example.com:443 HTTP/1.1\r\n\r\n").await;
+        assert!(redirected.starts_with("HTTP/1.1 403"), "{redirected}");
+        assert_eq!(
+            dialer.dialed(),
+            vec![SocketAddr::new(public(), 443)],
+            "the redirected origin must never be dialed"
+        );
+        assert_eq!(
+            resolver.calls(),
+            1,
+            "an ungranted origin must be refused before any DNS lookup"
+        );
+    }
+
+    #[tokio::test]
     async fn rebinding_to_private_after_validation_is_never_dialed() {
         // First lookup is public; every later lookup (the rebinding answer) is private.
         let resolver = SequenceResolver::new(vec![vec![public()]]);
         let dialer = FakeDialer::new(Some(public()), None);
-        let proxy = Arc::new(EgressProxy::new(cell(), resolver.clone(), dialer.clone()));
+        let proxy = Arc::new(test_proxy(cell(), resolver.clone(), dialer.clone()));
         let first = status_of(
             Arc::clone(&proxy),
             b"CONNECT example.com:443 HTTP/1.1\r\n\r\n",
@@ -479,7 +566,7 @@ mod tests {
         let resolver = SequenceResolver::new(vec![vec![public_b(), public()]]);
         let (_upstream_client, upstream_server) = duplex(1024);
         let dialer = FakeDialer::new(Some(public()), Some(upstream_server));
-        let proxy = EgressProxy::new(cell(), resolver, dialer.clone());
+        let proxy = test_proxy(cell(), resolver, dialer.clone());
         let status = status_of(Arc::new(proxy), b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await;
         assert!(status.starts_with("HTTP/1.1 200"), "{status}");
         assert_eq!(
@@ -496,7 +583,7 @@ mod tests {
         for answers in [vec![private()], vec![public(), private()], vec![]] {
             let resolver = SequenceResolver::new(vec![answers]);
             let dialer = FakeDialer::new(None, None);
-            let proxy = Arc::new(EgressProxy::new(cell(), resolver, dialer.clone()));
+            let proxy = Arc::new(test_proxy(cell(), resolver, dialer.clone()));
             let status = status_of(proxy, b"CONNECT example.com:443 HTTP/1.1\r\n\r\n").await;
             assert!(status.starts_with("HTTP/1.1 403"), "{status}");
             assert!(dialer.dialed().is_empty());
@@ -516,7 +603,7 @@ mod tests {
         for (request, expected) in cases {
             let resolver = SequenceResolver::new(vec![vec![public()]]);
             let dialer = FakeDialer::new(None, None);
-            let proxy = Arc::new(EgressProxy::new(cell(), resolver.clone(), dialer.clone()));
+            let proxy = Arc::new(test_proxy(cell(), resolver.clone(), dialer.clone()));
             let status = status_of(proxy, request.as_bytes()).await;
             assert!(status.starts_with(expected), "{request:?} -> {status}");
             assert!(dialer.dialed().is_empty(), "{request:?}");
@@ -525,7 +612,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_reports_the_cell_identity_only() {
-        let proxy = Arc::new(EgressProxy::new(
+        let proxy = Arc::new(test_proxy(
             cell(),
             SequenceResolver::new(vec![]),
             FakeDialer::new(None, None),
@@ -544,7 +631,7 @@ mod tests {
 
     #[tokio::test]
     async fn production_verifier_accepts_only_the_live_cell_identity() {
-        let proxy = Arc::new(EgressProxy::new(
+        let proxy = Arc::new(test_proxy(
             cell(),
             SequenceResolver::new(vec![]),
             FakeDialer::new(None, None),

@@ -14,9 +14,7 @@ use sheeps_core::time::Timestamp;
 use ulid::Ulid;
 
 use crate::artifact::ArtifactSink;
-use crate::audit::{
-    AuditDecision, AuditEvent, AuditSink, CacheLayer, PendingLedger, PendingStore, Provider,
-};
+use crate::audit::{AuditDecision, AuditEvent, AuditLedger, CacheLayer, Provider};
 use crate::authorization::{
     ApprovalLedger, ApprovalProof, ApprovalRequest, Confirmation, Principal, RequestMeta, ToolCall,
 };
@@ -114,7 +112,7 @@ pub struct WebToolsGateway {
     exa: ExaClient,
     firecrawl: FirecrawlClient,
     clock: Arc<dyn Clock + Send + Sync>,
-    audit: Arc<dyn AuditSink>,
+    ledger: Arc<dyn AuditLedger>,
     l1: L1SearchCache,
     l2: Box<dyn SearchCacheStore>,
     artifacts: Arc<dyn ArtifactSink>,
@@ -123,9 +121,6 @@ pub struct WebToolsGateway {
     egress: Arc<dyn EgressVerifier>,
     egress_proof: EgressProof,
     approvals: ApprovalLedger,
-    pending: PendingLedger,
-    /// Set once open intents from a previous process have been reconciled.
-    pending_recovered: bool,
     budgets: BudgetLedger,
     quotas: QuotaLedger,
     jobs: JobRegistry,
@@ -136,26 +131,25 @@ pub struct WebToolsGateway {
 
 impl WebToolsGateway {
     /// Construct a gateway. Every production dependency is injected explicitly,
-    /// including the durable pending-effect store (no in-memory default).
+    /// including the single transactional audit/pending ledger.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         exa: ExaClient,
         firecrawl: FirecrawlClient,
         clock: Arc<dyn Clock + Send + Sync>,
-        audit: Arc<dyn AuditSink>,
+        ledger: Arc<dyn AuditLedger>,
         cache: Box<dyn SearchCacheStore>,
         artifacts: Arc<dyn ArtifactSink>,
         resolver: Arc<dyn AddressResolver>,
         notifier: Arc<dyn NotificationSink>,
         egress: Arc<dyn EgressVerifier>,
         egress_proof: EgressProof,
-        pending: Box<dyn PendingStore>,
     ) -> Self {
         Self {
             exa,
             firecrawl,
             clock,
-            audit,
+            ledger,
             l1: L1SearchCache::new(),
             l2: cache,
             artifacts,
@@ -164,8 +158,6 @@ impl WebToolsGateway {
             egress,
             egress_proof,
             approvals: ApprovalLedger::default(),
-            pending: PendingLedger::with_store(pending),
-            pending_recovered: false,
             budgets: BudgetLedger::default(),
             quotas: QuotaLedger::default(),
             jobs: JobRegistry::default(),
@@ -310,7 +302,7 @@ struct IdempotentEntry {
 pub(crate) struct AuditDraft {
     pub(crate) tool: String,
     pub(crate) family: Option<Family>,
-    pub(crate) provider: Option<&'static str>,
+    pub(crate) provider: Option<Provider>,
     pub(crate) region: Option<crate::authorization::SearchRegion>,
     pub(crate) query_hash: Option<ContentHash>,
     pub(crate) query_length: Option<u32>,
@@ -364,12 +356,9 @@ impl ToolGateway for WebToolsGateway {
         meta: RequestMeta,
     ) -> ToolResult<ToolOutcome> {
         let now = self.clock.now();
-        // Intents left open by a previous process are closed as interrupted
-        // before anything new is dispatched, so the chain stays accountable.
-        if !self.pending_recovered {
-            self.pending.recover(self.audit.as_ref(), now).await?;
-            self.pending_recovered = true;
-        }
+        // The ledger owns the recovery flag and closes intents left open by a
+        // previous process before anything new is dispatched.
+        self.ledger.recover(now)?;
         // The name is validated before any audit event is emitted. An unknown
         // name never reaches the audit sink with an attacker-controlled tool
         // string.
@@ -482,12 +471,11 @@ impl WebToolsGateway {
         class: ApprovalClass,
     ) -> ToolResult<()> {
         // A random ULID is persisted with the intent, so keys never collide
-        // across restarts or across runs sharing one ledger.
+        // across restarts or across runs sharing one ledger. The event and the
+        // intent commit in one transaction: neither can exist without the other.
         let key = format!("pend_{}", Ulid::new());
         let pending = self.audit_event(principal, draft, class, AuditDecision::Pending, None, 0);
-        let audit = Arc::clone(&self.audit);
-        audit.record(pending.clone()).await?;
-        self.pending.begin(&key, &pending, self.clock.now())?;
+        self.ledger.begin(&key, &pending, self.clock.now())?;
         draft.pending_key = Some(key);
         Ok(())
     }
@@ -511,7 +499,7 @@ impl WebToolsGateway {
             bot_id: principal.bot_id,
             run_id: principal.run_id,
             workspace_id: principal.workspace_id.clone(),
-            provider: draft.provider.map(Provider),
+            provider: draft.provider,
             region: draft.region,
             query_hash: draft.query_hash,
             query_length: draft.query_length,
@@ -568,12 +556,17 @@ impl WebToolsGateway {
             }
         };
         let event = self.audit_event(principal, &draft, class, decision, error_code, result_bytes);
-        let audit = Arc::clone(&self.audit);
-        // Audit-before-effect: the final event is recorded before the outcome
-        // is returned to the caller; denials and gates reconcile here too.
-        audit.record(event).await?;
+        // The final event and the removal of its intent are one transaction:
+        // a failure here cannot leave a duplicate final event on restart.
         if let Some(key) = draft.pending_key.take() {
-            self.pending.reconcile(&key)?;
+            if let Err(error) = self.ledger.finish(&key, &event) {
+                // The effect may already have happened and the intent is still
+                // open: force the next invocation to close it as interrupted.
+                self.ledger.invalidate_recovery();
+                return Err(error);
+            }
+        } else {
+            self.ledger.record(event)?;
         }
         match result {
             Ok((outcome, _)) => Ok(outcome),

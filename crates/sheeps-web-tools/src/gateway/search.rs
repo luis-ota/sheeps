@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use url::Url;
 
 use super::{AuditDraft, Authorization, WebToolsGateway, age_secs, search_timeout};
-use crate::audit::CacheLayer;
+use crate::audit::{CacheLayer, Provider};
 use crate::authorization::{ContentTaint, Principal, RequestMeta, SearchRegion};
 use crate::budget::BudgetScope;
 use crate::class::{ApprovalClass, DataClass, SearchTool};
@@ -73,7 +73,7 @@ impl WebToolsGateway {
                 )? {
                     Authorization::Proceed(approved) => {
                         self.begin_pending(principal, draft, class).await?;
-                        draft.provider = Some("exa");
+                        draft.provider = Some(Provider::Exa);
                         draft.region = Some(principal.search.region);
                         let outcome = ToolOutcome::SearchStatus(SearchStatusOutcome {
                             region: principal.search.region,
@@ -150,7 +150,7 @@ impl WebToolsGateway {
         if !class.fits(principal.search.max_class) {
             return Err(ToolError::Scope);
         }
-        draft.provider = Some("exa");
+        draft.provider = Some(Provider::Exa);
         draft.region = Some(principal.search.region);
         draft.query_hash = Some(prepared.query_hash);
         draft.query_length = Some(prepared.query_length);

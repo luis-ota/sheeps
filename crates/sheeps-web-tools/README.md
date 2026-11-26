@@ -67,16 +67,22 @@ approval classes, and opaque handle ownership.
 The crate is implemented but not yet wired into the `sheeps` binary. Available
 building blocks:
 
-- `SqliteAuditSink`: append-only, hash-chained audit log; `verify_chain` detects
-  any edited, deleted, or reordered row.
-- `SqlitePendingStore`: durable intent ledger keyed by a persisted ULID. On
-  reopen, `PendingLedger::recover` records each open intent as a final
-  `E_INTERRUPTED` denial before any new dispatch. The in-memory variants exist
-  for tests only.
-- `EgressProxy` and `ProxyEgressVerifier`: a loopback CONNECT proxy that resolves
-  each host once, refuses non-public answers, and dials only the validated IPs.
-  The verifier checks the live cell identity. Firecrawl Local must be pointed at
-  this proxy by the cell; that wiring is still composition work.
+- `SqliteAuditLedger`: one SQLite database for the hash-chained audit log and
+  its pending-intent ledger. A `Pending` event plus its intent, and a final
+  event plus its intent removal, commit in the same transaction. On reopen,
+  `recover` closes each open intent as a final `E_INTERRUPTED` denial before any
+  new dispatch; the recovery flag lives inside the ledger. In-memory handles
+  exist for tests only. Append-only triggers refuse UPDATE/DELETE on audit rows.
+  `verify_chain` detects edited or reordered rows; a truncated tail is only
+  detectable against an external anchor — store `head_hash` outside this
+  database and check it with `verify_chain_against` (same limitation as the
+  canonical `sheeps-server` audit chain).
+- `EgressProxy` and `ProxyEgressVerifier`: a loopback CONNECT proxy bound to an
+  `OriginAllowlist` from the request's `WebGrant`. It resolves each host once,
+  refuses non-public answers and any origin outside the grant (so provider
+  redirects cannot escape), and dials only the validated IPs. The verifier
+  checks the live cell identity. Firecrawl Local must be pointed at this proxy
+  by the cell; that wiring is still composition work.
 - `secrets`: Exa and Firecrawl credentials from one env var or one `0600` file,
   never logged or serialized; `FIRECRAWL_CLOUD` must be exactly `off`.
 

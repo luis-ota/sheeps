@@ -1,13 +1,21 @@
-//! Content-free audit events for `search.*` and `web.*`.
+//! Content-free audit events and the single transactional ledger for
+//! `search.*` and `web.*`.
 //!
-//! Production composes [`SqliteAuditSink`] (hash-chained, append-only) and
-//! [`SqlitePendingStore`] (durable intents). In-memory SQLite handles exist for
-//! tests only. A pending intent that survives a restart is reconciled into a
-//! final `E_INTERRUPTED` event by [`PendingLedger::recover`].
+//! Production composes [`SqliteAuditLedger`]: one SQLite database holds both
+//! the hash-chained audit log and the pending-effect intents. A `Pending` event
+//! and its intent, or a final event and its intent removal, commit in the same
+//! transaction. In-memory handles exist for tests only.
+//!
+//! Triggers make the log append-only inside the database, and
+//! [`SqliteAuditLedger::head_hash`] can be stored as an external completeness
+//! anchor. Like the canonical server chain, the database alone cannot prove
+//! that its tail was not truncated; compare the anchor with
+//! [`SqliteAuditLedger::verify_chain_against`].
 
 #[cfg(test)]
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use rusqlite::OptionalExtension;
@@ -127,23 +135,15 @@ pub struct AuditEvent {
     pub grant_version: u64,
 }
 
-/// Audit provider label. Providers are a closed set: reload refuses any other
-/// text, so a tampered row cannot smuggle an unknown provider into the trail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct Provider(pub &'static str);
-
-impl<'de> Deserialize<'de> for Provider {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        match String::deserialize(deserializer)?.as_str() {
-            "exa" => Ok(Self("exa")),
-            "firecrawl-local" => Ok(Self("firecrawl-local")),
-            _ => Err(serde::de::Error::custom("unknown audit provider")),
-        }
-    }
+/// Closed provider set. Any other label is refused on reload, so a tampered
+/// row cannot smuggle an unknown provider into the trail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Provider {
+    /// Exa `search.*`.
+    Exa,
+    /// Firecrawl Local `web.*`.
+    FirecrawlLocal,
 }
 
 /// One unreconciled effect: its key, when its intent began, and the intent event.
@@ -157,30 +157,76 @@ pub struct PendingRecord {
     pub event: AuditEvent,
 }
 
-/// Durable backing store for unresolved pending effects.
-pub trait PendingStore: Send {
-    /// Persist one pending effect together with its intent event.
-    fn put(&mut self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()>;
-    /// Remove a reconciled effect.
-    fn remove(&mut self, key: &str) -> ToolResult<()>;
-    /// Every unresolved effect, oldest first.
-    fn all(&self) -> ToolResult<Vec<PendingRecord>>;
+/// Single transactional boundary between content-free audit events and the
+/// pending-effect intents that reconcile them. Combining these in one store is
+/// what prevents an orphan `Pending` event or a duplicated final event.
+pub trait AuditLedger: Send + Sync {
+    /// Append an event with no associated effect intent.
+    fn record(&self, event: AuditEvent) -> ToolResult<()>;
+    /// Atomically append a `Pending` event and persist its effect intent.
+    fn begin(&self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()>;
+    /// Atomically append a final event and remove its effect intent.
+    fn finish(&self, key: &str, event: &AuditEvent) -> ToolResult<()>;
+    /// Close intents left open by a previous process, once per process.
+    /// Returns how many were interrupted. The recovery flag lives in the ledger.
+    fn recover(&self, now: Timestamp) -> ToolResult<usize>;
+    /// Require another recovery pass after a failed final event left an intent
+    /// open in this process. The flag stays inside the ledger.
+    fn invalidate_recovery(&self);
 }
 
-/// SQLite-backed pending-effect store. Production uses a file; `in_memory`
-/// exists only for tests.
-pub struct SqlitePendingStore {
-    connection: rusqlite::Connection,
+/// Simpler write-only sink still used by in-process test recorders.
+#[async_trait]
+pub trait AuditSink: Send + Sync {
+    /// Append one event. Failure is surfaced to the coordinator.
+    async fn record(&self, event: AuditEvent) -> ToolResult<()>;
 }
 
-impl SqlitePendingStore {
-    /// Open or create a persistent ledger.
+/// Genesis value for the first row's `prev_hash`: SHA-256 of the schema label,
+/// so it satisfies the same 64-lowercase-hex CHECK as every stored hash.
+const AUDIT_GENESIS: &str = "4e375a7459a46eb4b16b2db03178ad98399d2729e036284e43d512b81ef5568b";
+
+fn chain_hash(prev: &str, body: &str) -> String {
+    ContentHash::compute_bytes(format!("{prev}\n{body}").as_bytes()).to_string()
+}
+
+const AUDIT_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS audit_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL CHECK(json_valid(body)),
+    prev_hash TEXT NOT NULL
+        CHECK(length(prev_hash) = 64 AND prev_hash NOT GLOB '*[^0-9a-f]*'),
+    hash TEXT NOT NULL UNIQUE
+        CHECK(length(hash) = 64 AND hash NOT GLOB '*[^0-9a-f]*')
+);
+CREATE TABLE IF NOT EXISTS pending_effects (
+    effect_key TEXT PRIMARY KEY,
+    begun_at INTEGER NOT NULL,
+    event_json TEXT NOT NULL CHECK(json_valid(event_json))
+);
+CREATE TRIGGER IF NOT EXISTS web_tools_audit_no_update
+BEFORE UPDATE ON audit_events
+BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS web_tools_audit_no_delete
+BEFORE DELETE ON audit_events
+BEGIN SELECT RAISE(ABORT, 'audit_events is append-only'); END;
+";
+
+/// One SQLite database holding the append-only audit chain and its pending
+/// intents. Every event/intent pair is committed in one transaction.
+pub struct SqliteAuditLedger {
+    connection: Mutex<rusqlite::Connection>,
+    recovered: AtomicBool,
+}
+
+impl SqliteAuditLedger {
+    /// Open or create the persistent ledger.
     pub fn open(path: impl AsRef<std::path::Path>) -> ToolResult<Self> {
         let connection = rusqlite::Connection::open(path).map_err(|_| ToolError::Audit)?;
         Self::from_connection(connection)
     }
 
-    /// In-memory ledger for tests only; nothing survives the process.
+    /// In-memory ledger for tests only.
     pub fn in_memory() -> ToolResult<Self> {
         let connection = rusqlite::Connection::open_in_memory().map_err(|_| ToolError::Audit)?;
         Self::from_connection(connection)
@@ -188,44 +234,118 @@ impl SqlitePendingStore {
 
     fn from_connection(connection: rusqlite::Connection) -> ToolResult<Self> {
         connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS pending_effects (
-                    effect_key TEXT PRIMARY KEY,
-                    begun_at INTEGER NOT NULL,
-                    event_json TEXT NOT NULL
-                );",
-            )
+            .execute_batch(AUDIT_SCHEMA)
             .map_err(|_| ToolError::Audit)?;
-        Ok(Self { connection })
-    }
-}
-
-impl PendingStore for SqlitePendingStore {
-    fn put(&mut self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()> {
-        let event_json = serde_json::to_string(event).map_err(|_| ToolError::Audit)?;
-        self.connection
-            .execute(
-                "INSERT OR REPLACE INTO pending_effects (effect_key, begun_at, event_json)
-                 VALUES (?1, ?2, ?3)",
-                rusqlite::params![key, now.as_millis() as i64, event_json],
-            )
-            .map_err(|_| ToolError::Audit)?;
-        Ok(())
+        Ok(Self {
+            connection: Mutex::new(connection),
+            recovered: AtomicBool::new(false),
+        })
     }
 
-    fn remove(&mut self, key: &str) -> ToolResult<()> {
-        self.connection
-            .execute(
-                "DELETE FROM pending_effects WHERE effect_key = ?1",
-                rusqlite::params![key],
-            )
-            .map_err(|_| ToolError::Audit)?;
-        Ok(())
+    fn locked(&self) -> ToolResult<MutexGuard<'_, rusqlite::Connection>> {
+        self.connection.lock().map_err(|_| ToolError::Audit)
     }
 
-    fn all(&self) -> ToolResult<Vec<PendingRecord>> {
-        let mut statement = self
-            .connection
+    /// Append one event inside an open transaction and return its chain hash.
+    fn append(tx: &rusqlite::Transaction<'_>, event: &AuditEvent) -> ToolResult<String> {
+        let body = serde_json::to_string(event).map_err(|_| ToolError::Audit)?;
+        let previous: Option<String> = tx
+            .query_row(
+                "SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| ToolError::Audit)?;
+        let prev = previous.unwrap_or_else(|| AUDIT_GENESIS.to_owned());
+        let hash = chain_hash(&prev, &body);
+        tx.execute(
+            "INSERT INTO audit_events (body, prev_hash, hash) VALUES (?1, ?2, ?3)",
+            rusqlite::params![body, prev, hash],
+        )
+        .map_err(|_| ToolError::Audit)?;
+        Ok(hash)
+    }
+
+    /// Current audit head, for storage as an external completeness anchor.
+    pub fn head_hash(&self) -> ToolResult<String> {
+        let connection = self.locked()?;
+        connection
+            .query_row(
+                "SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| ToolError::Audit)
+            .map(|hash| hash.unwrap_or_else(|| AUDIT_GENESIS.to_owned()))
+    }
+
+    /// Re-hash every row in order, returning the event count. Editing,
+    /// reordering, or forging a row fails with `E_AUDIT`. This check alone
+    /// cannot detect deletion of the tail; use an external anchor for that.
+    pub fn verify_chain(&self) -> ToolResult<usize> {
+        Ok(self.verify_chain_inner()?.0)
+    }
+
+    /// Same as [`Self::verify_chain`], but also requires the computed head to
+    /// match an anchor stored outside this database. This detects a truncated
+    /// tail, which is invisible to the chain alone.
+    pub fn verify_chain_against(&self, anchor: &str) -> ToolResult<usize> {
+        let (count, head) = self.verify_chain_inner()?;
+        if head != anchor {
+            return Err(ToolError::Audit);
+        }
+        Ok(count)
+    }
+
+    fn verify_chain_inner(&self) -> ToolResult<(usize, String)> {
+        let connection = self.locked()?;
+        let mut statement = connection
+            .prepare("SELECT body, prev_hash, hash FROM audit_events ORDER BY seq")
+            .map_err(|_| ToolError::Audit)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| ToolError::Audit)?;
+        let mut expected_prev = AUDIT_GENESIS.to_owned();
+        let mut count = 0_usize;
+        for row in rows {
+            let (body, prev, hash) = row.map_err(|_| ToolError::Audit)?;
+            if prev != expected_prev || chain_hash(&prev, &body) != hash {
+                return Err(ToolError::Audit);
+            }
+            expected_prev = hash;
+            count += 1;
+        }
+        Ok((count, expected_prev))
+    }
+
+    /// Every recorded event in append order.
+    pub fn events(&self) -> ToolResult<Vec<AuditEvent>> {
+        let connection = self.locked()?;
+        let mut statement = connection
+            .prepare("SELECT body FROM audit_events ORDER BY seq")
+            .map_err(|_| ToolError::Audit)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|_| ToolError::Audit)?;
+        rows.map(|row| {
+            let body = row.map_err(|_| ToolError::Audit)?;
+            serde_json::from_str(&body).map_err(|_| ToolError::Audit)
+        })
+        .collect()
+    }
+
+    /// Every unresolved effect, oldest first.
+    pub fn open_pending(&self) -> ToolResult<Vec<PendingRecord>> {
+        let connection = self.locked()?;
+        let mut statement = connection
             .prepare(
                 "SELECT effect_key, begun_at, event_json FROM pending_effects
                  ORDER BY begun_at, effect_key",
@@ -251,184 +371,90 @@ impl PendingStore for SqlitePendingStore {
         })
         .collect()
     }
-}
-
-/// Registry of effects whose `Pending` intent was durably recorded but has not
-/// yet been reconciled by a final event.
-pub struct PendingLedger {
-    store: Box<dyn PendingStore>,
-}
-
-impl std::fmt::Debug for PendingLedger {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PendingLedger")
-            .finish_non_exhaustive()
-    }
-}
-
-impl PendingLedger {
-    /// Use an operator-provided durable store.
-    pub fn with_store(store: Box<dyn PendingStore>) -> Self {
-        Self { store }
-    }
-
-    /// Register a durable pending effect.
-    pub fn begin(&mut self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()> {
-        self.store.put(key, event, now)
-    }
-
-    /// Reconcile a pending effect with its final event.
-    pub fn reconcile(&mut self, key: &str) -> ToolResult<()> {
-        self.store.remove(key)
-    }
 
     /// Number of effects still awaiting reconciliation.
     pub fn open_count(&self) -> ToolResult<usize> {
-        Ok(self.store.all()?.len())
+        Ok(self.open_pending()?.len())
+    }
+}
+
+impl AuditLedger for SqliteAuditLedger {
+    fn record(&self, event: AuditEvent) -> ToolResult<()> {
+        let mut connection = self.locked()?;
+        let tx = connection.transaction().map_err(|_| ToolError::Audit)?;
+        Self::append(&tx, &event)?;
+        tx.commit().map_err(|_| ToolError::Audit)
     }
 
-    /// Close every intent left open by a previous process. Each one becomes a
-    /// final `Denied` event with [`INTERRUPTED_CODE`], so a crash never leaves
-    /// an effect unaccounted for. The event is written before the intent is
-    /// removed; a crash in between records the interruption again on the next
-    /// reopen (at-least-once, never silent loss).
-    pub async fn recover(&mut self, audit: &dyn AuditSink, now: Timestamp) -> ToolResult<usize> {
-        let open = self.store.all()?;
-        for record in &open {
-            let mut interrupted = record.event.clone();
-            interrupted.occurred_at = now;
-            interrupted.decision = AuditDecision::Denied;
-            interrupted.error_code = Some(INTERRUPTED_CODE.to_owned());
-            interrupted.result_bytes = 0;
-            audit.record(interrupted).await?;
-            self.store.remove(&record.key)?;
+    fn begin(&self, key: &str, event: &AuditEvent, now: Timestamp) -> ToolResult<()> {
+        let event_json = serde_json::to_string(event).map_err(|_| ToolError::Audit)?;
+        let mut connection = self.locked()?;
+        let tx = connection.transaction().map_err(|_| ToolError::Audit)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_effects (effect_key, begun_at, event_json)
+             VALUES (?1, ?2, ?3)",
+            rusqlite::params![key, now.as_millis() as i64, event_json],
+        )
+        .map_err(|_| ToolError::Audit)?;
+        Self::append(&tx, event)?;
+        tx.commit().map_err(|_| ToolError::Audit)
+    }
+
+    fn finish(&self, key: &str, event: &AuditEvent) -> ToolResult<()> {
+        let mut connection = self.locked()?;
+        let tx = connection.transaction().map_err(|_| ToolError::Audit)?;
+        Self::append(&tx, event)?;
+        tx.execute(
+            "DELETE FROM pending_effects WHERE effect_key = ?1",
+            rusqlite::params![key],
+        )
+        .map_err(|_| ToolError::Audit)?;
+        tx.commit().map_err(|_| ToolError::Audit)
+    }
+
+    fn recover(&self, now: Timestamp) -> ToolResult<usize> {
+        if self.recovered.load(Ordering::SeqCst) {
+            return Ok(0);
         }
-        Ok(open.len())
-    }
-}
-
-/// Durable audit destination. Production writes the workspace chain.
-#[async_trait]
-pub trait AuditSink: Send + Sync {
-    /// Append one event. Failure is surfaced to the coordinator.
-    async fn record(&self, event: AuditEvent) -> ToolResult<()>;
-}
-
-/// Genesis value for the first row's `prev_hash`.
-const AUDIT_GENESIS: &str = "sheeps-web-tools/audit/v1";
-
-fn chain_hash(prev: &str, body: &str) -> String {
-    ContentHash::compute_bytes(format!("{prev}\n{body}").as_bytes()).to_string()
-}
-
-/// Durable, append-only audit log in SQLite. Each row commits to the previous
-/// row's hash, so an edited, deleted, or reordered row fails `verify_chain`.
-pub struct SqliteAuditSink {
-    connection: Mutex<rusqlite::Connection>,
-}
-
-impl SqliteAuditSink {
-    /// Open or create the audit database.
-    pub fn open(path: impl AsRef<std::path::Path>) -> ToolResult<Self> {
-        let connection = rusqlite::Connection::open(path).map_err(|_| ToolError::Audit)?;
-        Self::from_connection(connection)
-    }
-
-    /// In-memory audit log for tests only.
-    pub fn in_memory() -> ToolResult<Self> {
-        let connection = rusqlite::Connection::open_in_memory().map_err(|_| ToolError::Audit)?;
-        Self::from_connection(connection)
-    }
-
-    fn from_connection(connection: rusqlite::Connection) -> ToolResult<Self> {
-        connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS audit_events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    body TEXT NOT NULL,
-                    prev_hash TEXT NOT NULL,
-                    hash TEXT NOT NULL
-                );",
+        let mut connection = self.locked()?;
+        let tx = connection.transaction().map_err(|_| ToolError::Audit)?;
+        let mut statement = tx
+            .prepare(
+                "SELECT effect_key, event_json FROM pending_effects
+                 ORDER BY begun_at, effect_key",
             )
-            .map_err(|_| ToolError::Audit)?;
-        Ok(Self {
-            connection: Mutex::new(connection),
-        })
-    }
-
-    fn locked(&self) -> ToolResult<std::sync::MutexGuard<'_, rusqlite::Connection>> {
-        self.connection.lock().map_err(|_| ToolError::Audit)
-    }
-
-    /// Re-hash every row in order and return how many events the chain holds.
-    /// Any edited, deleted, or reordered row fails with `E_AUDIT`.
-    pub fn verify_chain(&self) -> ToolResult<usize> {
-        let connection = self.locked()?;
-        let mut statement = connection
-            .prepare("SELECT body, prev_hash, hash FROM audit_events ORDER BY seq")
             .map_err(|_| ToolError::Audit)?;
         let rows = statement
             .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|_| ToolError::Audit)?;
-        let mut expected_prev = AUDIT_GENESIS.to_owned();
-        let mut count = 0_usize;
+        let mut open = Vec::new();
         for row in rows {
-            let (body, prev, hash) = row.map_err(|_| ToolError::Audit)?;
-            if prev != expected_prev || chain_hash(&prev, &body) != hash {
-                return Err(ToolError::Audit);
-            }
-            expected_prev = hash;
-            count += 1;
+            open.push(row.map_err(|_| ToolError::Audit)?);
         }
-        Ok(count)
-    }
-
-    /// Every recorded event in append order.
-    pub fn events(&self) -> ToolResult<Vec<AuditEvent>> {
-        let connection = self.locked()?;
-        let mut statement = connection
-            .prepare("SELECT body FROM audit_events ORDER BY seq")
-            .map_err(|_| ToolError::Audit)?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|_| ToolError::Audit)?;
-        rows.map(|row| {
-            let body = row.map_err(|_| ToolError::Audit)?;
-            serde_json::from_str(&body).map_err(|_| ToolError::Audit)
-        })
-        .collect()
-    }
-}
-
-#[async_trait]
-impl AuditSink for SqliteAuditSink {
-    async fn record(&self, event: AuditEvent) -> ToolResult<()> {
-        let body = serde_json::to_string(&event).map_err(|_| ToolError::Audit)?;
-        let connection = self.locked()?;
-        let previous: Option<String> = connection
-            .query_row(
-                "SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| ToolError::Audit)?;
-        let prev = previous.unwrap_or_else(|| AUDIT_GENESIS.to_owned());
-        let hash = chain_hash(&prev, &body);
-        connection
-            .execute(
-                "INSERT INTO audit_events (body, prev_hash, hash) VALUES (?1, ?2, ?3)",
-                rusqlite::params![body, prev, hash],
+        drop(statement);
+        for (key, event_json) in &open {
+            let mut event: AuditEvent =
+                serde_json::from_str(event_json).map_err(|_| ToolError::Audit)?;
+            event.occurred_at = now;
+            event.decision = AuditDecision::Denied;
+            event.error_code = Some(INTERRUPTED_CODE.to_owned());
+            event.result_bytes = 0;
+            Self::append(&tx, &event)?;
+            tx.execute(
+                "DELETE FROM pending_effects WHERE effect_key = ?1",
+                rusqlite::params![key],
             )
             .map_err(|_| ToolError::Audit)?;
-        Ok(())
+        }
+        tx.commit().map_err(|_| ToolError::Audit)?;
+        self.recovered.store(true, Ordering::SeqCst);
+        Ok(open.len())
+    }
+
+    fn invalidate_recovery(&self) {
+        self.recovered.store(false, Ordering::SeqCst);
     }
 }
 
@@ -481,7 +507,7 @@ mod tests {
             bot_id: BotId::from_ulid(Ulid::new()),
             run_id: RunId::from_ulid(Ulid::new()),
             workspace_id: "workspace".into(),
-            provider: Some(Provider("exa")),
+            provider: Some(Provider::Exa),
             region: Some(SearchRegion::Us),
             query_hash: Some(ContentHash::compute_bytes(b"query")),
             query_length: Some(5),
@@ -512,10 +538,9 @@ mod tests {
     #[test]
     fn sqlite_pending_ledger_survives_reopen() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("pending.sqlite3");
+        let path = directory.path().join("ledger.sqlite3");
         {
-            let mut ledger =
-                PendingLedger::with_store(Box::new(SqlitePendingStore::open(&path).unwrap()));
+            let ledger = SqliteAuditLedger::open(&path).unwrap();
             ledger
                 .begin(
                     "pend_1",
@@ -525,17 +550,18 @@ mod tests {
                 .unwrap();
             assert_eq!(ledger.open_count().unwrap(), 1);
         }
-        let mut ledger =
-            PendingLedger::with_store(Box::new(SqlitePendingStore::open(&path).unwrap()));
+        let ledger = SqliteAuditLedger::open(&path).unwrap();
         assert_eq!(ledger.open_count().unwrap(), 1);
-        ledger.reconcile("pend_1").unwrap();
+        ledger
+            .finish("pend_1", &sample_event(AuditDecision::Allowed, 20))
+            .unwrap();
         assert_eq!(ledger.open_count().unwrap(), 0);
+        assert_eq!(ledger.verify_chain().unwrap(), 2);
     }
 
     #[test]
     fn pending_effects_are_reconciled_idempotently() {
-        let mut ledger =
-            PendingLedger::with_store(Box::new(SqlitePendingStore::in_memory().unwrap()));
+        let ledger = SqliteAuditLedger::in_memory().unwrap();
         let event = sample_event(AuditDecision::Pending, 10);
         ledger
             .begin("pend_1", &event, Timestamp::from_millis(10))
@@ -544,20 +570,37 @@ mod tests {
             .begin("pend_2", &event, Timestamp::from_millis(10))
             .unwrap();
         assert_eq!(ledger.open_count().unwrap(), 2);
-        ledger.reconcile("pend_1").unwrap();
-        ledger.reconcile("pend_1").unwrap();
+        ledger
+            .finish("pend_1", &sample_event(AuditDecision::Allowed, 20))
+            .unwrap();
         assert_eq!(ledger.open_count().unwrap(), 1);
     }
 
-    #[tokio::test]
-    async fn reopen_reconciles_orphaned_intents_as_interrupted() {
+    #[test]
+    fn pending_and_final_events_commit_with_their_intents() {
+        let ledger = SqliteAuditLedger::in_memory().unwrap();
+        ledger
+            .begin(
+                "pend_1",
+                &sample_event(AuditDecision::Pending, 10),
+                Timestamp::from_millis(10),
+            )
+            .unwrap();
+        assert_eq!(ledger.open_count().unwrap(), 1);
+        assert_eq!(ledger.verify_chain().unwrap(), 1);
+        ledger
+            .finish("pend_1", &sample_event(AuditDecision::Allowed, 20))
+            .unwrap();
+        assert_eq!(ledger.open_count().unwrap(), 0);
+        assert_eq!(ledger.verify_chain().unwrap(), 2);
+    }
+
+    #[test]
+    fn reopen_reconciles_orphaned_intents_as_interrupted() {
         let directory = tempfile::tempdir().unwrap();
-        let pending_path = directory.path().join("pending.sqlite3");
-        let audit_path = directory.path().join("audit.sqlite3");
+        let path = directory.path().join("ledger.sqlite3");
         {
-            // Simulated crash: the intent is durable, no final event follows.
-            let store = SqlitePendingStore::open(&pending_path).unwrap();
-            let mut ledger = PendingLedger::with_store(Box::new(store));
+            let ledger = SqliteAuditLedger::open(&path).unwrap();
             ledger
                 .begin(
                     "pend_1",
@@ -566,47 +609,62 @@ mod tests {
                 )
                 .unwrap();
         }
-        let audit = SqliteAuditSink::open(&audit_path).unwrap();
-        let mut ledger =
-            PendingLedger::with_store(Box::new(SqlitePendingStore::open(&pending_path).unwrap()));
-        let recovered = ledger
-            .recover(&audit, Timestamp::from_millis(99))
-            .await
-            .unwrap();
-        assert_eq!(recovered, 1);
+        let ledger = SqliteAuditLedger::open(&path).unwrap();
+        let interrupted = ledger.recover(Timestamp::from_millis(99)).unwrap();
+        assert_eq!(interrupted, 1);
+        assert_eq!(ledger.recover(Timestamp::from_millis(100)).unwrap(), 0);
         assert_eq!(ledger.open_count().unwrap(), 0);
-        let events = audit.events().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].decision, AuditDecision::Denied);
-        assert_eq!(events[0].error_code.as_deref(), Some(INTERRUPTED_CODE));
-        assert_eq!(events[0].occurred_at, Timestamp::from_millis(99));
-        assert_eq!(audit.verify_chain().unwrap(), 1);
+        let events = ledger.events().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].decision, AuditDecision::Denied);
+        assert_eq!(events[1].error_code.as_deref(), Some(INTERRUPTED_CODE));
+        assert_eq!(events[1].occurred_at, Timestamp::from_millis(99));
     }
 
-    #[tokio::test]
-    async fn sqlite_audit_chain_survives_reopen_and_detects_tampering() {
+    #[test]
+    fn chain_detects_edits_and_tail_truncation_only_with_an_anchor() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("audit.sqlite3");
+        let path = directory.path().join("ledger.sqlite3");
         {
-            let audit = SqliteAuditSink::open(&path).unwrap();
-            audit
+            let ledger = SqliteAuditLedger::open(&path).unwrap();
+            ledger
                 .record(sample_event(AuditDecision::Pending, 1))
-                .await
                 .unwrap();
-            audit
+            ledger
                 .record(sample_event(AuditDecision::Allowed, 2))
-                .await
                 .unwrap();
         }
-        let audit = SqliteAuditSink::open(&path).unwrap();
-        assert_eq!(audit.verify_chain().unwrap(), 2);
-        audit
-            .connection
-            .lock()
-            .unwrap()
-            .execute("UPDATE audit_events SET body = '{}' WHERE seq = 1", [])
+        let ledger = SqliteAuditLedger::open(&path).unwrap();
+        assert_eq!(ledger.verify_chain().unwrap(), 2);
+        let anchor = ledger.head_hash().unwrap();
+        assert!(ledger.verify_chain_against(&anchor).is_ok());
+
+        // The triggers refuse in-database tampering.
+        assert!(
+            ledger
+                .connection
+                .lock()
+                .unwrap()
+                .execute("UPDATE audit_events SET body = '{}' WHERE seq = 1", [])
+                .is_err()
+        );
+        assert_eq!(ledger.verify_chain().unwrap(), 2);
+
+        // Dropping the trigger and truncating the tail is invisible to the
+        // chain alone, but the external anchor catches it (server ADR parity).
+        let connection = ledger.connection.lock().unwrap();
+        connection
+            .execute("DROP TRIGGER web_tools_audit_no_delete", [])
             .unwrap();
-        assert_eq!(audit.verify_chain().unwrap_err(), ToolError::Audit);
+        connection
+            .execute("DELETE FROM audit_events WHERE seq = 2", [])
+            .unwrap();
+        drop(connection);
+        assert_eq!(ledger.verify_chain().unwrap(), 1);
+        assert_eq!(
+            ledger.verify_chain_against(&anchor).unwrap_err(),
+            ToolError::Audit
+        );
     }
 
     #[test]
@@ -614,7 +672,7 @@ mod tests {
         let mut event = sample_event(AuditDecision::Allowed, 1);
         let json = serde_json::to_string(&event)
             .unwrap()
-            .replace("\"exa\"", "\"attacker\"");
+            .replace("exa", "attacker");
         assert!(serde_json::from_str::<AuditEvent>(&json).is_err());
         event.provider = None;
         let json = serde_json::to_string(&event).unwrap();
