@@ -77,6 +77,20 @@ impl Fence {
         if program.semantics.executable {
             return FenceVerdict::Outside;
         }
+        if program
+            .semantics
+            .executable_subcommands
+            .iter()
+            .any(|subcommand| {
+                command
+                    .argv
+                    .iter()
+                    .skip(1)
+                    .any(|argument| argument == subcommand)
+            })
+        {
+            return FenceVerdict::Outside;
+        }
         // Options that spawn an arbitrary program or pager are executable
         // payloads hidden behind a read command (e.g. `rg --pre`, `git
         // --open-files-in-pager`). They must never be certified as inside,

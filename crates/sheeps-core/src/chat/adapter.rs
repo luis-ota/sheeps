@@ -363,6 +363,11 @@ pub enum AdapterObservation {
 /// Structured action requested by the adapter; policy runs before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestedAction {
+    /// Authenticated session in which the adapter observed the proposal.
+    pub session_id: SessionId,
+    /// Authenticated turn that produced the proposal; delayed actions keep the
+    /// original turn instead of being attributed to whichever turn is current.
+    pub turn_id: TurnId,
     /// Exact command.
     pub command: ActionCommand,
     /// Declared risk.

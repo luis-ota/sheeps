@@ -145,6 +145,22 @@ fn unknown_shell_indirection_fails_closed() {
 }
 
 #[test]
+fn executable_subcommands_are_outside_the_fence() {
+    let root = tempfile::tempdir().unwrap();
+    let (trust, _programs, program_root) = trusted(&["git"]);
+    let fence = Fence::new(root.path().display().to_string(), trust).unwrap();
+
+    assert_eq!(
+        fence.check(&exec_in(&program_root, root.path(), &["git", "difftool"])),
+        FenceVerdict::Outside
+    );
+    assert_eq!(
+        fence.check(&exec_in(&program_root, root.path(), &["git", "status"])),
+        FenceVerdict::Inside
+    );
+}
+
+#[test]
 fn fence_resolves_symlinks_in_cwd_argv_and_paths() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

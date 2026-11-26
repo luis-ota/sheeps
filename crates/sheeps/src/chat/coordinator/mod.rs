@@ -112,6 +112,7 @@ pub struct ChatCoordinator {
     /// it without reloading the file. It never enables behavior on its own.
     action_policy: Option<ActionPolicy>,
     action_policy_active: bool,
+    pending_action_policy_confirmation: Option<(String, String)>,
     session: SessionId,
     notice: Option<String>,
     waiting_notified: HashSet<TurnId>,
@@ -222,6 +223,7 @@ impl ChatCoordinator {
             actor,
             action_policy: policy_file,
             action_policy_active: active_policy.is_some(),
+            pending_action_policy_confirmation: None,
             session,
             notice: None,
             waiting_notified: HashSet::new(),

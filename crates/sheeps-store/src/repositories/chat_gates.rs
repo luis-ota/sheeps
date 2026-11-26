@@ -839,50 +839,6 @@ impl Store {
         Ok(record)
     }
 
-    /// Revokes every non-flock grant bound to a turn when that turn closes.
-    /// A `once` or `turn` grant never survives the turn that asked for it;
-    /// flock grants are deliberately excluded and stay revocable by a human.
-    pub fn revoke_turn_grants(&mut self, turn: TurnId, now: Timestamp) -> Result<u32, StoreError> {
-        let transaction = self.transaction()?;
-        let sql = format!(
-            "SELECT {GRANT_COLUMNS} FROM grants
-             WHERE turn_id = ?1 AND scope <> 'flock' AND revoked_at_ms IS NULL"
-        );
-        let mut statement = transaction.prepare(&sql).map_err(StoreError::from_sqlite)?;
-        let rows = statement
-            .query_map([turn.to_string()], map_grant)
-            .map_err(StoreError::from_sqlite)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(StoreError::from_sqlite)?;
-        drop(statement);
-        let mut revoked = 0;
-        for mut grant in rows {
-            if !grant.revoke(now) {
-                continue;
-            }
-            transaction.execute(
-                "UPDATE grants SET revoked_at_ms = ?2 WHERE id = ?1",
-                rusqlite::params![grant.id.to_string(), ms(now)],
-            )?;
-            append_audit(
-                &transaction,
-                format!("aud_{}", Ulid::new()),
-                now,
-                "system",
-                None,
-                "grant.revoked_turn_end",
-                &serde_json::json!({
-                    "grant_id": grant.id.to_string(),
-                    "approval_id": grant.approval_id.to_string(),
-                    "turn_id": turn.to_string(),
-                }),
-            )?;
-            revoked += 1;
-        }
-        transaction.commit()?;
-        Ok(revoked)
-    }
-
     /// Supersedes pending gates after a policy change.
     pub fn supersede_chat_approvals(
         &mut self,

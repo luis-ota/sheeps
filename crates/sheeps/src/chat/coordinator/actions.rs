@@ -27,6 +27,7 @@ pub const ACTION_POLICY_SCHEMA_VERSION: u32 = 1;
 const POLICY_AUDIT_TYPE: &str = "chat_action_policy";
 const ACTION_AUDIT_TYPE: &str = "chat_action";
 const CONFIRMED_ACTION: &str = "action_policy.confirmed";
+const DISPLAYED_ACTION: &str = "action_policy.displayed";
 
 fn policy_audit_key(workspace_id: &str, sheep_id: &str) -> String {
     format!("{workspace_id}/{sheep_id}")
@@ -227,14 +228,15 @@ fn confirmation_matches(
     now: Timestamp,
 ) -> Result<bool, String> {
     let audit_key = policy_audit_key(flock_id, &policy.config.sheep_id);
-    let records = store
-        .list_audit(POLICY_AUDIT_TYPE, &audit_key, 200)
+    let latest = store
+        .latest_audit(
+            POLICY_AUDIT_TYPE,
+            &audit_key,
+            CONFIRMED_ACTION,
+            AuditDecision::Allowed,
+        )
         .map_err(|error| format!("policy confirmation: {error}"))?;
-    let confirmations: Vec<_> = records
-        .iter()
-        .filter(|row| row.action == CONFIRMED_ACTION && row.decision == AuditDecision::Allowed)
-        .collect();
-    let Some(latest) = confirmations.last() else {
+    let Some(latest) = latest else {
         audit_policy(
             store,
             "action_policy.unconfirmed",
@@ -313,10 +315,10 @@ fn audit_policy(
 }
 
 impl ChatCoordinator {
-    /// Confirms the exact loaded policy revision. Only the authenticated local
-    /// human can do this, and the confirmation is durable before mediation is
-    /// enabled. Any later change to the file invalidates the confirmation.
-    pub fn confirm_action_policy(&mut self, policy: &ActionPolicy) -> Result<(), String> {
+    fn validate_policy_for_confirmation(
+        &self,
+        policy: &ActionPolicy,
+    ) -> Result<(String, ContentHash, Vec<CommandRule>), String> {
         let actor = self
             .actor()
             .map_err(|reason| format!("human identity unavailable: {reason}"))?
@@ -333,6 +335,85 @@ impl ChatCoordinator {
         }
         let fingerprint = policy.fingerprint()?;
         let rules = policy.command_rules(&self.executables)?;
+        Ok((actor, fingerprint, rules))
+    }
+
+    /// Displays the complete policy and nonce, then records that exact display
+    /// only after the writer has accepted and flushed the presentation.
+    pub(crate) fn display_action_policy_confirmation(
+        &mut self,
+        policy: &ActionPolicy,
+        writer: &mut impl std::io::Write,
+    ) -> Result<String, String> {
+        let (actor, fingerprint, rules) = self.validate_policy_for_confirmation(policy)?;
+        let fence_policy =
+            FencePolicy::new(policy.version.clone(), rules, self.executables.clone())
+                .map_err(|error| format!("action policy: {error}"))?;
+        let mut presentation = format!(
+            "Action policy confirmation\nWorkspace: {}\nSheep: {}\nVersion: {}\nFingerprint: {}\nRules:\n",
+            policy.workspace_id, policy.sheep_id, policy.version, fingerprint
+        );
+        for (index, rule) in policy.rules.iter().enumerate() {
+            presentation.push_str(&format!(
+                "  {}. {:?}: {:?}\n",
+                index + 1,
+                rule.action_kind,
+                rule.argv
+            ));
+        }
+        writer
+            .write_all(presentation.as_bytes())
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("display action policy: {error}"))?;
+        let nonce = Ulid::new().to_string();
+        writer
+            .write_all(format!("Confirmation nonce: {nonce}\n").as_bytes())
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("display policy nonce: {error}"))?;
+
+        let now = self.now();
+        let active = ActiveActionPolicy {
+            config: policy.clone(),
+            fence_policy,
+            fingerprint,
+        };
+        audit_policy(
+            &mut self.store,
+            DISPLAYED_ACTION,
+            &actor,
+            AuditDecision::Observed,
+            &self.flock_id,
+            &active,
+            serde_json::json!({ "display_nonce": nonce }),
+            now,
+        )?;
+        self.pending_action_policy_confirmation =
+            Some((active.fingerprint.to_string(), nonce.clone()));
+        Ok(nonce)
+    }
+
+    /// Confirms the exact policy only with the nonce displayed for that exact
+    /// revision in this coordinator process. A CLI flag alone is insufficient.
+    pub(crate) fn confirm_action_policy(
+        &mut self,
+        policy: &ActionPolicy,
+        displayed_nonce: &str,
+    ) -> Result<(), String> {
+        let (actor, fingerprint, rules) = self.validate_policy_for_confirmation(policy)?;
+        let fingerprint_text = fingerprint.to_string();
+        let displayed = self
+            .pending_action_policy_confirmation
+            .as_ref()
+            .is_some_and(|(shown_fingerprint, shown_nonce)| {
+                !displayed_nonce.is_empty()
+                    && shown_fingerprint == &fingerprint_text
+                    && shown_nonce == displayed_nonce
+            });
+        if !displayed {
+            return Err(
+                "policy confirmation requires the nonce displayed for this revision".into(),
+            );
+        }
         let fence_policy =
             FencePolicy::new(policy.version.clone(), rules, self.executables.clone())
                 .map_err(|error| format!("action policy: {error}"))?;
@@ -349,12 +430,16 @@ impl ChatCoordinator {
             AuditDecision::Allowed,
             &self.flock_id,
             &active,
-            serde_json::json!({ "confirmed_by": actor }),
+            serde_json::json!({
+                "confirmed_by": actor,
+                "display_nonce": displayed_nonce,
+            }),
             now,
         )?;
         self.policy = active.fence_policy.clone();
         self.action_policy = Some(active.config.clone());
         self.action_policy_active = true;
+        self.pending_action_policy_confirmation = None;
         Ok(())
     }
 
@@ -366,7 +451,7 @@ impl ChatCoordinator {
         }
         let actions = self.adapter.take_requested_actions();
         for action in actions {
-            let Some(turn) = self
+            let Some(current_turn) = self
                 .store
                 .running_chat_turn(self.session)
                 .map_err(|error| format!("turn: {error}"))?
@@ -375,13 +460,34 @@ impl ChatCoordinator {
                     "action.denied",
                     AuditDecision::Denied,
                     &action.command,
-                    None,
+                    Some(action.turn_id),
                     now,
-                    serde_json::json!({ "reason": "no_open_turn" }),
+                    serde_json::json!({
+                        "reason": "no_open_turn",
+                        "claimed_session_id": action.session_id.to_string(),
+                        "claimed_turn_id": action.turn_id.to_string(),
+                    }),
                 )?;
                 continue;
             };
-            self.mediate_action_in_turn(action, turn.id, now)?;
+            if action.session_id != self.session || action.turn_id != current_turn.id {
+                self.audit_action(
+                    "action.denied",
+                    AuditDecision::Denied,
+                    &action.command,
+                    Some(action.turn_id),
+                    now,
+                    serde_json::json!({
+                        "reason": "action_provenance_mismatch",
+                        "claimed_session_id": action.session_id.to_string(),
+                        "current_session_id": self.session.to_string(),
+                        "claimed_turn_id": action.turn_id.to_string(),
+                        "current_turn_id": current_turn.id.to_string(),
+                    }),
+                )?;
+                continue;
+            }
+            self.mediate_action_in_turn(action, current_turn.id, now)?;
         }
         Ok(())
     }
@@ -396,6 +502,38 @@ impl ChatCoordinator {
     ) -> Result<(), String> {
         if !self.action_policy_active || self.action_policy.is_none() {
             return Err("action mediation is disabled".to_owned());
+        }
+        if action.session_id != self.session || action.turn_id != turn {
+            self.audit_action(
+                "action.denied",
+                AuditDecision::Denied,
+                &action.command,
+                Some(action.turn_id),
+                now,
+                serde_json::json!({
+                    "reason": "action_provenance_mismatch",
+                    "claimed_session_id": action.session_id.to_string(),
+                    "current_session_id": self.session.to_string(),
+                    "claimed_turn_id": action.turn_id.to_string(),
+                    "requested_turn_id": turn.to_string(),
+                }),
+            )?;
+            return Ok(());
+        }
+        let open_turn = self
+            .store
+            .running_chat_turn(self.session)
+            .map_err(|error| format!("turn: {error}"))?;
+        if !open_turn.is_some_and(|open| open.id == turn) {
+            self.audit_action(
+                "action.denied",
+                AuditDecision::Denied,
+                &action.command,
+                Some(turn),
+                now,
+                serde_json::json!({ "reason": "turn_mismatch" }),
+            )?;
+            return Ok(());
         }
         let allowlisted = self
             .action_policy
@@ -414,21 +552,6 @@ impl ChatCoordinator {
             turn,
         };
         let outcome = evaluate(&action.command, &context, &self.policy, now);
-        let open_turn = self
-            .store
-            .running_chat_turn(self.session)
-            .map_err(|error| format!("turn: {error}"))?;
-        if !open_turn.is_some_and(|open| open.id == turn) {
-            self.audit_action(
-                "action.denied",
-                AuditDecision::Denied,
-                &action.command,
-                Some(turn),
-                now,
-                serde_json::json!({ "reason": "turn_mismatch" }),
-            )?;
-            return Ok(());
-        }
         if !allowlisted {
             let reason = match &outcome {
                 PolicyOutcome::Deny { reason } => *reason,

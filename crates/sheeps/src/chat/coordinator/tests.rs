@@ -11,10 +11,10 @@ use sheeps_core::chat::{
     TerminalBinding, TurnId, TurnOutcome, TurnState,
 };
 use sheeps_core::time::Timestamp;
-use sheeps_store::Store;
 use sheeps_store::chat_model::{
     NewChatApproval, NewChatMessage, NewChatPart, NewChatSession, NewQueueItem, SubmitChatMessage,
 };
+use sheeps_store::{AuditDecision, AuditEventInput, Store};
 use ulid::Ulid;
 
 use super::{ActionPolicy, ActionRule, ChatCoordinator, ChatOptions};
@@ -26,6 +26,7 @@ struct FakeState {
     sent: u32,
     action_polls: u32,
     actions: Vec<RequestedAction>,
+    preserve_action_provenance: bool,
 }
 
 struct FakeAdapter {
@@ -73,7 +74,15 @@ impl ChatAdapter for FakeAdapter {
     }
 
     fn send(&mut self, _binding: &TerminalBinding, envelope: &DeliveryEnvelope) -> DeliveryReceipt {
-        self.state.lock().unwrap().sent += 1;
+        let mut state = self.state.lock().unwrap();
+        state.sent += 1;
+        if !state.preserve_action_provenance {
+            for action in &mut state.actions {
+                action.session_id = envelope.session_id;
+                action.turn_id = envelope.turn_id;
+            }
+        }
+        drop(state);
         DeliveryReceipt::Accepted {
             evidence: AckEvidence {
                 kind: AckKind::TurnStarted,
@@ -110,6 +119,8 @@ impl ChatAdapter for FakeAdapter {
 
 fn read_action(cwd: &std::path::Path) -> RequestedAction {
     RequestedAction {
+        session_id: SessionId::from_ulid(Ulid::new()),
+        turn_id: TurnId::from_ulid(Ulid::new()),
         command: ActionCommand::new(
             ActionKind::Exec,
             vec!["/usr/bin/ls".into(), "-a".into()],
@@ -120,6 +131,21 @@ fn read_action(cwd: &std::path::Path) -> RequestedAction {
         risk: RiskClass::Read,
         reason: Some("inspect the worktree".into()),
     }
+}
+
+fn display_and_confirm(coordinator: &mut ChatCoordinator, policy: &ActionPolicy) -> String {
+    let mut display = Vec::new();
+    let nonce = coordinator
+        .display_action_policy_confirmation(policy, &mut display)
+        .unwrap();
+    let text = String::from_utf8(display).unwrap();
+    assert!(text.contains(&policy.fingerprint().unwrap().to_string()));
+    assert!(text.contains(&nonce));
+    for rule in &policy.rules {
+        assert!(text.contains(&format!("{:?}", rule.argv)));
+    }
+    coordinator.confirm_action_policy(policy, &nonce).unwrap();
+    nonce
 }
 
 fn mediation_policy() -> ActionPolicy {
@@ -516,9 +542,14 @@ fn unconfirmed_policy_never_polls_and_a_change_needs_a_new_confirmation() {
             .any(|row| row.action == "action_policy.unconfirmed")
     );
 
-    coordinator
-        .confirm_action_policy(&mediation_policy())
-        .unwrap();
+    let original_policy = mediation_policy();
+    assert!(
+        coordinator
+            .confirm_action_policy(&original_policy, "not-displayed")
+            .is_err(),
+        "a flag or guessed nonce cannot replace policy presentation"
+    );
+    display_and_confirm(&mut coordinator, &original_policy);
     drop(coordinator);
     drop(state);
 
@@ -551,6 +582,75 @@ fn unconfirmed_policy_never_polls_and_a_change_needs_a_new_confirmation() {
 }
 
 #[test]
+fn latest_confirmation_after_more_than_two_hundred_events_blocks_policy_rollback() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
+    let session = SessionId::from_ulid(Ulid::new());
+    seed_queued(&mut store, session, Timestamp::from_millis(1));
+    let first_policy = mediation_policy();
+    let state = Arc::new(Mutex::new(FakeState {
+        ready: true,
+        ..FakeState::default()
+    }));
+    let mut coordinator = open_mediating(
+        directory.path(),
+        session,
+        state.clone(),
+        Some(first_policy.clone()),
+        store,
+    );
+    display_and_confirm(&mut coordinator, &first_policy);
+
+    for index in 0..205 {
+        coordinator
+            .store
+            .record_audit(AuditEventInput {
+                event_id: Ulid::new(),
+                actor: "system".into(),
+                action: "action_policy.denied".into(),
+                resource_type: "chat_action_policy".into(),
+                resource_id: "flock_test/mimosa".into(),
+                decision: AuditDecision::Denied,
+                policy_version: Some("noise".into()),
+                payload: serde_json::json!({ "index": index }),
+                correlation_id: None,
+                occurred_at_ms: 10 + index,
+            })
+            .unwrap();
+    }
+
+    let mut newer_policy = first_policy;
+    newer_policy.version = "policy-mediation-2".into();
+    display_and_confirm(&mut coordinator, &newer_policy);
+    drop(coordinator);
+
+    let state = Arc::new(Mutex::new(FakeState {
+        ready: true,
+        actions: vec![read_action(directory.path())],
+        ..FakeState::default()
+    }));
+    let store = Store::open(directory.path().join("state.sqlite3")).unwrap();
+    let mut coordinator = open_mediating(
+        directory.path(),
+        session,
+        state.clone(),
+        Some(mediation_policy()),
+        store,
+    );
+    coordinator.tick().unwrap();
+
+    assert_eq!(state.lock().unwrap().action_polls, 0);
+    let policy_events = coordinator
+        .store
+        .list_audit("chat_action_policy", "flock_test/mimosa", 500)
+        .unwrap();
+    assert!(policy_events.iter().any(|row| {
+        row.action == "action_policy.changed"
+            && row.payload["reason"] == "policy changed after confirmation"
+    }));
+}
+
+#[test]
 fn approved_action_uses_only_a_grant_from_its_own_turn() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
@@ -564,11 +664,12 @@ fn approved_action_uses_only_a_grant_from_its_own_turn() {
         ..FakeState::default()
     }));
     let mut coordinator = open_mediating(directory.path(), session, state, Some(policy), store);
-    coordinator
-        .confirm_action_policy(&mediation_policy())
-        .unwrap();
+    display_and_confirm(&mut coordinator, &mediation_policy());
 
     let (gate, turn) = gate_then_approve(&mut coordinator, &action);
+    let mut action = action;
+    action.session_id = session;
+    action.turn_id = turn;
     assert_eq!(gate.policy_version, "policy-mediation-1");
     let now = coordinator.now();
 
@@ -630,10 +731,11 @@ fn a_grant_from_another_turn_or_session_is_refused() {
         ..FakeState::default()
     }));
     let mut coordinator = open_mediating(directory.path(), session, state, Some(policy), store);
-    coordinator
-        .confirm_action_policy(&mediation_policy())
-        .unwrap();
-    let (_gate, _turn) = gate_then_approve(&mut coordinator, &action);
+    display_and_confirm(&mut coordinator, &mediation_policy());
+    let (_gate, turn) = gate_then_approve(&mut coordinator, &action);
+    let mut action = action;
+    action.session_id = session;
+    action.turn_id = turn;
     let now = coordinator.now();
 
     let other_turn = TurnId::from_ulid(Ulid::new());
@@ -696,6 +798,50 @@ fn a_grant_from_another_turn_or_session_is_refused() {
 }
 
 #[test]
+fn a_delayed_action_from_a_previous_turn_is_rejected_before_grant_evaluation() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
+    let session = SessionId::from_ulid(Ulid::new());
+    seed_queued(&mut store, session, Timestamp::from_millis(1));
+    let old_turn = TurnId::from_ulid(Ulid::new());
+    let mut delayed = read_action(directory.path());
+    delayed.session_id = session;
+    delayed.turn_id = old_turn;
+    let state = Arc::new(Mutex::new(FakeState {
+        ready: true,
+        actions: vec![delayed],
+        preserve_action_provenance: true,
+        ..FakeState::default()
+    }));
+    let mut coordinator = open_mediating(
+        directory.path(),
+        session,
+        state.clone(),
+        Some(mediation_policy()),
+        store,
+    );
+    display_and_confirm(&mut coordinator, &mediation_policy());
+
+    coordinator.tick().unwrap();
+
+    let current_turn = coordinator
+        .store
+        .running_chat_turn(session)
+        .unwrap()
+        .unwrap()
+        .id;
+    assert_ne!(old_turn, current_turn);
+    assert_eq!(state.lock().unwrap().action_polls, 1);
+    assert!(coordinator.pending_gates().unwrap().is_empty());
+    assert!(
+        action_audit(&mut coordinator, "action.denied")
+            .iter()
+            .any(|event| event["reason"] == "action_provenance_mismatch")
+    );
+    assert!(action_audit(&mut coordinator, "action.allowed").is_empty());
+}
+
+#[test]
 fn ending_a_turn_revokes_its_unused_grants() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
@@ -709,9 +855,7 @@ fn ending_a_turn_revokes_its_unused_grants() {
         ..FakeState::default()
     }));
     let mut coordinator = open_mediating(directory.path(), session, state, Some(policy), store);
-    coordinator
-        .confirm_action_policy(&mediation_policy())
-        .unwrap();
+    display_and_confirm(&mut coordinator, &mediation_policy());
     let (_gate, turn) = gate_then_approve(&mut coordinator, &action);
     let now = coordinator.now();
 
