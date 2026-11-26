@@ -6,6 +6,12 @@ The M0–M3 slice was approved for merge with reservations. The items below are
 the M4 blockers from that audit. They are recorded here as scope, not fixed in
 this document: no behavior changes in this commit.
 
+**Integration condition.** Until M4-1..M4-6 are fixed, `feat/sheeps-integration`
+does not wire action mediation: the coordinator tick never calls
+`ChatAdapter::take_requested_actions`, and the live policy is
+`FencePolicy::restrictive`, so its allowlist is empty. The gate vocabulary stays
+inert rather than opening a path that the audit has not certified.
+
 Baseline: `1a4773a` (`feat/sheeps-chat`), validated by
 `sheeps-chat-check-15` with `FMT_RC=0`, `CLIPPY_RC=0` and `TEST_RC=0`.
 Implementation notes for the accepted slice are in

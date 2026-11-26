@@ -422,7 +422,8 @@ impl ChatCoordinator {
                 .expire_chat_approvals(now)
                 .map_err(|error| format!("gate expiry: {error}"))?;
             self.refresh_health();
-            self.collect_requested_actions()?;
+            // Action mediation stays off until M4-1..M4-6 are fixed: the adapter
+            // is never asked for requested actions and the policy has no rules.
             self.poll_turns(now)?;
             self.last_sweep = Some(now);
         }
