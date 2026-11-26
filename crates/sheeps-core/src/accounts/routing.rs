@@ -51,7 +51,7 @@ pub struct AccountCandidate {
 
 /// Plans one admission without performing I/O.
 ///
-/// Ordering is deterministic: hard pin, continuity, authorization/capability,
+/// Ordering is deterministic: opaque continuity, hard pin, authorization/capability,
 /// quota scopes, sticky priority, least reservations, then stable round-robin.
 pub fn plan_route(
     request: &RouteRequest,
@@ -78,6 +78,47 @@ pub fn plan_route(
                 })
         })
         .collect();
+
+    if !request.continuity_mode.permits_account_change() {
+        if let Some(current) = request.current_account_id.as_deref() {
+            // A hard pin cannot silently move an opaque in-progress turn to a
+            // different account. This is a policy block, not a capacity wait.
+            if request
+                .required_account_id
+                .as_deref()
+                .is_some_and(|required| required != current)
+            {
+                return RouteDecision::Blocked {
+                    reason: WaitReason::BlockedResume,
+                };
+            }
+            if let Some(candidate) = compatible
+                .iter()
+                .find(|candidate| candidate.account.account_id == current)
+            {
+                if candidate.reservations.active_concurrency < candidate.account.max_concurrency
+                    && quota_admits(candidate, request, candidates, now_ms)
+                {
+                    return RouteDecision::Selected {
+                        account_id: current.to_owned(),
+                        selection_cycle: selection_cycle.saturating_add(1),
+                    };
+                }
+                return waiting_for_accounts(
+                    request,
+                    &[candidate],
+                    candidates,
+                    WaitReason::BlockedResume,
+                    now_ms,
+                );
+            }
+            return RouteDecision::Waiting {
+                reason: WaitReason::BlockedResume,
+                candidate_accounts: vec![current.to_owned()],
+                wake_at_ms: None,
+            };
+        }
+    }
 
     if let Some(required) = request.required_account_id.as_deref() {
         if let Some(candidate) = compatible
@@ -107,36 +148,6 @@ pub fn plan_route(
             candidate_accounts: vec![required.to_owned()],
             wake_at_ms: None,
         };
-    }
-
-    if !request.continuity_mode.permits_account_change() {
-        if let Some(current) = request.current_account_id.as_deref() {
-            if let Some(candidate) = compatible
-                .iter()
-                .find(|candidate| candidate.account.account_id == current)
-            {
-                if candidate.reservations.active_concurrency < candidate.account.max_concurrency
-                    && quota_admits(candidate, request, candidates, now_ms)
-                {
-                    return RouteDecision::Selected {
-                        account_id: current.to_owned(),
-                        selection_cycle: selection_cycle.saturating_add(1),
-                    };
-                }
-                return waiting_for_accounts(
-                    request,
-                    &[candidate],
-                    candidates,
-                    WaitReason::BlockedResume,
-                    now_ms,
-                );
-            }
-            return RouteDecision::Waiting {
-                reason: WaitReason::BlockedResume,
-                candidate_accounts: vec![current.to_owned()],
-                wake_at_ms: None,
-            };
-        }
     }
 
     let eligible: Vec<_> = compatible
@@ -517,6 +528,22 @@ mod tests {
                 reason: WaitReason::BlockedResume,
                 candidate_accounts: vec!["a".into()],
                 wake_at_ms: Some(10_000),
+            }
+        );
+    }
+
+    #[test]
+    fn conflicting_hard_pin_blocks_before_opaque_continuity_can_wait() {
+        let a = account("a", 0);
+        let b = account("b", 0);
+        let mut resume = request();
+        resume.continuity_mode = ContinuityMode::OpaqueCli;
+        resume.current_account_id = Some("a".into());
+        resume.required_account_id = Some("b".into());
+        assert_eq!(
+            plan_route(&resume, &[a, b], 0, 100),
+            RouteDecision::Blocked {
+                reason: WaitReason::BlockedResume,
             }
         );
     }

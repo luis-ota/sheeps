@@ -21,6 +21,10 @@ use crate::accounts::identity;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// Stable wire profile qualified by this adapter: JSON-RPC 2.0 over stdio JSONL.
+pub const SUPPORTED_PROTOCOL_VERSION: &str = "stdio-jsonrpc-v2";
+/// CLI version observed when this profile was last qualified (2026-11-26).
+pub const QUALIFIED_CODEX_CLI_VERSION: &str = "codex-cli 0.169.1";
 
 #[derive(Debug, Error)]
 pub enum CodexError {
@@ -36,6 +40,8 @@ pub enum CodexError {
     Timeout,
     #[error("codex app-server returned invalid protocol data from {method}")]
     InvalidProtocol { method: String },
+    #[error("codex app-server protocol version is not supported")]
+    UnsupportedProtocol,
     #[error("codex app-server does not support the required method")]
     CapabilityMissing,
     #[error("codex authentication is required")]
@@ -173,6 +179,15 @@ impl CodexRuntime {
         if !result.is_object() {
             return Err(invalid_protocol("initialize"));
         }
+        if let Some(protocol_version) = result
+            .get("protocolVersion")
+            .or_else(|| result.get("protocol_version"))
+            .and_then(Value::as_str)
+        {
+            if protocol_version != SUPPORTED_PROTOCOL_VERSION {
+                return Err(CodexError::UnsupportedProtocol);
+            }
+        }
         self.send(json!({"method": "initialized", "params": {}}))?;
         Ok(())
     }
@@ -305,7 +320,7 @@ impl CodexRuntime {
         };
         Ok(CodexProbe {
             cli_version: self.cli_version.clone(),
-            protocol_version: "stdio-jsonrpc-v2".to_owned(),
+            protocol_version: SUPPORTED_PROTOCOL_VERSION.to_owned(),
             runtime_generation: self.runtime_generation.clone(),
             account,
             quota,
@@ -489,7 +504,17 @@ fn probe_version(binary: &Path) -> Result<String, CodexError> {
                     .map(str::trim)
                     .find(|line| !line.is_empty())
                     .ok_or(CodexError::VersionProbeFailed)?;
-                return Ok(crate::sanitize::text(version).chars().take(128).collect());
+                let version = crate::sanitize::text(version)
+                    .chars()
+                    .take(128)
+                    .collect::<String>();
+                tracing::debug!(
+                    installed = %version,
+                    qualified = QUALIFIED_CODEX_CLI_VERSION,
+                    protocol = SUPPORTED_PROTOCOL_VERSION,
+                    "codex runtime version observed"
+                );
+                return Ok(version);
             }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -583,6 +608,11 @@ fn owned_by_current_or_root(_uid: u32) -> bool {
 }
 
 pub fn prepare_engine_home(path: &Path) -> Result<(), CodexError> {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(CodexError::EngineHomeFailed);
+        }
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -594,6 +624,11 @@ pub fn prepare_engine_home(path: &Path) -> Result<(), CodexError> {
         .create(path)
         .map_err(|_| CodexError::EngineHomeFailed)?;
     let config = path.join("config.toml");
+    if let Ok(metadata) = fs::symlink_metadata(&config) {
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(CodexError::EngineHomeFailed);
+        }
+    }
     let contents = "# Managed by Sheeps. Credentials are owned by Codex, never Sheeps.\n\
         cli_auth_credentials_store = \"file\"\n";
     let mut options = OpenOptions::new();
@@ -601,7 +636,7 @@ pub fn prepare_engine_home(path: &Path) -> Result<(), CodexError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options
         .open(&config)

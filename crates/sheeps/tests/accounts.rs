@@ -6,7 +6,8 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread::sleep;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -63,6 +64,7 @@ impl Fixture {
         let bun = find_bun();
         let body = r#"import { createInterface } from "node:readline";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
 import { basename, join } from "node:path";
 
 const home = process.env.CODEX_HOME;
@@ -73,7 +75,7 @@ const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 if (process.argv.includes("--version")) {
   process.stdout.write("codex 0.test.1\n", () => process.exit(0));
 } else {
-  input.on("line", (line) => {
+  input.on("line", async (line) => {
   const message = JSON.parse(line);
   const { id, method, params = {} } = message;
   if (method === "initialized") return;
@@ -111,6 +113,8 @@ if (process.argv.includes("--version")) {
   }
   if (method === "account/rateLimits/read") {
     appendFileSync(join(home, "probe-count"), "probe\n");
+    const delayPath = join(home, "fixture-probe-delay-ms");
+    if (existsSync(delayPath)) await setTimeout(Number(readFileSync(delayPath, "utf8")));
     let primary = { usedPercent: 10, windowDurationMins: 15, resetsAt: Math.floor(Date.now() / 1000) + 3600 };
     const fixturePath = join(home, "fixture-quota.json");
     if (existsSync(fixturePath)) primary = JSON.parse(readFileSync(fixturePath, "utf8"));
@@ -128,11 +132,29 @@ if (process.argv.includes("--version")) {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-            let probe = Command::new(&path)
-                .arg("--version")
-                .env("HOME", &self.home)
-                .output()
-                .expect("codex fixture starts");
+            let mut probe = None;
+            for attempt in 0..5 {
+                match Command::new(&path)
+                    .arg("--version")
+                    .env("HOME", &self.home)
+                    .output()
+                {
+                    Ok(output) => {
+                        probe = Some(output);
+                        break;
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && attempt < 4 =>
+                    {
+                        // A just-written script can briefly be ETXTBSY when several
+                        // fixtures launch the shared interpreter in parallel.
+                        sleep(Duration::from_millis(50));
+                    }
+                    Err(error) => panic!("codex fixture starts: {error}"),
+                }
+            }
+            let probe = probe.expect("codex fixture version probe completed");
             assert!(
                 probe.status.success(),
                 "codex fixture version failed: {}",
@@ -179,6 +201,11 @@ if (process.argv.includes("--version")) {
             "resetsAt": reset_seconds
         });
         fs::write(home.join("fixture-quota.json"), quota.to_string()).unwrap();
+    }
+
+    fn set_probe_delay(&self, account: &Value, delay_ms: u64) {
+        let home = PathBuf::from(account["binding"]["engine_home"].as_str().unwrap());
+        fs::write(home.join("fixture-probe-delay-ms"), delay_ms.to_string()).unwrap();
     }
 }
 
@@ -431,6 +458,76 @@ fn disable_and_remove_are_immediate_tombstones() {
     let all = fixture.run(&["accounts", "list", "--include-removed", "--json"]);
     assert_success(&all);
     assert_eq!(json(&all)["accounts"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn disabled_account_cannot_be_logged_in_or_enabled_from_ready() {
+    let fixture = Fixture::new("disabled-login");
+    let account = add(&fixture, "primary");
+    let id = account["account_id"].as_str().unwrap();
+    let enabled_while_ready = fixture.run(&["accounts", "enable", id, "--json"]);
+    assert_eq!(enabled_while_ready.status.code(), Some(6));
+    assert!(stderr(&enabled_while_ready).contains("not allowed"));
+
+    let disabled = fixture.run(&["accounts", "disable", id, "--json"]);
+    assert_success(&disabled);
+    let login = fixture.run(&[
+        "accounts",
+        "login",
+        id,
+        "--device-code",
+        "--login-timeout-secs",
+        "5",
+        "--json",
+    ]);
+    assert_eq!(login.status.code(), Some(6));
+    assert!(stderr(&login).contains("cannot log in"));
+    let inspect = fixture.run(&["accounts", "inspect", id, "--json"]);
+    assert_success(&inspect);
+    assert_eq!(json(&inspect)["account"]["state"], "disabled");
+}
+
+#[test]
+fn concurrent_probes_are_serialized_per_account() {
+    let fixture = Fixture::new("concurrent-probe");
+    let account = add(&fixture, "primary");
+    fixture.set_probe_delay(&account, 2_000);
+    let home = PathBuf::from(account["binding"]["engine_home"].as_str().unwrap());
+    // Enrollment already performed one probe; count only the two checks below.
+    fs::write(home.join("probe-count"), "").unwrap();
+    let id = account["account_id"].as_str().unwrap();
+    let first = fixture
+        .command()
+        .args(["accounts", "check", id, "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let second = fixture
+        .command()
+        .args(["accounts", "check", id, "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let first_output = first.wait_with_output().unwrap();
+    let second_output = second.wait_with_output().unwrap();
+    let mut statuses = [first_output.status.code(), second_output.status.code()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [Some(0), Some(6)]);
+    let blocked = if first_output.status.success() {
+        &second_output
+    } else {
+        &first_output
+    };
+    assert!(stderr(blocked).contains("already in progress"));
+    assert_eq!(
+        fs::read_to_string(home.join("probe-count"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
 }
 
 #[cfg(target_os = "linux")]

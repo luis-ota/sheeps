@@ -9,6 +9,7 @@ pub mod wait;
 
 pub use quota::{NormalizedQuota, NormalizedWindow, QuotaParseIssue};
 pub use routing::{AccountCandidate, RouteDecision, RouteRequest};
+pub use wait::WaitState;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,68 @@ impl AccountState {
     pub const fn accepts_new_work(self) -> bool {
         matches!(self, Self::Ready)
     }
+
+    /// Applies the only lifecycle transitions the account adapters may produce.
+    ///
+    /// Returning `None` is a policy denial, not an invitation to coerce the
+    /// target state. In particular, login and probes cannot revive `Disabled`,
+    /// and only an explicit enable can move `Disabled` to `Ready`.
+    pub const fn transition(self, transition: AccountTransition) -> Option<Self> {
+        match (self, transition) {
+            (
+                Self::PendingLogin | Self::Ready | Self::NeedsAuth,
+                AccountTransition::LoginStarted,
+            ) => Some(Self::PendingLogin),
+            (Self::PendingLogin, AccountTransition::LoginSucceeded) => Some(Self::Ready),
+            (Self::PendingLogin, AccountTransition::LoginFailed) => Some(Self::NeedsAuth),
+            (
+                Self::PendingLogin | Self::Ready | Self::NeedsAuth,
+                AccountTransition::AuthenticationLost,
+            ) => Some(Self::NeedsAuth),
+            (Self::Ready | Self::NeedsAuth, AccountTransition::ProbeAuthenticated) => {
+                Some(Self::Ready)
+            }
+            (
+                Self::PendingLogin | Self::Ready | Self::NeedsAuth | Self::Disabled,
+                AccountTransition::Disabled,
+            ) => Some(Self::Disabled),
+            (Self::Disabled, AccountTransition::Enabled) => Some(Self::Ready),
+            (
+                Self::PendingLogin | Self::Ready | Self::NeedsAuth | Self::Disabled,
+                AccountTransition::Removed,
+            ) => Some(Self::Removed),
+            _ => None,
+        }
+    }
+}
+
+/// Account lifecycle events with an explicit transition table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountTransition {
+    LoginStarted,
+    LoginSucceeded,
+    LoginFailed,
+    AuthenticationLost,
+    ProbeAuthenticated,
+    Disabled,
+    Enabled,
+    Removed,
+}
+
+impl AccountTransition {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LoginStarted => "login_started",
+            Self::LoginSucceeded => "login_succeeded",
+            Self::LoginFailed => "login_failed",
+            Self::AuthenticationLost => "authentication_lost",
+            Self::ProbeAuthenticated => "probe_authenticated",
+            Self::Disabled => "disabled",
+            Self::Enabled => "enabled",
+            Self::Removed => "removed",
+        }
+    }
 }
 
 /// Confidence that two local enrollments represent distinct upstream subjects.
@@ -89,10 +152,6 @@ impl DistinctSubjectStatus {
 pub enum ContinuityMode {
     /// No proven cross-account handoff. An in-progress turn stays on its account.
     OpaqueCli,
-    /// Exact-version native resume was qualified.
-    NativeResume,
-    /// A validated portable checkpoint was qualified.
-    PortableCheckpoint,
     /// The caller explicitly starts a new logical native thread.
     NewThread,
 }
@@ -101,8 +160,6 @@ impl ContinuityMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OpaqueCli => "opaque_cli",
-            Self::NativeResume => "native_resume",
-            Self::PortableCheckpoint => "portable_checkpoint",
             Self::NewThread => "new_thread",
         }
     }
@@ -110,18 +167,13 @@ impl ContinuityMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "opaque_cli" => Some(Self::OpaqueCli),
-            "native_resume" => Some(Self::NativeResume),
-            "portable_checkpoint" => Some(Self::PortableCheckpoint),
             "new_thread" => Some(Self::NewThread),
             _ => None,
         }
     }
 
     pub const fn permits_account_change(self) -> bool {
-        matches!(
-            self,
-            Self::NativeResume | Self::PortableCheckpoint | Self::NewThread
-        )
+        matches!(self, Self::NewThread)
     }
 }
 
@@ -202,13 +254,64 @@ pub struct ReservationView {
     pub reserved_tokens: u64,
 }
 
+/// Durable reconciliation state for a route and its reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconciliationState {
+    Active,
+    Reconciled,
+}
+
+impl ReconciliationState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Reconciled => "reconciled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "active" => Some(Self::Active),
+            "reconciled" => Some(Self::Reconciled),
+            _ => None,
+        }
+    }
+}
+
+/// Observed lease lifecycle. Expiry is not proof that an executor stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaseStatus {
+    Active,
+    Expired,
+    Released,
+    Reconciled,
+}
+
+/// Explicit operator/coordinator decision after a lease can no longer be trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaseReconciliationAction {
+    Release,
+    Abandon,
+}
+
+impl LeaseReconciliationAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::Abandon => "abandon",
+        }
+    }
+}
+
 /// Why admission could not happen immediately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitReason {
     Capacity,
     Authentication,
-    Billing,
     BlockedResume,
     RequiredAccount,
     Configuration,
@@ -219,7 +322,6 @@ impl WaitReason {
         match self {
             Self::Capacity => "capacity",
             Self::Authentication => "authentication",
-            Self::Billing => "billing",
             Self::BlockedResume => "blocked_resume",
             Self::RequiredAccount => "required_account",
             Self::Configuration => "configuration",
@@ -230,7 +332,6 @@ impl WaitReason {
         match raw {
             "capacity" => Some(Self::Capacity),
             "authentication" => Some(Self::Authentication),
-            "billing" => Some(Self::Billing),
             "blocked_resume" => Some(Self::BlockedResume),
             "required_account" => Some(Self::RequiredAccount),
             "configuration" => Some(Self::Configuration),
@@ -246,6 +347,33 @@ impl WaitReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_transition_table_denies_login_and_probe_resurrection() {
+        use AccountTransition::*;
+
+        assert_eq!(
+            AccountState::Disabled.transition(LoginStarted),
+            None,
+            "disabled accounts cannot be logged back in implicitly"
+        );
+        assert_eq!(
+            AccountState::PendingLogin.transition(ProbeAuthenticated),
+            None,
+            "a probe cannot complete a pending login"
+        );
+        assert_eq!(
+            AccountState::PendingLogin.transition(LoginSucceeded),
+            Some(AccountState::Ready)
+        );
+        assert_eq!(
+            AccountState::Disabled.transition(Enabled),
+            Some(AccountState::Ready)
+        );
+        assert_eq!(AccountState::NeedsAuth.transition(Enabled), None);
+        assert_eq!(AccountState::Ready.transition(Enabled), None);
+        assert_eq!(AccountState::Removed.transition(LoginStarted), None);
+    }
 
     #[test]
     fn not_before_can_delay_a_passed_reset_probe() {

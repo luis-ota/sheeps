@@ -85,6 +85,14 @@ impl NormalizedQuota {
     }
 }
 
+/// Canonical durable probe-lock key for one account runtime.
+///
+/// Direct checks and ticket-driven probes must use this exact key so they
+/// cannot overlap. Quota scopes affect admission, not runtime ownership.
+pub fn probe_scope_key(account_id: &str) -> String {
+    format!("account:{account_id}")
+}
+
 /// Parses the documented multi-bucket response and its single-bucket fallback.
 ///
 /// Missing or malformed fields stay unknown. A non-null unfamiliar

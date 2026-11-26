@@ -201,8 +201,6 @@ pub enum WaitAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ContinuityArg {
     OpaqueCli,
-    NativeResume,
-    PortableCheckpoint,
     NewThread,
 }
 
@@ -210,8 +208,6 @@ impl ContinuityArg {
     pub fn as_domain(self) -> sheeps_core::accounts::ContinuityMode {
         match self {
             Self::OpaqueCli => sheeps_core::accounts::ContinuityMode::OpaqueCli,
-            Self::NativeResume => sheeps_core::accounts::ContinuityMode::NativeResume,
-            Self::PortableCheckpoint => sheeps_core::accounts::ContinuityMode::PortableCheckpoint,
             Self::NewThread => sheeps_core::accounts::ContinuityMode::NewThread,
         }
     }

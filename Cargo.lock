@@ -1701,20 +1701,26 @@ dependencies = [
 name = "sheeps"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "crossterm",
  "directories",
+ "fs2",
  "libc",
  "ratatui",
  "serde",
  "serde_json",
+ "sha2",
  "sheeps-core",
  "sheeps-herdr",
  "sheeps-store",
+ "tempfile",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "toml",
  "tracing",
+ "ulid",
  "vt100",
 ]
 
@@ -1734,11 +1740,13 @@ dependencies = [
 name = "sheeps-core"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "schemars",
  "secrecy",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "tracing",
@@ -1753,6 +1761,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sheeps-core",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

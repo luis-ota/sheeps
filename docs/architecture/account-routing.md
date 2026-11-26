@@ -67,7 +67,7 @@ Use opaque IDs, schema versions, UTC timestamps, row revisions and deletion tomb
 | `checkpoint` | Native locator, transcript/tool cursors, artifact manifest, worktree, pending effects/approvals and adapter/schema version |
 | `wait_ticket` | Run/step, reason, candidate set, nullable wake time, queue age/priority, generation and pause/cancel state |
 | `pool_wait_state` | CLI/provider/pool/eligibility class, generation and next coordinated probe |
-| `routing_event` and outbox | Atomic decision audit plus durable wake/dispatch intent |
+| `routing_event` and `wait_ticket` | Atomic decision audit plus the durable account scheduling source; the general outbox is not used for account wakes |
 
 A single `remaining_quota` field is insufficient. One account can simultaneously encounter short and long plan windows, model-specific limits, organization budgets and concurrency caps. Multiple credentials may share all of them.
 
@@ -136,7 +136,7 @@ pool_next_check  = min(ready_at of authorized compatible accounts)
 
 If A has windows resetting at 14:00 and 16:00, and B can recover at 15:00, check B at 15:00. Do not wake A at 14:00. An unknown blocker prevents a definite recovery time for that account; known viable routes can still have a scheduled check.
 
-Atomically save the checkpoint, waiting tickets, pool generation, audit event and outbox wake intent. Release active inference reservations after quiescence. One probe lease per shared scope coordinates affected pools and waiters. At the due time, inspect supported quota status or use one real queued request if no non-billable status API exists. A passed timestamp means eligible to probe, not restored capacity.
+Atomically save the checkpoint, waiting tickets, pool generation, and audit event. Release active inference reservations after quiescence. Waiting tickets are the account scheduler's sole wake source; do not duplicate account wakes in the general outbox. One canonical probe lease per account runtime coordinates direct and ticket-driven probes, while shared quota scopes still block every mapped member at admission. At the due time, inspect supported quota status or use one real queued request if no non-billable status API exists. A passed timestamp means eligible to probe, not restored capacity.
 
 Honor `Retry-After` as seconds or HTTP date [H1]; add only nonnegative jitter after known lower bounds. Unknown resets use sparse bounded checks with backoff and a positive floor, labeled “next check,” never “reset.” Authentication and billing repair do not use quota timers.
 
@@ -146,7 +146,7 @@ Use FIFO with bounded priority boosts and aging; retries keep their queue age. D
 
 ## 7. Persistence, recovery and concurrent ownership
 
-Use the foundation's SQLite WAL single-writer coordinator and transactional outbox. Commit attempt outcome, quota changes, route/wait transitions, audit and outbox intent together. Compare-and-swap revisions guard stale writes. Index waiting state/deadlines; never persist a stale whole-pool snapshot over newer state.
+Use the foundation's SQLite WAL single-writer coordinator. Commit attempt outcome, quota changes, route/wait transitions, lease reconciliation, and audit together. For account capacity, `wait_ticket` is the only durable scheduler; the general transactional outbox remains available for unrelated external effects. Compare-and-swap revisions guard stale writes. Index waiting state/deadlines; never persist a stale whole-pool snapshot over newer state.
 
 Persist tool intent before dispatch and its result after completion. A crash between side effect and result creates an `unknown` operation. Reconcile using engine/external status or supported idempotency keys; otherwise remain blocked. **An outbox does not guarantee exactly-once arbitrary shell effects.**
 

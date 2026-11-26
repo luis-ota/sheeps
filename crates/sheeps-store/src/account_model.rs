@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use sheeps_core::accounts::{
-    AccountState, ContinuityMode, DistinctSubjectStatus, EngineBinding, QuotaWindow, RouteRequest,
-    WaitReason,
+    AccountState, AccountTransition, ContinuityMode, DistinctSubjectStatus, EngineBinding,
+    LeaseReconciliationAction, LeaseStatus, QuotaWindow, ReconciliationState, RouteRequest,
+    WaitReason, WaitState,
 };
 
 use crate::TimestampMs;
@@ -88,6 +89,8 @@ pub struct EnrollmentResult {
 pub struct CompleteEnrollment {
     pub account_id: String,
     pub expected_generation: u64,
+    pub expected_credential_generation: u64,
+    pub expected_subject_hmac: Option<String>,
     pub runtime_generation: String,
     pub cli_version: String,
     pub protocol_version: String,
@@ -104,7 +107,7 @@ pub struct CompleteEnrollment {
 pub struct SetAccountState {
     pub account_id: String,
     pub expected_generation: u64,
-    pub state: AccountState,
+    pub transition: AccountTransition,
     pub actor: String,
     pub updated_at_ms: TimestampMs,
 }
@@ -137,6 +140,7 @@ pub struct RecordQuotaObservation {
     pub evidence_hash: String,
     pub issue_codes: Vec<String>,
     pub windows: Vec<NewQuotaWindow>,
+    pub snapshot_complete: bool,
     pub observed_at_ms: TimestampMs,
 }
 
@@ -167,7 +171,7 @@ pub enum AdmitOutcome {
         wake_at_ms: Option<TimestampMs>,
         generation: u64,
         probe_count: u32,
-        ticket_state: String,
+        ticket_state: WaitState,
     },
     Blocked {
         reason: WaitReason,
@@ -181,7 +185,7 @@ pub struct WaitTicketRecord {
     pub step_id: String,
     pub pool_id: String,
     pub reason: WaitReason,
-    pub state: String,
+    pub state: WaitState,
     pub candidate_accounts: Vec<String>,
     pub request: RouteRequest,
     pub owner: String,
@@ -201,7 +205,7 @@ pub struct WaitTicketRecord {
 pub struct ChangeWaitState {
     pub ticket_id: String,
     pub expected_generation: u64,
-    pub state: String,
+    pub state: WaitState,
     pub actor: String,
     pub now_ms: TimestampMs,
 }
@@ -212,6 +216,54 @@ pub struct ReleaseAccountLease {
     pub owner: String,
     pub expected_fencing_token: u64,
     pub released_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountLeaseRecord {
+    pub lease_id: String,
+    pub account_id: String,
+    pub run_id: String,
+    pub attempt_id: Option<String>,
+    pub owner: String,
+    pub fencing_token: u64,
+    pub reserved_concurrency: u32,
+    pub reserved_tokens: u64,
+    pub reserved_spend_micros: u64,
+    pub acquired_at_ms: TimestampMs,
+    pub expires_at_ms: TimestampMs,
+    pub heartbeat_at_ms: TimestampMs,
+    pub released_at_ms: Option<TimestampMs>,
+    pub status: LeaseStatus,
+    pub reconciliation_state: ReconciliationState,
+    pub reconciled_at_ms: Option<TimestampMs>,
+    pub reconciliation_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatAccountLease {
+    pub lease_id: String,
+    pub owner: String,
+    pub expected_fencing_token: u64,
+    pub lease_ttl_ms: i64,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconcileAccountLease {
+    pub lease_id: String,
+    pub owner: String,
+    pub expected_fencing_token: u64,
+    pub action: LeaseReconciliationAction,
+    pub reason: String,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RescheduleWaitAfterProbeFailure {
+    pub ticket_id: String,
+    pub expected_generation: u64,
+    pub error_code: String,
+    pub now_ms: TimestampMs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +280,7 @@ pub struct ProbeClaim {
     pub account_id: String,
     pub scope_key: String,
     pub owner: String,
+    pub generation: u64,
     pub acquired_at_ms: TimestampMs,
 }
 

@@ -1,13 +1,57 @@
-//! Durable wait-ticket helpers shared by the store and coordinator.
+//! Canonical durable wait-ticket state machine shared by the store and coordinator.
+
+use serde::{Deserialize, Serialize};
 
 use super::WaitReason;
 use crate::time::Timestamp;
 
-pub const WAIT_STATE_WAITING: &str = "waiting";
-pub const WAIT_STATE_PAUSED: &str = "paused";
-pub const WAIT_STATE_CANCELLED: &str = "cancelled";
-pub const WAIT_STATE_ADMITTED: &str = "admitted";
-pub const WAIT_STATE_BLOCKED: &str = "blocked";
+/// The only persisted wait-ticket states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitState {
+    Waiting,
+    Paused,
+    Cancelled,
+    Admitted,
+    Blocked,
+}
+
+impl WaitState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Paused => "paused",
+            Self::Cancelled => "cancelled",
+            Self::Admitted => "admitted",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "waiting" => Some(Self::Waiting),
+            "paused" => Some(Self::Paused),
+            "cancelled" => Some(Self::Cancelled),
+            "admitted" => Some(Self::Admitted),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Cancelled | Self::Admitted | Self::Blocked)
+    }
+
+    /// User-driven pause/resume/cancel transitions. Admission and blocking are
+    /// produced only by the transactional router.
+    pub const fn can_change_to(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (Self::Waiting | Self::Paused, Self::Paused | Self::Cancelled)
+                | (Self::Paused, Self::Waiting)
+        )
+    }
+}
 
 /// Monotonic sleep duration for a persisted UTC deadline.
 ///
@@ -19,16 +63,16 @@ pub fn sleep_until(deadline: Timestamp, now: Timestamp) -> std::time::Duration {
 }
 
 /// A wait is due only while active and at/after its durable deadline.
-pub fn is_due(state: &str, wake_at_ms: i64, now_ms: i64) -> bool {
-    state == WAIT_STATE_WAITING && wake_at_ms <= now_ms
+pub fn is_due(state: WaitState, wake_at_ms: i64, now_ms: i64) -> bool {
+    state == WaitState::Waiting && wake_at_ms <= now_ms
 }
 
 /// Pause/cancel always win over a wake that was already persisted.
-pub fn may_admit_after_wake(state: &str, generation: u64, expected_generation: u64) -> bool {
-    state == WAIT_STATE_WAITING && generation == expected_generation
+pub fn may_admit_after_wake(state: WaitState, generation: u64, expected_generation: u64) -> bool {
+    state == WaitState::Waiting && generation == expected_generation
 }
 
-/// Authentication and billing repair do not borrow quota timers.
+/// Authentication repair does not borrow quota timers.
 pub fn timer_allowed(reason: WaitReason) -> bool {
     reason.uses_quota_timer()
 }
@@ -39,23 +83,31 @@ mod tests {
 
     #[test]
     fn only_live_waiting_tickets_are_due() {
-        assert!(is_due(WAIT_STATE_WAITING, 100, 100));
-        assert!(!is_due(WAIT_STATE_WAITING, 101, 100));
-        assert!(!is_due(WAIT_STATE_PAUSED, 100, 100));
-        assert!(!is_due(WAIT_STATE_CANCELLED, 100, 100));
+        assert!(is_due(WaitState::Waiting, 100, 100));
+        assert!(!is_due(WaitState::Waiting, 101, 100));
+        assert!(!is_due(WaitState::Paused, 100, 100));
+        assert!(!is_due(WaitState::Cancelled, 100, 100));
     }
 
     #[test]
     fn stale_generation_cannot_admit_after_pause_or_cancel() {
-        assert!(may_admit_after_wake(WAIT_STATE_WAITING, 3, 3));
-        assert!(!may_admit_after_wake(WAIT_STATE_PAUSED, 3, 3));
-        assert!(!may_admit_after_wake(WAIT_STATE_WAITING, 4, 3));
+        assert!(may_admit_after_wake(WaitState::Waiting, 3, 3));
+        assert!(!may_admit_after_wake(WaitState::Paused, 3, 3));
+        assert!(!may_admit_after_wake(WaitState::Waiting, 4, 3));
     }
 
     #[test]
-    fn auth_and_billing_do_not_use_quota_timers() {
+    fn user_transitions_are_explicit_and_terminal_states_stay_terminal() {
+        assert!(WaitState::Paused.can_change_to(WaitState::Waiting));
+        assert!(WaitState::Waiting.can_change_to(WaitState::Cancelled));
+        assert!(!WaitState::Waiting.can_change_to(WaitState::Admitted));
+        assert!(!WaitState::Cancelled.can_change_to(WaitState::Waiting));
+        assert!(!WaitState::Blocked.can_change_to(WaitState::Waiting));
+    }
+
+    #[test]
+    fn auth_repair_does_not_use_quota_timers() {
         assert!(!timer_allowed(WaitReason::Authentication));
-        assert!(!timer_allowed(WaitReason::Billing));
         assert!(timer_allowed(WaitReason::Capacity));
     }
 }
