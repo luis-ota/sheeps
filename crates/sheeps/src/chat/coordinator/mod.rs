@@ -55,14 +55,6 @@ pub enum SubmitResult {
     Empty,
 }
 
-/// Result of a structured action requested by the adapter.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActionGate {
-    Gated(ChatApprovalId),
-    Allowed(sheeps_core::chat::AllowReason),
-    Denied(&'static str),
-}
-
 #[derive(Debug, Default)]
 struct SystemClock;
 
