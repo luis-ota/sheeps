@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-Apache--2.0-92A491?style=for-the-badge" alt="License: Apache-2.0">
 </p>
 
-> **Fase atual:** pesquisa e estrutura documental concluídas; esqueleto do workspace Rust criado, sem produto funcional. Decisões estruturais seguem pendentes. O capataz tem proposta de produto e arquitetura, com liberação recomendada em fases F0–F3.
+> **Current phase:** research and workspace scaffold. The `feat/sheeps-accounts` branch adds a functional Codex/OpenAI account registry, deterministic admission, and durable capacity-wait scheduler; the remaining product milestones are still proposals.
 
 ---
 
@@ -118,6 +118,22 @@ A entrega recomendada é incremental: **F0** sombra (só leitura e planos), **F1
 | [Fundação de engenharia](docs/engineering/foundation.md) | Stack, repositório e qualidade | Proposta |
 | [Questões em aberto](docs/open-questions.md) | Decisões que ainda dependem de validação | Em aberto |
 | [ADRs](docs/decisions/README.md) | Processo e decisões propostas | Proposta |
+
+## Account routing slice
+
+The `codex` / `openai` account registry and durable capacity scheduler are
+available on the `feat/sheeps-accounts` branch:
+
+```sh
+sheeps accounts add --label primary --device-code --json
+sheeps accounts add --label secondary --device-code --json
+sheeps accounts check --all --json
+sheeps pools inspect --json
+```
+
+See [the implementation contract](docs/architecture/account-routing-implementation.md)
+for commands, persistence, security boundaries, and qualification gates. This
+slice does not claim cross-account native session portability.
 
 ## 🔐 Princípios
 

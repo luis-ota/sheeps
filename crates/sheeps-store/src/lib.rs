@@ -5,6 +5,7 @@
 //! composta (estado + evento + outbox) usa `BEGIN IMMEDIATE`; efeitos externos
 //! acontecem fora da transação e são confirmados por recibos duráveis.
 
+pub mod account_model;
 pub mod backup;
 pub mod chat_model;
 pub mod connection;
@@ -20,6 +21,7 @@ pub mod repositories;
 pub mod validation;
 pub mod writer;
 
+pub use account_model::*;
 pub use chat_model::*;
 pub use error::StoreError;
 pub use health::HealthReport;

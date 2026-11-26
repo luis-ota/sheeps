@@ -2,6 +2,8 @@
 
 Status: product proposal, not implemented or approved for release. Date: 2026-11-25.
 
+> Implementation slice: [`account-routing-implementation.md`](../architecture/account-routing-implementation.md) records the CLI and durable scheduler available on `feat/sheeps-accounts`. Full release remains gated by the milestones below.
+
 See the [architecture contract](../architecture/account-routing.md) for persistence, adapter boundaries, scheduling and evidence. This proposal consolidates the supplied account-routing research, with same-CLI/provider rotation as the primary scope.
 
 ## 1. User promise

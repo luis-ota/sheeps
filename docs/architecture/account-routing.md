@@ -2,6 +2,8 @@
 
 Status: proposed architecture, not an approved ADR or implemented capability. Date: 2026-11-25.
 
+> Implementation slice: [`account-routing-implementation.md`](account-routing-implementation.md) records the registry, admission, and durable-wait code shipped on `feat/sheeps-accounts`. It does not complete the M0 qualification gates in this proposal.
+
 This document consolidates the account-routing research supplied on 2026-11-25, including its clarified Codex scope. See [product contract and release gates](../product/account-routing.md) and [engineering foundation](../engineering/foundation.md). External API details below are documented findings from that research, not independently verified runtime behavior; adapter qualification must pin the installed CLI version.
 
 ## 1. Scope and architectural decision

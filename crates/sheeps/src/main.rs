@@ -4,6 +4,7 @@
 //! TUI; no simulated adapter takes part in the production path. See
 //! docs/engineering/foundation.md and docs/architecture/target.md.
 
+mod accounts;
 mod chat;
 mod cli;
 mod onboarding;
@@ -150,6 +151,40 @@ async fn main() -> ExitCode {
                 Err(error) => {
                     eprintln!(
                         "🐑 chat thread failed: {}",
+                        crate::sanitize::text(&error.to_string())
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some(Command::Accounts(command)) => {
+            let run = tokio::task::spawn_blocking(move || accounts::run(command)).await;
+            match run {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&error.message));
+                    ExitCode::from(error.code)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "🐑 account thread failed: {}",
+                        crate::sanitize::text(&error.to_string())
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some(Command::Pools(command)) => {
+            let run = tokio::task::spawn_blocking(move || accounts::run_pools(command)).await;
+            match run {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&error.message));
+                    ExitCode::from(error.code)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "🐑 pool thread failed: {}",
                         crate::sanitize::text(&error.to_string())
                     );
                     ExitCode::from(2)

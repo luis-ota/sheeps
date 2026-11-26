@@ -1,5 +1,8 @@
 //! Internal repositories. No SQLite type crosses the public API.
 
+mod accounts;
+#[cfg(test)]
+mod accounts_tests;
 mod approvals;
 mod artifacts;
 mod attempts;
@@ -18,6 +21,7 @@ mod runs;
 mod schedules;
 mod settings;
 
+pub(crate) use accounts::*;
 pub(crate) use approvals::*;
 pub(crate) use artifacts::*;
 pub(crate) use bots::*;
