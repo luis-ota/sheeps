@@ -1,0 +1,23 @@
+[package]
+name = "sheeps-chat-proof"
+description = "Trusted render evidence and sealed decision capability for chat gates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+render = ["dep:ratatui"]
+
+[dependencies]
+sheeps-core = { workspace = true }
+ratatui = { workspace = true, optional = true }
+
+[dev-dependencies]
+ratatui = { workspace = true }
+tempfile = "3"
+trybuild = "1.0"
+ulid = { workspace = true }
+
+[lints]
+workspace = true

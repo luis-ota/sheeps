@@ -3,10 +3,11 @@
 mod common;
 
 use common::database_path;
+use sheeps_chat_proof::{CommandEvidence, GateView, draw_gate};
 use sheeps_core::chat::{
-    AckEvidence, AckKind, ActionCommand, ActionKind, ChatApproval, ChatApprovalId, CommandEvidence,
-    DecisionScope, MessageId, Origin, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId,
-    SessionState, Turn, TurnId, TurnOutcome, TurnState,
+    AckEvidence, AckKind, ActionCommand, ActionKind, ChatApproval, ChatApprovalId, DecisionScope,
+    MessageId, Origin, Part, PartId, QueueItemId, QueueState, RiskClass, SessionId, SessionState,
+    Turn, TurnId, TurnOutcome, TurnState,
 };
 use sheeps_core::time::Timestamp;
 use sheeps_store::Store;
@@ -20,8 +21,43 @@ fn ts(value: u64) -> Timestamp {
     Timestamp::from_millis(value)
 }
 
+/// The store authenticates decisions against the effective uid; use the same
+/// identity the store accepts.
+fn actor() -> String {
+    format!("uid:{}", rustix::process::geteuid().as_raw())
+}
+
 fn open(directory: &tempfile::TempDir) -> Store {
     Store::open(database_path(directory)).expect("open store")
+}
+
+fn render_evidence(approval: &ChatApproval) -> CommandEvidence {
+    let gate = GateView {
+        id: approval.id,
+        command: approval.command.clone(),
+        risk: approval.risk_class.word().to_owned(),
+        reason: approval.reason.clone(),
+        expires_in: "10m".into(),
+        index: 1,
+        total: 1,
+    };
+    let backend = ratatui::backend::TestBackend::new(120, 24);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let mut evidence = None;
+    terminal
+        .draw(|frame| {
+            evidence = draw_gate(
+                frame,
+                frame.area(),
+                approval.session_id,
+                "mimosa",
+                &gate,
+                true,
+            )
+            .map(|capability| capability.into_evidence());
+        })
+        .unwrap();
+    evidence.expect("the complete gate fits the test backend")
 }
 
 fn new_session(store: &mut Store, bot: &str, now: u64) -> SessionId {
@@ -310,7 +346,9 @@ fn gate_approval_issues_grant_and_chained_audit() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let session = new_session(&mut store, "mimosa", 1);
-    let _ = submit(&mut store, session, "push", 2);
+    let item = submit(&mut store, session, "push", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let turn = turn_for(&mut store, session, item, 4);
     let command = ActionCommand::new(
         ActionKind::Push,
         vec!["git".into(), "push".into(), "origin".into(), "fix".into()],
@@ -322,12 +360,12 @@ fn gate_approval_issues_grant_and_chained_audit() {
     let approval = ChatApproval::request(
         approval_id,
         session,
-        None,
+        Some(turn),
         command.clone(),
         RiskClass::Network,
         Some("tests passed".into()),
         "policy-1",
-        ts(3),
+        ts(5),
         600_000,
     )
     .unwrap();
@@ -337,7 +375,7 @@ fn gate_approval_issues_grant_and_chained_audit() {
                 approval,
                 flock_id: "test-flock".into(),
             },
-            ts(3),
+            ts(5),
         )
         .unwrap();
     assert_eq!(stored.state, sheeps_core::chat::GateState::Pending);
@@ -351,10 +389,10 @@ fn gate_approval_issues_grant_and_chained_audit() {
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
-                decided_by: "tester".into(),
-                evidence: CommandEvidence::shown(stored.id, stored.command.clone()),
+                decided_by: actor(),
+                evidence: render_evidence(&stored),
                 note: None,
-                decided_at: ts(4),
+                decided_at: ts(6),
             },
             "test-flock",
         )
@@ -364,8 +402,8 @@ fn gate_approval_issues_grant_and_chained_audit() {
         sheeps_core::chat::GateState::Approved
     );
     let grant = outcome.grant.unwrap();
-    assert!(grant.matches(&command, ts(5)));
-    let now = ts(5);
+    assert!(grant.matches(&command, ts(7)));
+    let now = ts(7);
     assert_eq!(
         store
             .active_grants("test-flock", Some(session), now)
@@ -375,7 +413,7 @@ fn gate_approval_issues_grant_and_chained_audit() {
     );
     assert_eq!(
         store.get_chat_session(session).unwrap().state,
-        SessionState::Queued
+        SessionState::Working
     );
 
     let audit = store.chat_audit(100).unwrap();
@@ -388,7 +426,7 @@ fn gate_approval_issues_grant_and_chained_audit() {
         .find(|row| row.kind == "approval.decided")
         .expect("audit decision");
     assert_eq!(decision.actor_kind, "human");
-    assert_eq!(decision.actor_id.as_deref(), Some("tester"));
+    assert_eq!(decision.actor_id.as_deref(), Some(actor().as_str()));
 }
 
 #[test]
@@ -424,8 +462,8 @@ fn gate_denied_without_grant_and_gate_expired() {
         .deny_chat_gate(
             DenyChatApproval {
                 approval_id,
-                decided_by: "tester".into(),
-                evidence: CommandEvidence::shown(stored.id, stored.command.clone()),
+                decided_by: actor(),
+                evidence: render_evidence(&stored),
                 note: Some("not now".into()),
                 decided_at: ts(3),
             },
@@ -491,7 +529,7 @@ fn grant_does_not_apply_to_changed_command() {
         600_000,
     )
     .unwrap();
-    let evidence = CommandEvidence::shown(approval.id, approval.command.clone());
+    let evidence = render_evidence(&approval);
     let outcome = {
         let approval_id = approval.id;
         store
@@ -508,7 +546,7 @@ fn grant_does_not_apply_to_changed_command() {
                 DecideChatApproval {
                     approval_id,
                     scope: DecisionScope::Flock,
-                    decided_by: "tester".into(),
+                    decided_by: actor(),
                     evidence,
                     note: None,
                     decided_at: ts(3),
@@ -602,7 +640,7 @@ fn grant_is_consumed_once_by_a_turn() {
         600_000,
     )
     .unwrap();
-    let evidence = CommandEvidence::shown(approval.id, approval.command.clone());
+    let evidence = render_evidence(&approval);
     let approval_id = approval.id;
     store
         .request_chat_approval(
@@ -618,7 +656,7 @@ fn grant_is_consumed_once_by_a_turn() {
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Once,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence,
                 note: None,
                 decided_at: ts(6),
@@ -796,13 +834,13 @@ fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
     let turn = turn_for(&mut store, session, item, 4);
     let (approval_id, command) = turn_approval(&mut store, session, turn, 5);
     let stored = store.chat_approval(approval_id).unwrap();
-    let evidence = CommandEvidence::shown(stored.id, stored.command.clone());
+    let evidence = render_evidence(&stored);
     let outcome = store
         .approve_chat_gate(
             DecideChatApproval {
                 approval_id,
                 scope: DecisionScope::Turn,
-                decided_by: "tester".into(),
+                decided_by: actor(),
                 evidence,
                 note: None,
                 decided_at: ts(6),
@@ -817,6 +855,20 @@ fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
     let other = TurnId::from_ulid(Ulid::new());
     assert!(
         store
+            .active_grants_for_turn("test-flock", session, other, ts(7))
+            .unwrap()
+            .is_empty(),
+        "another turn must not even see a bound grant"
+    );
+    assert_eq!(
+        store
+            .active_grants_for_turn("test-flock", session, turn, ts(7))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
             .consume_grant_for("test-flock", session, &command, other, ts(7))
             .unwrap()
             .is_none(),
@@ -827,6 +879,75 @@ fn a_turn_grant_is_bound_and_only_its_turn_can_spend_it() {
         .unwrap()
         .expect("the bound turn can spend it");
     assert_eq!(consumed.used_turn_id, Some(turn));
+}
+
+#[test]
+fn once_grant_cannot_outlive_its_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "mimosa", 1);
+    let first_item = submit(&mut store, session, "first", 2);
+    store.claim_chat_item(session, ts(3)).unwrap().unwrap();
+    let first_turn = turn_for(&mut store, session, first_item, 4);
+    let (approval_id, command) = turn_approval(&mut store, session, first_turn, 5);
+    let stored = store.chat_approval(approval_id).unwrap();
+    let outcome = store
+        .approve_chat_gate(
+            DecideChatApproval {
+                approval_id,
+                scope: DecisionScope::Once,
+                decided_by: actor(),
+                evidence: render_evidence(&stored),
+                note: None,
+                decided_at: ts(6),
+            },
+            "test-flock",
+        )
+        .unwrap();
+    let grant = outcome.grant.unwrap();
+    assert_eq!(grant.turn_id, Some(first_turn));
+
+    let nonce = store.chat_turn(first_turn).unwrap().nonce;
+    store
+        .ack_chat_item(first_item, evidence(&nonce, 7), ts(7))
+        .unwrap();
+    store
+        .finish_chat_turn(first_turn, TurnOutcome::Succeeded, Some(0), None, ts(8))
+        .unwrap();
+    assert!(
+        store
+            .active_grants("test-flock", Some(session), ts(9))
+            .unwrap()
+            .is_empty(),
+        "turn end must revoke an unused once grant"
+    );
+
+    assert!(
+        store
+            .consume_grant_for("test-flock", session, &command, first_turn, ts(9))
+            .unwrap()
+            .is_none(),
+        "a closed turn cannot spend its former grant"
+    );
+    let second_item = submit(&mut store, session, "second", 10);
+    store.claim_chat_item(session, ts(11)).unwrap().unwrap();
+    let second_turn = turn_for(&mut store, session, second_item, 12);
+    assert!(
+        store
+            .consume_grant_for("test-flock", session, &command, second_turn, ts(13))
+            .unwrap()
+            .is_none(),
+        "a later turn cannot spend a once grant from an earlier turn"
+    );
+    assert!(
+        !store
+            .chat_audit(100)
+            .unwrap()
+            .iter()
+            .any(|row| row.kind == "grant.consumed"
+                && row.subject["grant_id"] == grant.id.to_string()),
+        "a rejected spend must not mutate or consume the grant"
+    );
 }
 
 #[test]

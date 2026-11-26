@@ -1,11 +1,11 @@
 # Bot chat engineering plan
 
-**Status:** M0–M3 implemented and merged with reservations; M4 blockers below are pending, and M4–M6 remain planned.
+**Status:** M0–M3 implemented and merged with reservations; M4-1..M4-6 are fixed, and M4–M6 remain planned.
 **Date:** 2026-11-25.
 **Scope:** the chat surface, its control-plane domain, the durability guarantees and the adapter contract. Build order M0–M6, tests and acceptance criteria.
 **Companions:** [bot chat product](../product/bot-chat.md), [engineering foundation](foundation.md), [target architecture](../architecture/target.md), [herdr-core study](../research/herdr-core.md), [implementation notes](bot-chat-m0-m3-notes.md).
 
-**Integration condition.** Until M4-1..M4-6 are fixed, the coordinator does not wire action mediation: the tick never calls `ChatAdapter::take_requested_actions`, and the live policy is `FencePolicy::restrictive`, so its allowlist is empty. The gate vocabulary stays inert rather than opening a path that the audit has not certified.
+**Integration condition.** M4-1..M4-6 are fixed, but action mediation remains intentionally disabled: the tick never calls `ChatAdapter::take_requested_actions`, and the live policy is `FencePolicy::restrictive`, so its allowlist is empty. The gate vocabulary stays inert until a separate audit certifies the mediation path.
 
 ## 1. constraints
 
@@ -80,6 +80,7 @@ Every step after step 2 is recoverable from the store alone. Nothing depends on 
 |---|---|
 | `sheeps` (binary) | chat route, chat widgets, gate widget, palette entries, keymap, terminal guard |
 | `sheeps-core` | `chat` module: queue engine, turn lifecycle, approval engine, policy, reconciler, audit |
+| `sheeps-chat-proof` | sealed render capability and `CommandEvidence`, created only by the trusted gate drawing boundary |
 | `sheeps-herdr` | `ChatAdapter` trait implementation, capability manifest loading, terminal binding, event normalization |
 | `sheeps-store` | migrations, repositories, sequence allocation, event log, backups |
 
@@ -1014,12 +1015,34 @@ These must be answered with a throwaway experiment, not with an assumption:
 - OpenCode V2 `2.4.1`, commit `45b5bd4` (MIT), studied 2026-11-25: `session-inbox` queue/steer semantics, composer behavior, permission gate, command palette and diff viewer. Grammar reference only; no code reused.
 - `herdr-core` `0.1.22`, protocol generation 1, public schema and security documentation, accessed 2026-11-24/25.
 
-## 17. audit follow-up: M4 security blockers
+## 17. audit follow-up: M4 security blockers (fixed)
 
 The M0–M3 slice was approved for merge with reservations. Baseline: `1a4773a`
 (`feat/sheeps-chat`), validated by `sheeps-chat-check-15` with
 `FMT_RC=0`, `CLIPPY_RC=0` and `TEST_RC=0`. Implementation notes are in
 [bot-chat-m0-m3-notes.md](bot-chat-m0-m3-notes.md).
+
+Resolution summary:
+
+- `once` and `turn` grants are bound to the approval turn; unused grants are
+  revoked in the same transaction that closes the turn. Only `flock` survives.
+- Read risk is positive-only. `rg --pre` and `--hostname-bin` escalate, and the
+  shared command semantics reject destructive/executable allowlist rules.
+- The fence refuses shell indirection and attached short-option values, and it
+  resolves dangling symlinks before appending missing suffixes.
+- `CommandEvidence` has no public constructor under any feature. The trusted
+  `sheeps-chat-proof::draw_gate` boundary creates a private render capability
+  only after rendering and fit-checking `env_refs`.
+- Executable identity is an authenticated canonical path, never a basename;
+  relative paths, `/tmp/cat` and symlinked programs fail closed.
+- Program/subcommand/option semantics are shared by fence, risk and rules.
+  Unknown arguments and executable forms such as `git difftool --extcmd`,
+  `cargo test`, `busybox sh` and `find -exec` gate or deny.
+- Evaluation is turn-aware and grant consumption is a single conditional
+  `UPDATE ... RETURNING`. Mediation must use `active_grants_for_turn`.
+- Decision identity comes from `geteuid`; an unavailable identity refuses and
+  audits the decision without changing the gate or issuing a grant.
+- Action mediation is still not wired and the live allowlist is still empty.
 
 Each blocker is done only when the fix and its regression test are in the same
 change and the workspace is green through the shared instabox queue.

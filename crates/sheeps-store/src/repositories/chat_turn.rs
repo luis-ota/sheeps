@@ -35,6 +35,9 @@ pub(crate) fn close_turn(
     // closed the human can no longer authorize it, so it is cancelled instead
     // of staying visible and decidable.
     super::chat_gates::cancel_pending_gates_for_turn(transaction, turn.id, now)?;
+    // A decision made for this turn cannot authorize work after it closes.
+    // Revoke unused single-attempt and turn-scoped grants in the same commit.
+    super::chat_gates::revoke_turn_grants(transaction, turn.id, now)?;
     Ok(())
 }
 

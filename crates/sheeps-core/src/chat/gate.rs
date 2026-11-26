@@ -1,9 +1,8 @@
 //! Gates: the human decision over an action with an external effect.
 //!
 //! A gate protects structured, mediated actions; it is not a sandbox. `enter`
-//! alone never decides: a decision needs a scope key, and only after the exact
-//! command was fully shown to the human. That fact is a typed proof
-//! ([`CommandEvidence`]), not a boolean anyone can pass.
+//! alone never decides: a decision needs a scope key and a human actor. The
+//! store separately requires render evidence from the trusted view boundary.
 
 use serde::{Deserialize, Serialize};
 
@@ -253,36 +252,6 @@ impl GateState {
     }
 }
 
-/// Proof that the exact command of one approval was fully rendered to the
-/// human. It carries the approval identity and the whole [`ActionCommand`]
-/// (argv, cwd, paths and env refs); the store cross-checks it against the
-/// stored approval before deciding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandEvidence {
-    approval_id: ChatApprovalId,
-    command: ActionCommand,
-}
-
-impl CommandEvidence {
-    /// Built by the view after the whole command was rendered on screen.
-    pub fn shown(approval_id: ChatApprovalId, command: ActionCommand) -> Self {
-        Self {
-            approval_id,
-            command,
-        }
-    }
-
-    /// Whether this proof is about exactly this approval and command.
-    pub fn matches(&self, approval: &ChatApproval) -> bool {
-        self.approval_id == approval.id && self.command == approval.command
-    }
-
-    /// The exact command the human saw.
-    pub fn command(&self) -> &ActionCommand {
-        &self.command
-    }
-}
-
 /// Human decision request. One gate per session is visible; the others wait.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatApproval {
@@ -364,27 +333,27 @@ impl ChatApproval {
         self.state == GateState::Pending && now < self.expires_at
     }
 
-    /// Decides with scope. Requires a human, visible command and pending
-    /// request. A `turn` scope is bound to the turn that asked for the action
-    /// and can only be consumed by that same turn.
+    /// Decides with scope. Requires a human and a pending request. `once` and
+    /// `turn` grants are bound to the turn that asked for the action; only a
+    /// `flock` grant may outlive that turn. The store verifies render evidence
+    /// before calling this transition.
     pub fn approve(
         &mut self,
         grant_id: GrantId,
         scope: DecisionScope,
         actor: &HumanActor,
-        evidence: &CommandEvidence,
         now: Timestamp,
     ) -> Result<Grant, GateError> {
-        self.require_decidable(evidence, actor, now)?;
+        self.require_decidable(actor, now)?;
         if scope != DecisionScope::Once
             && (self.risk_class == RiskClass::Destructive || self.command.kind.is_always_gated())
         {
             return Err(GateError::ReusableScopeForbidden);
         }
-        let bound_turn = if scope == DecisionScope::Turn {
-            Some(self.turn_id.ok_or(GateError::TurnRequired)?)
-        } else {
+        let bound_turn = if scope == DecisionScope::Flock {
             None
+        } else {
+            Some(self.turn_id.ok_or(GateError::TurnRequired)?)
         };
         let expires_at =
             Timestamp::from_millis(now.as_millis().saturating_add(scope.max_validity_ms()));
@@ -414,10 +383,9 @@ impl ChatApproval {
         &mut self,
         actor: &HumanActor,
         reason: Option<String>,
-        evidence: &CommandEvidence,
         now: Timestamp,
     ) -> Result<(), GateError> {
-        self.require_decidable(evidence, actor, now)?;
+        self.require_decidable(actor, now)?;
         self.state = GateState::Denied;
         self.decided_at = Some(now);
         self.decided_by = Some(actor.id.clone());
@@ -446,15 +414,7 @@ impl ChatApproval {
         false
     }
 
-    fn require_decidable(
-        &self,
-        evidence: &CommandEvidence,
-        actor: &HumanActor,
-        now: Timestamp,
-    ) -> Result<(), GateError> {
-        if !evidence.matches(self) {
-            return Err(GateError::CommandNotVisible);
-        }
+    fn require_decidable(&self, actor: &HumanActor, now: Timestamp) -> Result<(), GateError> {
         if actor.id.trim().is_empty() {
             return Err(GateError::NotHuman);
         }
@@ -505,8 +465,8 @@ pub struct Grant {
     pub expires_at: Timestamp,
     /// Revocation.
     pub revoked_at: Option<Timestamp>,
-    /// Turn the grant is bound to when the scope is `turn`. A turn-scoped
-    /// grant authorizes nothing outside the turn that asked for the action.
+    /// Turn the grant is bound to for `once` and `turn` scopes. A flock grant
+    /// has no turn binding and is the only reusable scope.
     pub turn_id: Option<TurnId>,
     /// Single consumption instant; a used grant authorizes nothing else.
     pub used_at: Option<Timestamp>,
@@ -516,7 +476,7 @@ pub struct Grant {
 
 impl Grant {
     /// A grant only matches the same hash, only before expiry, only while it
-    /// has not been consumed and, for `turn` scope, only in its own turn.
+    /// has not been consumed and, for `once`/`turn` scope, only in its own turn.
     pub fn matches(&self, command: &ActionCommand, now: Timestamp) -> bool {
         if self.revoked_at.is_some() || self.used_at.is_some() || now >= self.expires_at {
             return false;
@@ -526,7 +486,7 @@ impl Grant {
 
     /// Whether this grant may authorize an action in `turn`.
     pub fn applies_to_turn(&self, turn: TurnId) -> bool {
-        self.scope != DecisionScope::Turn || self.turn_id == Some(turn)
+        self.scope == DecisionScope::Flock || self.turn_id == Some(turn)
     }
 
     /// Whether the grant has not been consumed, revoked or expired.
@@ -571,8 +531,6 @@ impl Grant {
 /// Gate decision errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateError {
-    /// The exact command was not proven visible.
-    CommandNotVisible,
     /// A sheep does not decide.
     NotHuman,
     /// A decision already exists.
@@ -581,7 +539,7 @@ pub enum GateError {
     Expired,
     /// This action can only be approved for one attempt.
     ReusableScopeForbidden,
-    /// A `turn` scope needs an approval bound to a turn.
+    /// A `once` or `turn` scope needs an approval bound to a turn.
     TurnRequired,
     /// The grant belongs to another turn.
     WrongTurn,
@@ -594,12 +552,11 @@ pub enum GateError {
 impl std::fmt::Display for GateError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::CommandNotVisible => "the exact command is not visible",
             Self::NotHuman => "only a human can decide",
             Self::AlreadyDecided => "the gate already has a decision",
             Self::Expired => "the gate expired",
             Self::ReusableScopeForbidden => "this action can only be approved once",
-            Self::TurnRequired => "a turn scope needs a gate created by a turn",
+            Self::TurnRequired => "a once or turn scope needs a gate created by a turn",
             Self::WrongTurn => "the grant belongs to another turn",
             Self::AlreadyUsed => "the grant was already consumed",
             Self::Revoked => "the grant was revoked",
@@ -669,7 +626,7 @@ mod tests {
         ChatApproval::request(
             ChatApprovalId::from_ulid(Ulid::new()),
             SessionId::from_ulid(Ulid::new()),
-            None,
+            Some(TurnId::from_ulid(Ulid::new())),
             command(),
             RiskClass::Network,
             Some("tests passed".into()),
@@ -678,10 +635,6 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap()
-    }
-
-    fn evidence(gate: &ChatApproval) -> CommandEvidence {
-        CommandEvidence::shown(gate.id, gate.command.clone())
     }
 
     /// A reusable scope is allowed for this family and risk, so the turn
@@ -708,28 +661,14 @@ mod tests {
     }
 
     #[test]
-    fn decision_requires_proven_visibility_and_human() {
+    fn decision_requires_a_human() {
         let human = HumanActor::new("luis");
         let mut gate = approval();
-        let mut changed = command();
-        changed.argv.push("--force".into());
-        let wrong_command = CommandEvidence::shown(gate.id, changed);
-        assert_eq!(
-            gate.approve(
-                GrantId::from_ulid(Ulid::new()),
-                DecisionScope::Once,
-                &human,
-                &wrong_command,
-                Timestamp::from_millis(2_000),
-            ),
-            Err(GateError::CommandNotVisible)
-        );
         assert_eq!(
             gate.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &HumanActor::new(""),
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             ),
             Err(GateError::NotHuman)
@@ -739,7 +678,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .is_ok()
@@ -754,7 +692,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Flock,
                 &HumanActor::new("tester"),
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             ),
             Err(GateError::ReusableScopeForbidden)
@@ -771,7 +708,6 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .unwrap();
@@ -793,11 +729,11 @@ mod tests {
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Once,
                 &human,
-                &evidence(&gate),
                 Timestamp::from_millis(2_000),
             )
             .unwrap();
-        let turn = TurnId::from_ulid(Ulid::new());
+        let turn = grant.turn_id.expect("once grant is bound to its turn");
+        let other = TurnId::from_ulid(Ulid::new());
         let now = Timestamp::from_millis(3_000);
         assert!(grant.is_available(now));
         grant.consume(turn, now).unwrap();
@@ -807,10 +743,65 @@ mod tests {
             !grant.matches(&command(), now),
             "a consumed grant authorizes nothing"
         );
+        assert_eq!(grant.consume(other, now), Err(GateError::AlreadyUsed));
+    }
+
+    #[test]
+    fn once_scope_requires_and_binds_the_approval_turn() {
+        let human = HumanActor::new("luis");
+        let now = Timestamp::from_millis(2_000);
+        let mut unbound = ChatApproval::request(
+            ChatApprovalId::from_ulid(Ulid::new()),
+            SessionId::from_ulid(Ulid::new()),
+            None,
+            turn_command(),
+            RiskClass::Execute,
+            None,
+            "policy-1",
+            Timestamp::from_millis(1_000),
+            10 * 60 * 1000,
+        )
+        .unwrap();
         assert_eq!(
-            grant.consume(TurnId::from_ulid(Ulid::new()), now),
-            Err(GateError::AlreadyUsed)
+            unbound.approve(
+                GrantId::from_ulid(Ulid::new()),
+                DecisionScope::Once,
+                &human,
+                now,
+            ),
+            Err(GateError::TurnRequired)
         );
+        assert_eq!(unbound.state, GateState::Pending);
+
+        let turn = TurnId::from_ulid(Ulid::new());
+        let other = TurnId::from_ulid(Ulid::new());
+        let mut bound = ChatApproval::request(
+            ChatApprovalId::from_ulid(Ulid::new()),
+            SessionId::from_ulid(Ulid::new()),
+            Some(turn),
+            turn_command(),
+            RiskClass::Execute,
+            None,
+            "policy-1",
+            Timestamp::from_millis(1_000),
+            10 * 60 * 1000,
+        )
+        .unwrap();
+        let mut grant = bound
+            .approve(
+                GrantId::from_ulid(Ulid::new()),
+                DecisionScope::Once,
+                &human,
+                now,
+            )
+            .unwrap();
+        assert_eq!(grant.turn_id, Some(turn));
+        assert!(grant.applies_to_turn(turn));
+        assert!(!grant.applies_to_turn(other));
+        assert_eq!(grant.consume(other, now), Err(GateError::WrongTurn));
+        assert!(grant.is_available(now));
+        grant.consume(turn, now).unwrap();
+        assert_eq!(grant.used_turn_id, Some(turn));
     }
 
     #[test]
@@ -832,13 +823,11 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap();
-        let proof = evidence(&unbound);
         assert_eq!(
             unbound.approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Turn,
                 &human,
-                &proof,
                 now,
             ),
             Err(GateError::TurnRequired)
@@ -857,13 +846,11 @@ mod tests {
             10 * 60 * 1000,
         )
         .unwrap();
-        let proof = evidence(&bound);
         let mut grant = bound
             .approve(
                 GrantId::from_ulid(Ulid::new()),
                 DecisionScope::Turn,
                 &human,
-                &proof,
                 now,
             )
             .unwrap();
@@ -880,11 +867,9 @@ mod tests {
     fn deny_records_reason_and_is_not_cancel() {
         let human = HumanActor::new("luis");
         let mut gate = approval();
-        let proof = evidence(&gate);
         gate.deny(
             &human,
             Some("not this branch".into()),
-            &proof,
             Timestamp::from_millis(2_000),
         )
         .unwrap();
@@ -892,7 +877,7 @@ mod tests {
         assert_eq!(gate.state.word(), "denied");
         assert_eq!(gate.decision_note.as_deref(), Some("not this branch"));
         assert_eq!(
-            gate.deny(&human, None, &proof, Timestamp::from_millis(3_000)),
+            gate.deny(&human, None, Timestamp::from_millis(3_000)),
             Err(GateError::AlreadyDecided)
         );
     }

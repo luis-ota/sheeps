@@ -5,9 +5,10 @@
 //! canonical command. Only the persisted shape differs.
 
 use serde::{Deserialize, Serialize};
+use sheeps_chat_proof::CommandEvidence;
 use sheeps_core::chat::{
-    AckEvidence, ChatApproval, ChatApprovalId, ChatEventId, CommandEvidence, DecisionScope, Grant,
-    MessageId, Origin, Part, PartId, QueueItemId, QueueState, SessionId, SessionState,
+    AckEvidence, ChatApproval, ChatApprovalId, ChatEventId, DecisionScope, Grant, MessageId,
+    Origin, Part, PartId, QueueItemId, QueueState, SessionId, SessionState,
 };
 use sheeps_core::time::Timestamp;
 

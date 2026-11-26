@@ -25,8 +25,8 @@ pub use adapter::{
 };
 pub use flock::{flock_id_for_path, validate_flock_id};
 pub use gate::{
-    ActionCommand, ActionKind, ChatApproval, CommandEvidence, DecisionKey, DecisionScope,
-    GateError, GateState, Grant, HumanActor, RiskClass, decision_key,
+    ActionCommand, ActionKind, ChatApproval, DecisionKey, DecisionScope, GateError, GateState,
+    Grant, HumanActor, RiskClass, decision_key,
 };
 pub use ids::{
     AuditId, ChatApprovalId, ChatEventId, ChatIdError, GrantId, MessageId, PartId, QueueItemId,
@@ -34,6 +34,7 @@ pub use ids::{
 };
 pub use policy::{
     AdapterSupport, AllowReason, CommandRule, Fence, FencePolicy, FenceVerdict, PolicyOutcome,
+    ResolvedProgram, TrustedExecutables,
 };
 pub use queue::{
     AckEvidence, AckKind, DispatchBlock, QueueError, QueueItem, QueueState, QueueViolation,

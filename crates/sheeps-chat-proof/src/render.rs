@@ -1,0 +1,203 @@
+//! Ratatui rendering boundary — the only producer of `RenderCapability`.
+//!
+//! Everything in this module is behind the `render` feature, so the evidence
+//! types stay usable without a UI dependency. `draw_gate` is the trusted
+//! boundary: it draws the complete gate and returns a capability only when
+//! every covered line fits on screen. `RenderCapability` has private fields
+//! and no constructor, so it cannot be forged; consuming it is the sole path
+//! to `CommandEvidence`.
+
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use sheeps_core::chat::SessionId;
+
+use crate::gate::{GateView, RenderCapability, gate_command_lines};
+
+fn accent(plain: bool, color: Color) -> Style {
+    if plain {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(color)
+    }
+}
+
+fn muted(plain: bool) -> Style {
+    if plain {
+        Style::default().add_modifier(Modifier::DIM)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    }
+}
+
+/// Draws the gate from exactly the lines the fit check uses and returns the
+/// render capability only when all of them were drawn whole.
+#[cfg(feature = "render")]
+pub fn draw_gate(
+    frame: &mut ratatui::Frame<'_>,
+    area: ratatui::layout::Rect,
+    session: SessionId,
+    bot: &str,
+    gate: &GateView,
+    plain: bool,
+) -> Option<RenderCapability> {
+    let title = format!(
+        " gate {} · {} · {} · {} of {} ",
+        gate.id, bot, gate.risk, gate.index, gate.total
+    );
+    // The same exact lines are drawn and checked: argv, cwd, kind, risk,
+    // expiry, reason, paths and env refs. Nothing covered is drawn elsewhere.
+    let command_lines = gate_command_lines(gate);
+    let mut lines: Vec<Line<'static>> = command_lines
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            if index == 1 {
+                Line::from(Span::raw(text.clone()))
+            } else {
+                Line::from(text.clone())
+            }
+        })
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "[a] approve once   [t] this turn   [f] this flock   [d] deny",
+        accent(plain, Color::Yellow),
+    )));
+    lines.push(Line::from(Span::styled(
+        format!("{session} · trusted local session, not a sandbox"),
+        muted(plain),
+    )));
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(title)
+                .border_type(BorderType::Thick),
+        ),
+        area,
+    );
+
+    let inner_width = usize::from(area.width.saturating_sub(2));
+    let inner_height = usize::from(area.height.saturating_sub(2));
+    let fits = command_lines.len() <= inner_height
+        && command_lines.iter().all(|text| {
+            !text.chars().any(|c| c.is_control())
+                && Line::from(text.as_str()).width() <= inner_width
+        });
+    fits.then(|| RenderCapability {
+        approval_id: gate.id,
+        command: gate.command.clone(),
+    })
+}
+
+#[cfg(all(test, feature = "render"))]
+mod tests {
+    use super::*;
+    use crate::gate::CommandEvidence;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use sheeps_core::chat::{ActionCommand, ActionKind, ChatApprovalId, RiskClass};
+    use sheeps_core::time::Timestamp;
+    use ulid::Ulid;
+
+    fn gate() -> GateView {
+        let mut command = ActionCommand::new(
+            ActionKind::Exec,
+            vec!["/usr/bin/cat".into(), "file".into()],
+            "/repo",
+            vec!["file:inside/a".into()],
+        )
+        .unwrap();
+        command.env_refs.push("DEPLOY_ENV".into());
+        GateView {
+            id: ChatApprovalId::from_ulid(Ulid::new()),
+            command,
+            risk: RiskClass::Execute.word().to_owned(),
+            reason: Some("because".into()),
+            expires_in: "1m".into(),
+            index: 1,
+            total: 1,
+        }
+    }
+
+    fn render(gate: &GateView) -> (Option<CommandEvidence>, String) {
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut evidence = None;
+        terminal
+            .draw(|frame| {
+                evidence = draw_gate(
+                    frame,
+                    frame.area(),
+                    SessionId::from_ulid(Ulid::new()),
+                    "mimosa",
+                    gate,
+                    true,
+                )
+                .map(RenderCapability::into_evidence);
+            })
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        (evidence, text)
+    }
+
+    #[test]
+    fn exact_render_covers_all_fields_and_requires_a_real_draw() {
+        let source = include_str!("render.rs");
+        assert!(source.contains("fn draw_gate("));
+        // The render capability is created only here, from a drawn frame.
+        assert!(source.contains("fits.then(|| RenderCapability {"));
+
+        let (evidence, text) = render(&gate());
+        assert!(text.contains("env: DEPLOY_ENV"));
+        assert!(text.contains("touches: file:inside/a"));
+        assert!(text.contains("kind: exec"));
+        assert!(evidence.is_some());
+    }
+
+    #[test]
+    fn long_covered_lines_leave_no_evidence() {
+        for mutate in [
+            |g: &mut GateView| g.command.argv = vec!["x".repeat(120)],
+            |g: &mut GateView| g.command.paths = vec![format!("file:{}", "p".repeat(120))],
+            |g: &mut GateView| g.command.env_refs = vec!["E".repeat(120)],
+            |g: &mut GateView| g.command.cwd = "/".repeat(60),
+        ] {
+            let mut gate = gate();
+            mutate(&mut gate);
+            let (evidence, _) = render(&gate);
+            assert!(
+                evidence.is_none(),
+                "a covered line that does not fit must leave no evidence"
+            );
+        }
+    }
+
+    #[test]
+    fn changing_a_covered_field_invalidates_the_proof() {
+        let gate = gate();
+        let (evidence, _) = render(&gate);
+        let evidence = evidence.unwrap();
+        let mut changed = gate.command.clone();
+        changed.env_refs.push("OTHER_ENV".into());
+        let approval = sheeps_core::chat::ChatApproval::request(
+            gate.id,
+            SessionId::from_ulid(Ulid::new()),
+            None,
+            changed,
+            RiskClass::Execute,
+            None,
+            "policy-1",
+            Timestamp::from_millis(1),
+            60_000,
+        )
+        .unwrap();
+        assert!(!evidence.matches(&approval));
+    }
+}

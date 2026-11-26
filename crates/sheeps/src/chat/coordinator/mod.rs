@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use sheeps_core::chat::{
     ChatApproval, ChatApprovalId, Fence, FencePolicy, GateState, Manifest, MessageId, Origin, Part,
-    PartId, QueueState, SessionId, SessionState, TurnId,
+    PartId, QueueState, SessionId, SessionState, TrustedExecutables, TurnId,
 };
 use sheeps_core::ports::{Clock, IdGenerator, UlidIdGenerator};
 use sheeps_core::time::Timestamp;
@@ -68,21 +68,19 @@ impl Clock for SystemClock {
     }
 }
 
-/// Local decision maker identity, taken from the real uid of the process.
+/// Local decision maker identity, taken from the effective uid syscall.
 ///
-/// There is no `$USER` fallback: an environment variable is spoofable, so a
-/// missing uid means the identity is unavailable, never a typed name.
-fn real_actor() -> String {
-    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        if let Some(line) = status.lines().find(|line| line.starts_with("Uid:")) {
-            if let Some(uid) = line.split_whitespace().nth(1) {
-                if !uid.is_empty() {
-                    return format!("uid:{uid}");
-                }
-            }
-        }
+/// There is no `$USER` or `/proc` fallback. If the platform cannot provide an
+/// effective uid, decisions fail closed instead of using a placeholder actor.
+fn real_actor() -> Result<String, &'static str> {
+    #[cfg(unix)]
+    {
+        Ok(format!("uid:{}", rustix::process::geteuid().as_raw()))
     }
-    "uid:unavailable".to_owned()
+    #[cfg(not(unix))]
+    {
+        Err("effective uid is unavailable on this platform")
+    }
 }
 
 /// The live coordinator of one chat session.
@@ -99,7 +97,7 @@ pub struct ChatCoordinator {
     adapter_id: String,
     policy: FencePolicy,
     fence: Fence,
-    actor: String,
+    actor: Result<String, &'static str>,
     session: SessionId,
     notice: Option<String>,
     waiting_notified: HashSet<TurnId>,
@@ -173,8 +171,10 @@ impl ChatCoordinator {
             .cwd
             .canonicalize()
             .map_err(|error| format!("working directory: {error}"))?;
-        let fence =
-            Fence::new(cwd.display().to_string()).map_err(|error| format!("fence: {error}"))?;
+        let executables = TrustedExecutables::system()
+            .map_err(|error| format!("trusted executables: {error}"))?;
+        let fence = Fence::new(cwd.display().to_string(), executables.clone())
+            .map_err(|error| format!("fence: {error}"))?;
         let actor = real_actor();
         let mut coordinator = Self {
             store,
@@ -187,7 +187,7 @@ impl ChatCoordinator {
             cwd,
             command: options.command,
             adapter_id: options.adapter_id,
-            policy: FencePolicy::restrictive("policy-1"),
+            policy: FencePolicy::restrictive("policy-1", executables),
             fence,
             actor,
             session,
@@ -209,8 +209,11 @@ impl ChatCoordinator {
         &self.flock_id
     }
 
-    pub fn actor(&self) -> &str {
-        &self.actor
+    pub fn actor(&self) -> Result<&str, &'static str> {
+        self.actor
+            .as_ref()
+            .map(String::as_str)
+            .map_err(|reason| *reason)
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -302,6 +305,14 @@ impl ChatCoordinator {
                 "message exceeds 65536 bytes".to_owned(),
             ));
         }
+        let actor = match self.actor() {
+            Ok(actor) => actor.to_owned(),
+            Err(reason) => {
+                return Ok(SubmitResult::Blocked(format!(
+                    "human identity unavailable: {reason}"
+                )));
+            }
+        };
         let record = self
             .store
             .get_chat_session(self.session)
@@ -346,7 +357,7 @@ impl ChatCoordinator {
                 id: message_id,
                 turn_id: None,
                 origin: Origin::Human,
-                author_id: Some(self.actor.clone()),
+                author_id: Some(actor),
                 reply_to: None,
                 parts: vec![NewChatPart {
                     id: part_id,
@@ -414,8 +425,9 @@ impl ChatCoordinator {
                 .expire_chat_approvals(now)
                 .map_err(|error| format!("gate expiry: {error}"))?;
             self.refresh_health();
-            // Action mediation stays off until M4-1..M4-6 are fixed: the adapter
-            // is never asked for requested actions and the policy has no rules.
+            // Action mediation remains off until a separate audit certifies
+            // the path: the adapter is never asked for requested actions and
+            // the policy has no rules.
             self.poll_turns(now)?;
             self.last_sweep = Some(now);
         }
@@ -426,6 +438,10 @@ impl ChatCoordinator {
     /// Interrupts the current turn or cancels the next queued item.
     pub fn cancel(&mut self) -> Result<(), String> {
         let now = self.now();
+        let actor = self
+            .actor()
+            .map_err(|reason| format!("human identity unavailable: {reason}"))?
+            .to_owned();
         let record = self
             .store
             .get_chat_session(self.session)
@@ -445,7 +461,7 @@ impl ChatCoordinator {
                 .map_err(|error| format!("queue: {error}"))?;
             if item.state.in_flight() {
                 self.store
-                    .cancel_chat_item(turn.queue_item_id, &self.actor, false, now)
+                    .cancel_chat_item(turn.queue_item_id, &actor, false, now)
                     .map_err(|error| format!("cancel request: {error}"))?;
             }
             let binding = binding.as_ref().ok_or("terminal binding unavailable")?;
@@ -460,7 +476,7 @@ impl ChatCoordinator {
             .map_err(|error| format!("queue: {error}"))?;
         if let Some(item) = items.iter().find(|item| item.state == QueueState::Queued) {
             self.store
-                .cancel_chat_item(item.id, &self.actor, false, now)
+                .cancel_chat_item(item.id, &actor, false, now)
                 .map_err(|error| format!("cancel: {error}"))?;
             return Ok(());
         }

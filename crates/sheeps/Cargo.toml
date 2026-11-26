@@ -11,6 +11,7 @@ name = "sheeps"
 path = "src/main.rs"
 
 [dependencies]
+sheeps-chat-proof = { workspace = true, features = ["render"] }
 sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
 sheeps-store = { workspace = true }
@@ -22,6 +23,7 @@ crossterm = { workspace = true, features = ["bracketed-paste"] }
 vt100 = { workspace = true }
 directories = { workspace = true }
 libc = "0.2"
+rustix = { version = "1.1.6", features = ["process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
