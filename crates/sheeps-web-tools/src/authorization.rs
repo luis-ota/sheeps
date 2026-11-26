@@ -457,12 +457,9 @@ pub struct ApprovalLedger {
 impl ApprovalLedger {
     /// Issue a gate. Reissuing the same live operation keeps its fixed expiry.
     pub fn issue(&mut self, request: ApprovalRequest) {
-        self.pending.insert(
-            (request.bot_id, request.run_id, request.op_hash),
-            PendingApproval {
-                request: request.clone(),
-            },
-        );
+        self.pending
+            .entry((request.bot_id, request.run_id, request.op_hash))
+            .or_insert_with(|| PendingApproval { request });
     }
 
     /// Record a trusted human decision and return a single-use proof.
