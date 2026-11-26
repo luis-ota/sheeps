@@ -25,8 +25,8 @@ never inferred from page text.
 
 `BrowserRuntime::invoke` accepts a model-facing `ToolCall` (name plus JSON
 arguments), parses it into a typed `BrowserRequest` with an allowlisted field
-set, asks the injected `BrowserSessionPort` for a live grant, and dispatches
-through `BrowserGateway`. Raw Browse primitives (`eval`, `execute`, `settings`,
+set, asks the injected `SessionGrantRepository` (through `GrantSessionPort`)
+for a live grant, and dispatches through `BrowserGateway`. Raw Browse primitives (`eval`, `execute`, `settings`,
 `webmcp`) are `E_UNKNOWN_TOOL`; credential fields, browser/tab ids, file paths,
 and model-supplied approval proofs are `E_INVALID_REQUEST`. The exact human
 approval is attached only by the trusted coordinator via `invoke_typed`.
@@ -43,8 +43,11 @@ approval is attached only by the trusted coordinator via `invoke_typed`.
   `record` returns `Result` and a failure fails the call closed.
 - `ProfileFiles`: required by `composition_ready`; per-run `0700` directories,
   erased at run end.
-- `BrowserSessionPort`: coordinator-owned, revocable session grants. It is
-  consulted on every model-facing call; `NoSessionGrants` fails closed.
+- `SessionGrantRepository`: coordinator-owned, revocable session grants.
+  `FileGrantRepository` is the durable file-backed implementation; the
+  in-memory repository is test-only. `composition_ready` requires the durable
+  port and no `BrowserSessionPort` is accepted from the composition root.
+  `NoSessionGrants` fails closed.
 - `SessionGrant`: explicit `(grant_id, bot, run, profile, origins, verbs,
   expiry, revocation, approval_id)` record. A handoff also requires
   `BrowserGrant::allow_authenticated_sessions`.
@@ -66,7 +69,8 @@ id appears in a request, outcome, or audit event.
 
 ## What the composition root must still do
 
-1. Construct `BrowserRuntime::composition_ready` with production ports; never
+1. Construct `BrowserRuntime::composition_ready` with production ports,
+   including a `FileGrantRepository` over the coordinator's private path; never
    use `NoSessionGrants`, `NoopAudit`, or the fake adapter in production.
 2. Register profile bindings and offered profiles through `gateway_mut`, and
    put granted origins, tools, class ceiling, and the authenticated-session

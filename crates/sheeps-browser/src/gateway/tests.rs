@@ -77,6 +77,20 @@ impl AuditSink for RecordingAudit {
             .push(event);
         Ok(())
     }
+
+    fn pending_intents(&mut self) -> BrowserResult<Vec<AuditEvent>> {
+        let events = self.events();
+        Ok(events
+            .iter()
+            .filter(|event| {
+                event.decision == AuditDecision::Pending
+                    && !events.iter().any(|other| {
+                        other.call_id == event.call_id && other.decision != AuditDecision::Pending
+                    })
+            })
+            .cloned()
+            .collect())
+    }
 }
 
 impl RecordingAudit {
@@ -306,6 +320,40 @@ fn orphaned_pending_intents_reconcile_as_unknown() {
         })
     );
     assert_eq!(fixture.gateway.reconcile_pending_calls(), Ok(0));
+}
+
+#[test]
+fn durable_pending_intent_reconciles_after_restart() {
+    let mut fixture = fixture();
+    // A crash after the Pending write but before the terminal event leaves
+    // this intent in the durable sink. It is not in the new gateway's memory.
+    fixture
+        .audit
+        .record(AuditEvent {
+            call_id: "crash-intent".into(),
+            occurred_at: Timestamp::from_millis(1_000),
+            tool: BrowserTool::Act,
+            class: ApprovalClass::A2,
+            decision: AuditDecision::Pending,
+            bot_id: fixture.principal.bot_id,
+            run_id: fixture.principal.run_id,
+            workspace_id: fixture.principal.workspace_id.clone(),
+            profile_id: None,
+            tab_handle: None,
+            origin_digest: None,
+            page_digest: None,
+            op_hash: None,
+            action: None,
+            error_code: None,
+            bytes_out: 0,
+        })
+        .unwrap();
+    assert_eq!(fixture.gateway.reconcile_durable_pending(), Ok(1));
+    assert_eq!(fixture.gateway.reconcile_durable_pending(), Ok(0));
+    let events = fixture.audit.events();
+    assert!(events.iter().any(|event| {
+        event.call_id == "crash-intent" && event.decision == AuditDecision::Unknown
+    }));
 }
 
 #[test]

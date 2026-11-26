@@ -79,6 +79,13 @@ pub trait AuditSink: Send {
     /// `Pending` intent is recorded before any adapter effect and a terminal
     /// event follows it; implementations must preserve both across restart.
     fn record(&mut self, event: AuditEvent) -> BrowserResult<()>;
+
+    /// Return durable `Pending` intents that have no terminal event with the
+    /// same `call_id`. A production sink must implement this from its own
+    /// durable index; the default is only for sinks that cannot recover.
+    fn pending_intents(&mut self) -> BrowserResult<Vec<AuditEvent>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Audit sink used only in tests and diagnostics; never in production.

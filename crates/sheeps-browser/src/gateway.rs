@@ -153,6 +153,10 @@ pub struct BrowserGateway {
     call_sequence: u64,
     /// Pending intents not yet finalized; reconciliation turns these `Unknown`.
     pending_calls: BTreeMap<String, AuditEvent>,
+    /// Whether the durable sink has been reconciled after (re)start.
+    pending_reconciled: bool,
+    /// Durable intents already finalized as `Unknown` in this process.
+    reconciled_calls: BTreeSet<String>,
     trace: Trace,
 }
 
@@ -197,6 +201,8 @@ impl BrowserGateway {
             open_sequence: 0,
             call_sequence: 0,
             pending_calls: BTreeMap::new(),
+            pending_reconciled: false,
+            reconciled_calls: BTreeSet::new(),
             trace: Trace::default(),
         }
     }
@@ -264,6 +270,43 @@ impl BrowserGateway {
             self.audit.record(intent)?;
         }
         Ok(count)
+    }
+
+    /// Reconcile durable intents left `Pending` by a crash or an unfinished
+    /// dispatch. The sink exposes them from its own durable index; each one is
+    /// finalized as `Unknown` so a retry cannot silently repeat a real effect.
+    pub fn reconcile_durable_pending(&mut self) -> BrowserResult<usize> {
+        let orphans = self.audit.pending_intents()?;
+        let mut count = 0;
+        for mut intent in orphans {
+            if self.pending_calls.contains_key(&intent.call_id)
+                || self.reconciled_calls.contains(&intent.call_id)
+            {
+                continue;
+            }
+            intent.decision = AuditDecision::Unknown;
+            intent.error_code = Some("E_UNKNOWN_EFFECT");
+            self.audit.record(intent.clone())?;
+            self.reconciled_calls.insert(intent.call_id);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// Effective class known before dispatch: the tool class raised by the
+    /// highest cleared profile in this principal's grant, capped by the grant.
+    /// This is what the `Pending` intent records; dispatch may refine it from
+    /// the live tab, and the terminal event records the final class.
+    fn pending_class_for(&self, principal: &Principal, tool: BrowserTool) -> ApprovalClass {
+        let data_class = principal
+            .grant
+            .profiles
+            .iter()
+            .filter_map(|profile| self.profiles.get(profile))
+            .map(|binding| binding.class())
+            .max()
+            .unwrap_or(DataClass::Public);
+        tool.class_for(data_class).min(principal.grant.max_class)
     }
 
     /// Register an already-approved profile binding (operator side).
@@ -937,6 +980,10 @@ impl ToolGateway for BrowserGateway {
         request: BrowserRequest,
     ) -> BrowserResult<ToolOutcome> {
         let tool = request.tool();
+        if !self.pending_reconciled {
+            self.pending_reconciled = true;
+            self.reconcile_durable_pending()?;
+        }
         self.trace = Trace::default();
         self.trace.handle = request.handle().cloned();
         self.trace.profile = request.profile_hint().cloned();
@@ -958,7 +1005,7 @@ impl ToolGateway for BrowserGateway {
             call_id: call_id.clone(),
             occurred_at: self.clock.now(),
             tool,
-            class: tool.base_class().min(principal.grant.max_class),
+            class: self.pending_class_for(principal, tool),
             decision: AuditDecision::Pending,
             bot_id: principal.bot_id,
             run_id: principal.run_id,

@@ -73,7 +73,7 @@ absent and must be done before any sheep can call `browser.*`:
 1. Build `BrowserRuntime::composition_ready` with a real `BrowseAdapter`,
    `ArtifactStore`, `HandleGenerator`, durable `AuditSink` backed by the
    workspace hash chain, an `ApprovalKey` from the key store, `ProfileFiles`,
-   and a `BrowserSessionPort` over the pastor's grant store. Never use
+   and a `FileGrantRepository` over the pastor's durable grant store. Never use
    `NoSessionGrants`, `NoopAudit`, or the in-memory fake outside tests.
 2. Register the gateway's profile bindings and offered profiles through the
    trusted side (`gateway_mut`), and put the run's granted origins and
@@ -84,8 +84,8 @@ absent and must be done before any sheep can call `browser.*`:
 4. Route human gates and `a3` step-up through the coordinator's approval UI;
    a model argument can never carry an `ApprovalProof` (`parse_call` rejects
    the field).
-5. Implement `BrowserSessionPort` over a durable, revocable grant store and
-   revoke grants at run end before calling `BrowserRuntime::end_run`.
+5. Revoke grants in the durable `FileGrantRepository` at run end before calling
+   `BrowserRuntime::end_run`; the port observes revocation on the next call.
 6. Enforce egress on the browser cell (proxy/netns), pin the Browse/Chromium
    versions, keep `OPENCODE_BROWSER_TOOLS=plain`, and keep the relay token and
    profile outside every sheep sandbox.
