@@ -522,7 +522,7 @@ here.
 | `resolver` | `SystemResolver` | `E_INVALID_REQUEST` |
 | `notifier` | operator's durable idempotent sink | `E_NOTIFICATION` |
 | `egress_verifier` | `ProxyEgressVerifier` (or operator verifier) | `E_WEB_CELL` |
-| `proof` | `EgressProof` with a loopback proxy and cell digest | `E_WEB_CELL` |
+| `proof` | `EgressProof` with loopback proxy, cell, allowlist, and execution-binding digests | `E_WEB_CELL` |
 | `grant` | effective run `WebGrant` | `E_EGRESS_DENIED` |
 | `principal` | exact bot/run/workspace and effective grants for this execution | `E_SCOPE` |
 | `cell_digest` | digest advertised by the proxy | `E_WEB_CELL` |
@@ -549,8 +549,11 @@ hard caps, not in-memory stores, and default to version `1` and
   redacts the cell digest and proof. Audit stores only the proof digest, not its
   netns, proxy URL, or cell digest; no key or token is written to logs, audit
   rows, or the database.
-- The proof's `cell_digest` must equal the digest the proxy advertises. A
-  mismatch is `E_WEB_CELL`.
+- The proof's `cell_digest`, exact canonical-origin allowlist digest, and
+  bot/run/workspace plus effective-web-grant execution digest must match both
+  the composition inputs and values reported by the live proxy health check.
+  A broader proxy cannot be substituted using a matching cell digest alone;
+  any mismatch is `E_WEB_CELL` before gateway dispatch.
 - `ExaClient::new` pins `api.exa.ai` or `api.eu.exa.ai` from `exa_region`;
   `FirecrawlClient::new` refuses a non-loopback endpoint. Region, cloud
   fallback, DLP, taint, and SSRF checks remain in the gateway and adapters;
@@ -564,10 +567,11 @@ hard caps, not in-memory stores, and default to version `1` and
 `WebGrant.origins` is the single source of the CONNECT proxy's allowlist:
 
 ```text
-effective WebGrant
-  → GrantBoundProxy::from_grant (OriginAllowlist::from_grant)
+effective WebGrant + bound bot/run/workspace identity
+  → private GrantBoundProxy construction (OriginAllowlist::from_grant)
   → EgressProxy bound to those canonical origins
-  → cell serves that proxy on the loopback endpoint named by EgressProof
+  → cell health reports cell, allowlist, and execution-binding digests
+  → EgressProof must match those three values
   → gateway verifies the live cell before every web dispatch
   → proxy rechecks the origin at CONNECT and pins validated public IPs
 ```

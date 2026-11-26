@@ -172,15 +172,17 @@ pub struct GrantBoundProxy {
 impl GrantBoundProxy {
     /// Bind a fresh proxy to one run's grant. An empty grant, an invalid
     /// origin, or an uncanonical host refuses construction.
-    pub fn from_grant(
+    fn from_grant(
         grant: &WebGrant,
         cell_digest: ContentHash,
+        execution_digest: ContentHash,
         resolver: Arc<dyn AddressResolver>,
         dialer: Arc<dyn Dialer>,
     ) -> ToolResult<Self> {
         let allowlist = OriginAllowlist::from_grant(grant)?;
         let proxy = Arc::new(EgressProxy::new(
             cell_digest,
+            execution_digest,
             resolver,
             dialer,
             allowlist.clone(),
@@ -233,12 +235,20 @@ impl WebToolsComposition {
         if deps.proof.cell_digest != deps.cell_digest {
             return Err(ToolError::EgressCellUnverified);
         }
+        let allowlist = OriginAllowlist::from_grant(&deps.grant)?;
+        let execution_digest = execution_binding_digest(&deps.principal);
+        if deps.proof.allowlist_digest != allowlist.digest()
+            || deps.proof.execution_digest != execution_digest
+        {
+            return Err(ToolError::EgressCellUnverified);
+        }
         let exa = ExaClient::new(deps.exa_region, deps.secrets.exa_key)?;
         let firecrawl =
             FirecrawlClient::new(deps.firecrawl_endpoint, deps.secrets.firecrawl_token)?;
         let grant_proxy = GrantBoundProxy::from_grant(
             &deps.grant,
             deps.cell_digest,
+            execution_digest,
             Arc::clone(&deps.resolver),
             Arc::new(TcpDialer),
         )?;
@@ -540,6 +550,30 @@ fn same_web_grant(left: &WebGrant, right: &WebGrant) -> bool {
         && left.version == right.version
 }
 
+/// Stable digest the egress-cell proof must carry for this exact caller and
+/// effective web grant.
+pub fn execution_binding_digest(principal: &Principal) -> ContentHash {
+    let grant = &principal.web;
+    ContentHash::compute_json(&serde_json::json!({
+        "bot_id": format!("{:?}", principal.bot_id),
+        "run_id": format!("{:?}", principal.run_id),
+        "workspace_id": principal.workspace_id,
+        "tools": grant.tools.iter().map(|tool| format!("{tool:?}")).collect::<Vec<_>>(),
+        "max_class": format!("{:?}", grant.max_class),
+        "origins": grant.origins,
+        "allow_http": grant.allow_http,
+        "max_pages_per_run": grant.max_pages_per_run,
+        "max_batch_urls": grant.max_batch_urls,
+        "max_crawl_pages": grant.max_crawl_pages,
+        "max_crawl_depth": grant.max_crawl_depth,
+        "max_inline_bytes": grant.max_inline_bytes,
+        "max_artifact_bytes": grant.max_artifact_bytes,
+        "max_requests_per_minute": grant.max_requests_per_minute,
+        "version": grant.version,
+    }))
+    .unwrap_or_else(|_| ContentHash::compute_bytes(b"invalid-execution-binding"))
+}
+
 struct Sealed {
     clock: Arc<dyn Clock + Send + Sync>,
     secrets: WebToolsSecrets,
@@ -562,6 +596,7 @@ struct Sealed {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::json;
     use sheeps_core::ids::{BotId, RunId};
@@ -642,7 +677,13 @@ mod tests {
             .resolver(Arc::new(SystemResolver))
             .notifier(Arc::new(TestNotifier))
             .egress_verifier(Arc::new(TestVerifier))
-            .egress_proof(EgressProof::new("web-cell", "http://127.0.0.1:3128", cell()).unwrap())
+            .egress_proof({
+                let principal = execution_principal(grant.clone());
+                let allowlist = OriginAllowlist::from_grant(&grant).unwrap();
+                EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
+                    .unwrap()
+                    .with_binding(allowlist.digest(), execution_binding_digest(&principal))
+            })
             .grant(grant.clone())
             .principal(execution_principal(grant))
             .cell_digest(cell())
@@ -842,15 +883,26 @@ mod tests {
         let allowlist = composition.grant_proxy().allowlist();
         assert!(allowlist.contains("https://example.com"));
         assert!(!allowlist.contains("https://other.example"));
+        let narrow = WebGrant::empty().allow_origin("https://example.com");
+        let principal = execution_principal(narrow.clone());
+        let broad_allowlist = OriginAllowlist::new([
+            "https://example.com".to_owned(),
+            "https://redirected.example".to_owned(),
+        ])
+        .unwrap();
+        let broad_proof = EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
+            .unwrap()
+            .with_binding(
+                broad_allowlist.digest(),
+                execution_binding_digest(&principal),
+            );
+        let rejected = full_builder(directory.path())
+            .grant(narrow.clone())
+            .principal(principal)
+            .egress_proof(broad_proof);
         assert_eq!(
-            GrantBoundProxy::from_grant(
-                &WebGrant::empty(),
-                cell(),
-                Arc::new(SystemResolver),
-                Arc::new(TcpDialer),
-            )
-            .unwrap_err(),
-            ToolError::EgressDenied
+            WebToolsComposition::new(rejected).unwrap_err(),
+            ToolError::EgressCellUnverified
         );
     }
 
@@ -884,14 +936,23 @@ mod tests {
     async fn reduced_principal_grant_is_rejected_before_redirect_dispatch() {
         let directory = private_tempdir();
         let wider = WebGrant::empty()
+            .tools([crate::class::WebTool::Read])
             .allow_origin("https://example.com")
             .allow_origin("https://redirected.example");
+        let principal = execution_principal(wider.clone());
+        let allowlist = OriginAllowlist::from_grant(&wider).unwrap();
+        let proof = EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
+            .unwrap()
+            .with_binding(allowlist.digest(), execution_binding_digest(&principal));
         let builder = full_builder(directory.path())
             .grant(wider.clone())
-            .principal(execution_principal(wider));
+            .principal(principal)
+            .egress_proof(proof);
         let mut composition = WebToolsComposition::new(builder).unwrap();
         let mut reduced = composition.execution.principal.clone();
-        reduced.web = WebGrant::empty().allow_origin("https://example.com");
+        reduced.web = WebGrant::empty()
+            .tools([crate::class::WebTool::Read])
+            .allow_origin("https://example.com");
         assert!(
             composition
                 .grant_proxy()
@@ -919,6 +980,77 @@ mod tests {
                 .allowlist()
                 .contains("https://redirected.example")
         );
+    }
+
+    #[test]
+    fn broad_proxy_proof_with_same_cell_is_rejected_before_egress_verification() {
+        #[derive(Default)]
+        struct VerifierSpy(AtomicUsize);
+
+        #[async_trait]
+        impl EgressVerifier for VerifierSpy {
+            async fn verify(&self, _proof: &EgressProof) -> ToolResult<()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let directory = private_tempdir();
+        let narrow = WebGrant::empty()
+            .tools([crate::class::WebTool::Read])
+            .allow_origin("https://example.com");
+        let principal = execution_principal(narrow.clone());
+        let broad = OriginAllowlist::new([
+            "https://example.com".to_owned(),
+            "https://other.example".to_owned(),
+        ])
+        .unwrap();
+        let proof = EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
+            .unwrap()
+            .with_binding(broad.digest(), execution_binding_digest(&principal));
+        let spy = Arc::new(VerifierSpy::default());
+        let result = WebToolsComposition::new(
+            full_builder(directory.path())
+                .grant(narrow.clone())
+                .principal(principal)
+                .egress_verifier(spy.clone())
+                .egress_proof(proof),
+        );
+        assert_eq!(result.unwrap_err(), ToolError::EgressCellUnverified);
+        assert_eq!(spy.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn construction_rejects_principal_grant_mismatch_and_binds_execution_identity() {
+        let directory = private_tempdir();
+        let grant = WebGrant::empty().allow_origin("https://example.com");
+        let incompatible = execution_principal(WebGrant::empty());
+        assert_eq!(
+            WebToolsComposition::new(
+                full_builder(directory.path())
+                    .grant(grant)
+                    .principal(incompatible)
+            )
+            .unwrap_err(),
+            ToolError::Scope
+        );
+
+        let mut composition = WebToolsComposition::new(full_builder(directory.path())).unwrap();
+        let original = composition.execution.principal.clone();
+        let mut divergent = original.clone();
+        divergent.workspace_id = "other-workspace".to_owned();
+        let error = composition
+            .invoke(
+                &divergent,
+                ToolCall {
+                    name: "web.read".into(),
+                    arguments: json!({"url": "https://example.com/"}),
+                },
+                RequestMeta::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, ToolError::Scope);
     }
 
     #[tokio::test]

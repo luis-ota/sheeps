@@ -58,6 +58,7 @@ pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, We
 pub use clock::SystemClock;
 pub use composition::{
     CompositionBuilder, DurableAudit, GrantBoundProxy, WebToolsComposition, WebToolsSecrets,
+    execution_binding_digest,
 };
 pub use egress::{
     Dialer, EgressProxy, OriginAllowlist, ProxyEgressVerifier, TcpDialer, UpstreamStream,

@@ -47,6 +47,10 @@ pub struct EgressProof {
     pub proxy: String,
     /// Opaque cell identity digest, known only to the operator.
     pub cell_digest: ContentHash,
+    /// Digest of the exact canonical-origin allowlist served by the proxy.
+    pub allowlist_digest: ContentHash,
+    /// Digest binding bot/run/workspace and the effective web grant to the proxy.
+    pub execution_digest: ContentHash,
 }
 
 impl EgressProof {
@@ -78,13 +82,32 @@ impl EgressProof {
             netns,
             proxy,
             cell_digest,
+            allowlist_digest: ContentHash::compute_bytes(b"unbound-allowlist"),
+            execution_digest: ContentHash::compute_bytes(b"unbound-execution"),
         })
+    }
+
+    /// Build a proof bound to the exact proxy allowlist and execution identity.
+    pub fn with_binding(
+        mut self,
+        allowlist_digest: ContentHash,
+        execution_digest: ContentHash,
+    ) -> Self {
+        self.allowlist_digest = allowlist_digest;
+        self.execution_digest = execution_digest;
+        self
     }
 
     /// Digest recorded in audit; never exposes the proof values themselves.
     pub fn digest(&self) -> ContentHash {
-        ContentHash::compute_json(&(&self.netns, &self.proxy, self.cell_digest))
-            .unwrap_or(self.cell_digest)
+        ContentHash::compute_json(&(
+            &self.netns,
+            &self.proxy,
+            self.cell_digest,
+            self.allowlist_digest,
+            self.execution_digest,
+        ))
+        .unwrap_or(self.cell_digest)
     }
 }
 
