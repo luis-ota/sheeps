@@ -387,9 +387,9 @@ mod tests {
             6_000
         );
         ledger
-            .reserve(&principal, BudgetScope::Search, 5_000, 10_000, 20_000, now)
+            .reserve(&principal, BudgetScope::Search, 4_000, 10_000, 20_000, now)
             .unwrap();
-        ledger.release(&principal, BudgetScope::Search, 5_000, now);
+        ledger.release(&principal, BudgetScope::Search, 4_000, now);
         assert_eq!(
             ledger.run_spent(&principal, BudgetScope::Search, now),
             6_000

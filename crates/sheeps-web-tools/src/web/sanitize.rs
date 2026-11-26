@@ -4,7 +4,7 @@
 /// basic HTML entities. Newlines and tabs remain readable structure.
 pub fn sanitize_text(raw: &str) -> String {
     let mut output = String::with_capacity(raw.len());
-    let mut characters = raw.chars().peekable();
+    let mut characters = raw.chars();
     while let Some(character) = characters.next() {
         match character {
             '\u{1b}' => {

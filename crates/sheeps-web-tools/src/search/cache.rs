@@ -384,7 +384,7 @@ mod tests {
             .put(
                 "workspace-a",
                 "key",
-                "lite",
+                "auto",
                 CachedSearch {
                     payload: payload(),
                     retrieved_at: now,

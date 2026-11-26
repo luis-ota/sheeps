@@ -493,7 +493,7 @@ fn prepare_deep(
         .as_deref()
         .map(normalize_prompt)
         .transpose()?;
-    let _report = screen_query(&query, Some(&objective.clone().unwrap_or_default()))?;
+    let _report = screen_query(&query, Some(objective.as_deref().unwrap_or_default()))?;
     if let Some(prompt) = &system_prompt {
         let _prompt_report = screen_query("", Some(prompt))?;
     }
