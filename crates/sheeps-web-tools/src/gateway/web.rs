@@ -84,6 +84,9 @@ impl WebToolsGateway {
         draft.egress_proof_digest = Some(proof.digest());
         let caller_key = meta.idempotency_key.clone();
         let notification_key = meta.notification_key.clone();
+        // The proof is consumed by `authorize`; keep it long enough to bind its
+        // digest into the durable pending record.
+        let approval_proof = meta.approval.clone();
         let prepared = prepare_web(
             &request,
             principal,
@@ -119,13 +122,25 @@ impl WebToolsGateway {
                 return Ok((ToolOutcome::NeedsApproval(approval), prepared.class, false));
             }
         };
-        if prepared.class == ApprovalClass::A1 {
+        // Both announced classes (`a1` and `a3`) write a durable intent and
+        // notify before any provider dispatch. `a3` binds the consumed human
+        // proof and the exact input into that record.
+        if matches!(prepared.class, ApprovalClass::A1 | ApprovalClass::A3) {
             let key = notification_key
                 .filter(|key| !key.is_empty() && key.len() <= 128)
                 .ok_or(ToolError::InvalidRequest("notification_key"))?;
             draft.notification_key = Some(key.clone());
+            draft.input_digest = prepared.input_digest;
+            if prepared.class == ApprovalClass::A3 {
+                draft.approval_proof_digest = Some(
+                    approval_proof
+                        .as_ref()
+                        .ok_or(ToolError::Internal("a3_proof"))?
+                        .digest(),
+                );
+            }
             // Durable intent first: a failed audit or notification must never
-            // leave an unannounced mutation behind. The final event reconciles.
+            // leave an unannounced mutation behind. `settle` reconciles it.
             let pending = self.audit_event(
                 principal,
                 draft,

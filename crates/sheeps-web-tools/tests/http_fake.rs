@@ -781,6 +781,7 @@ async fn crawl_cap_raise_is_a3_step_up_and_handles_are_owner_scoped() {
             call("web.crawl.start", arguments),
             RequestMeta {
                 approval: Some(proof),
+                notification_key: Some("announce-crawl".into()),
                 ..RequestMeta::default()
             },
         )
@@ -833,6 +834,108 @@ async fn crawl_cap_raise_is_a3_step_up_and_handles_are_owner_scoped() {
             .iter()
             .any(|event| event.decision == AuditDecision::Approved)
     );
+}
+
+#[tokio::test]
+async fn a3_pending_audit_and_notification_precede_dispatch() {
+    let server = MockServer::start().await;
+    let audit = Arc::new(Audit::default());
+    let notifier = Arc::new(Notifier::default());
+    let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let audit_at_dispatch = Arc::clone(&audit);
+    let notifier_at_dispatch = Arc::clone(&notifier);
+    let observed_at_dispatch = Arc::clone(&observed);
+    Mock::given(method("POST"))
+        .and(path("/v2/crawl"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let events = audit_at_dispatch.events();
+            let pending = events
+                .iter()
+                .find(|event| event.decision == AuditDecision::Pending);
+            let keys = notifier_at_dispatch.0.lock().unwrap().clone();
+            observed_at_dispatch.lock().unwrap().push(format!(
+                "pending={} class={:?} proof={} input={} notify={}",
+                pending.is_some(),
+                pending.map(|event| event.class),
+                pending.is_some_and(|event| event.approval_proof_digest.is_some()),
+                pending.is_some_and(|event| event.input_digest.is_some()),
+                keys.join(",")
+            ));
+            ResponseTemplate::new(200).set_body_json(json!({
+                "id": "raw-firecrawl-crawl-id",
+                "status": "queued"
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut gateway = build_gateway_with(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        Arc::clone(&audit),
+        Arc::new(PublicResolver),
+        notifier.clone(),
+        Arc::new(CellVerifier { fail: false }),
+    );
+    let principal = principal(SearchGrant::empty(), web_grant());
+    let arguments = json!({
+        "url": "https://example.com",
+        "limit": 2,
+        "max_depth": 1
+    });
+    let ToolOutcome::NeedsApproval(request) = invoke(
+        &mut gateway,
+        &principal,
+        "web.crawl.start",
+        arguments.clone(),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a3 gate");
+    };
+    assert_eq!(request.class, ApprovalClass::A3);
+    assert!(
+        gateway
+            .confirm(&principal, &request, &Confirmation::new("first", true))
+            .unwrap()
+            .is_none()
+    );
+    let proof = gateway
+        .confirm(&principal, &request, &Confirmation::new("second", true))
+        .unwrap()
+        .unwrap();
+    let outcome = gateway
+        .invoke(
+            &principal,
+            call("web.crawl.start", arguments),
+            RequestMeta {
+                approval: Some(proof),
+                notification_key: Some("announce-a3".into()),
+                ..RequestMeta::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, ToolOutcome::CrawlStarted(_)));
+
+    let snapshot = observed.lock().unwrap().clone();
+    assert_eq!(snapshot.len(), 1);
+    let line = &snapshot[0];
+    assert!(line.contains("pending=true"), "{line}");
+    assert!(line.contains("A3"), "{line}");
+    assert!(line.contains("proof=true"), "{line}");
+    assert!(line.contains("input=true"), "{line}");
+    assert!(line.contains("notify=announce-a3"), "{line}");
+
+    let events = audit.events();
+    let pending = events
+        .iter()
+        .position(|event| event.decision == AuditDecision::Pending)
+        .unwrap();
+    let final_event = events.len() - 1;
+    assert!(pending < final_event);
+    assert_eq!(events[final_event].decision, AuditDecision::Approved);
+    assert_eq!(notifier.0.lock().unwrap().as_slice(), ["announce-a3"]);
 }
 
 #[tokio::test]

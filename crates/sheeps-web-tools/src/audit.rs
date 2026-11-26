@@ -105,7 +105,11 @@ pub struct AuditEvent {
     pub result_bytes: u64,
     /// Digest of the verified web-cell egress proof, when one was required.
     pub egress_proof_digest: Option<ContentHash>,
-    /// Idempotency key for an `a1` notification.
+    /// Digest of the consumed human approval proof, when a gate was cleared.
+    pub approval_proof_digest: Option<ContentHash>,
+    /// Digest of the exact tool input that produced the effect.
+    pub input_digest: Option<ContentHash>,
+    /// Idempotency key for an `a1` or `a3` notification.
     pub notification_key: Option<String>,
     /// Policy version.
     pub policy_version: u64,
@@ -191,6 +195,8 @@ mod tests {
             artifact_id: None,
             result_bytes: 42,
             egress_proof_digest: None,
+            approval_proof_digest: None,
+            input_digest: None,
             notification_key: None,
             policy_version: 1,
             grant_version: 1,

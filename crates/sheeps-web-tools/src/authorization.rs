@@ -427,6 +427,21 @@ impl ApprovalProof {
     pub fn is_live(&self, now: Timestamp) -> bool {
         now <= self.expires_at
     }
+
+    /// Content-free digest of a consumed proof for the audit chain. Human
+    /// identities and approval values are hashed, never recorded verbatim.
+    pub fn digest(&self) -> ContentHash {
+        ContentHash::compute_json(&(
+            self.op_hash,
+            self.policy_version,
+            self.grant_version,
+            self.expires_at,
+            self.approved_by_human,
+            self.step_up,
+            &self.confirmed_by,
+        ))
+        .unwrap_or(self.op_hash)
+    }
 }
 
 /// Sanitized gate returned to the coordinator; contains no query or page body.
