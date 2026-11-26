@@ -11,7 +11,7 @@ use crate::service::AppContext;
 
 use super::AccountCliError;
 use super::render::{emit, render_lease, render_ticket};
-use super::runtime::{actor, now_ms};
+use super::runtime::{actor, now_ms, resolve_owner};
 
 pub(super) fn change_account_state(
     account_id: &str,
@@ -46,12 +46,14 @@ pub(super) fn heartbeat_lease(
     owner: Option<String>,
     json: bool,
 ) -> Result<(), AccountCliError> {
+    // Resolve the authenticated owner before any store is opened.
+    let owner = resolve_owner(owner)?;
     let context = AppContext::default();
     let lease = context
         .open_store()?
         .heartbeat_account_lease(HeartbeatAccountLease {
             lease_id: lease_id.to_owned(),
-            owner: owner.unwrap_or_else(actor),
+            owner,
             expected_fencing_token: fencing_token,
             lease_ttl_ms: lease_ttl_secs.saturating_mul(1_000),
             now_ms: now_ms(),
@@ -67,12 +69,14 @@ pub(super) fn reconcile_lease(
     owner: Option<String>,
     json: bool,
 ) -> Result<(), AccountCliError> {
+    // Resolve the authenticated owner before any store is opened.
+    let owner = resolve_owner(owner)?;
     let context = AppContext::default();
     let lease = context
         .open_store()?
         .reconcile_account_lease(ReconcileAccountLease {
             lease_id: lease_id.to_owned(),
-            owner: owner.unwrap_or_else(actor),
+            owner,
             expected_fencing_token: fencing_token,
             action,
             reason,

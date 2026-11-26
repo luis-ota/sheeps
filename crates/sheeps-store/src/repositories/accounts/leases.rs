@@ -18,21 +18,19 @@ impl Store {
         validate_text(&command.owner, "owner", 256)?;
         validate_timestamp(command.released_at_ms, "released_at_ms")?;
         let transaction = self.transaction()?;
-        let lease = load_account_lease(&transaction, &command.lease_id, command.released_at_ms)?;
-        if lease.owner != command.owner || lease.fencing_token != command.expected_fencing_token {
-            return Err(StoreError::Conflict("lease ownership changed".to_owned()));
-        }
+        let lease = load_fenced_lease(
+            &transaction,
+            &command.lease_id,
+            &command.owner,
+            command.expected_fencing_token,
+            command.released_at_ms,
+        )?;
         if lease.status == LeaseStatus::Expired {
             return Err(StoreError::Conflict(
                 "expired lease requires explicit reconciliation".to_owned(),
             ));
         }
-        if matches!(
-            lease.status,
-            LeaseStatus::Released | LeaseStatus::Reconciled
-        ) {
-            return Err(StoreError::Conflict("lease is already terminal".to_owned()));
-        }
+        ensure_not_terminal(&lease)?;
         let changed = transaction.execute(
             "UPDATE account_lease SET released_at_ms = ?3
              WHERE lease_id = ?1 AND owner = ?2 AND fencing_token = ?4
@@ -45,9 +43,7 @@ impl Store {
                 sql_u64(command.expected_fencing_token)?
             ],
         )?;
-        if changed != 1 {
-            return Err(StoreError::Conflict("lease ownership changed".to_owned()));
-        }
+        ensure_one_row(changed, "lease ownership changed")?;
         let pool_id: String = transaction.query_row(
             "SELECT pool_id FROM pool_membership WHERE account_id = ?1",
             [&lease.account_id],
@@ -112,11 +108,7 @@ impl Store {
                 sql_u64(command.expected_fencing_token)?
             ],
         )?;
-        if changed != 1 {
-            return Err(StoreError::Conflict(
-                "lease changed during heartbeat".to_owned(),
-            ));
-        }
+        ensure_one_row(changed, "lease changed during heartbeat")?;
         insert_routing_event(
             &transaction,
             "account_lease_heartbeat",
@@ -144,16 +136,14 @@ impl Store {
         validate_text(&command.reason, "reason", 256)?;
         validate_timestamp(command.now_ms, "now_ms")?;
         let transaction = self.transaction()?;
-        let lease = load_account_lease(&transaction, &command.lease_id, command.now_ms)?;
-        if lease.owner != command.owner || lease.fencing_token != command.expected_fencing_token {
-            return Err(StoreError::Conflict("lease ownership changed".to_owned()));
-        }
-        if matches!(
-            lease.status,
-            LeaseStatus::Released | LeaseStatus::Reconciled
-        ) {
-            return Err(StoreError::Conflict("lease is already terminal".to_owned()));
-        }
+        let lease = load_fenced_lease(
+            &transaction,
+            &command.lease_id,
+            &command.owner,
+            command.expected_fencing_token,
+            command.now_ms,
+        )?;
+        ensure_not_terminal(&lease)?;
         if command.action == LeaseReconciliationAction::Abandon
             && lease.status != LeaseStatus::Expired
         {
@@ -175,11 +165,7 @@ impl Store {
                 sql_u64(command.expected_fencing_token)?
             ],
         )?;
-        if changed != 1 {
-            return Err(StoreError::Conflict(
-                "lease changed during reconciliation".to_owned(),
-            ));
-        }
+        ensure_one_row(changed, "lease changed during reconciliation")?;
         transaction.execute(
             "UPDATE route_selection
              SET reconciliation_state = 'reconciled', reconciled_at_ms = ?2,
@@ -207,6 +193,39 @@ impl Store {
         transaction.commit()?;
         load_account_lease(self.connection(), &command.lease_id, command.now_ms)
     }
+}
+
+/// Loads a lease and proves the caller still holds its owner and fencing token.
+fn load_fenced_lease(
+    connection: &rusqlite::Connection,
+    lease_id: &str,
+    owner: &str,
+    fencing_token: u64,
+    now_ms: i64,
+) -> Result<AccountLeaseRecord, StoreError> {
+    let lease = load_account_lease(connection, lease_id, now_ms)?;
+    if lease.owner != owner || lease.fencing_token != fencing_token {
+        return Err(StoreError::Conflict("lease ownership changed".to_owned()));
+    }
+    Ok(lease)
+}
+
+fn ensure_not_terminal(lease: &AccountLeaseRecord) -> Result<(), StoreError> {
+    if matches!(
+        lease.status,
+        LeaseStatus::Released | LeaseStatus::Reconciled
+    ) {
+        return Err(StoreError::Conflict("lease is already terminal".to_owned()));
+    }
+    Ok(())
+}
+
+/// A fenced mutation must touch exactly the row it proved ownership of.
+fn ensure_one_row(changed: usize, message: &str) -> Result<(), StoreError> {
+    if changed != 1 {
+        return Err(StoreError::Conflict(message.to_owned()));
+    }
+    Ok(())
 }
 
 fn load_account_lease(

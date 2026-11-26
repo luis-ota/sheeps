@@ -35,7 +35,7 @@ use self::render::{
     emit, render_account, render_account_list, render_admission, render_pool, render_ticket,
 };
 use self::runtime::{
-    actor, canonical_workspace, now_ms, open_reader_if_present, resolve_default_pool,
+    actor, canonical_workspace, now_ms, open_reader_if_present, resolve_default_pool, resolve_owner,
 };
 
 pub fn run(command: AccountsCommand) -> Result<(), AccountCliError> {
@@ -219,6 +219,8 @@ pub fn run(command: AccountsCommand) -> Result<(), AccountCliError> {
             lease_ttl_secs,
             json,
         } => {
+            // Resolve the authenticated owner before any store is opened.
+            let owner = resolve_owner(owner)?;
             let context = AppContext::default();
             let pool_id = match pool_id {
                 Some(pool_id) => pool_id,
@@ -239,7 +241,7 @@ pub fn run(command: AccountsCommand) -> Result<(), AccountCliError> {
                     current_account_id,
                     continuity_mode: continuity.as_domain(),
                 },
-                owner: owner.unwrap_or_else(actor),
+                owner,
                 reserved_tokens,
                 reserved_spend_micros,
                 lease_ttl_ms: lease_ttl_secs.saturating_mul(1_000),
@@ -257,12 +259,14 @@ pub fn run(command: AccountsCommand) -> Result<(), AccountCliError> {
             owner,
             json,
         } => {
+            // Resolve the authenticated owner before any store is opened.
+            let owner = resolve_owner(owner)?;
             let context = AppContext::default();
             context
                 .open_store()?
                 .release_account_lease(ReleaseAccountLease {
                     lease_id: lease_id.clone(),
-                    owner: owner.unwrap_or_else(actor),
+                    owner,
                     expected_fencing_token: fencing_token,
                     released_at_ms: now_ms(),
                 })?;

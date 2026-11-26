@@ -117,6 +117,26 @@ Official protocol references consulted on 2026-11-26:
 - <https://developers.openai.com/codex/app-server/>
 - <https://learn.chatgpt.com/docs/auth#credential-storage>
 
+## Local authorization boundary
+
+- **The trust boundary is the local UID of the operator.** Sheeps adds no
+  separate authentication layer between processes of that UID. Any process
+  running as that UID can already read the Codex-owned credentials and act for
+  the operator, so the account commands do not claim to stop it.
+- **Lease owner comes from the kernel, not from the command line.** The owner of
+  `route`, `release`, `lease heartbeat`, and `lease reconcile` is `uid:<euid>`,
+  read from the effective UID (second `Uid:` field of `/proc/self/status`).
+  `--owner` is still accepted for compatibility, but only when it equals that
+  UID; any other value fails with exit code 2 before the store is touched.
+- **Fencing tokens remain the proof of lease possession.** A mutation succeeds
+  only when the owner and the fencing token both match the row. The token is
+  not a substitute for the UID check, and the UID check is not a substitute for
+  the token: the UID says who is acting, the token says which lease incarnation.
+- **Credential references are fixed.** `engine_binding.credential_ref` must be
+  exactly `codex-managed://<account_id>` of the same account. The store rejects
+  literal tokens, another account's reference, and any other scheme, without
+  echoing the rejected value.
+
 ## Safety boundaries
 
 - The adapter currently declares `opaque_cli`. An in-progress native turn is
@@ -128,6 +148,12 @@ Official protocol references consulted on 2026-11-26:
   UID or as root. Such a process can read the Codex-owned `auth.json`, identity
   HMAC key, locks, and database. Multi-user or hostile same-host isolation
   requires separate OS users/containers and an external admission broker.
+- **Accepted risk: same-UID boundary.** For the supported deployment (one
+  operator, one local UID, one SQLite writer), file-backed credentials that are
+  readable by the same UID are accepted. This is a conscious decision, not a
+  claim of isolation. Any deployment with more than one trust principal on the
+  host, or any hosted/shared use, must not rely on this and must first qualify
+  OS-user/container isolation or an external secret broker.
 - `HOME` remains the invoking user's home while `CODEX_HOME` is overridden for
   the child. System or managed Codex configuration can still apply. The explicit
   file store prevents silent keyring fallback but does not elevate file
@@ -166,12 +192,19 @@ reservation, and lease TTL.
 
 This slice does not claim the full M0 exit gate. Before production release:
 
-1. Run managed login with two real ChatGPT identities and verify independence
-   after Codex and Sheeps restarts.
+1. **PENDING (explicit, not yet done): two real Codex identities.** Run managed
+   login with two real ChatGPT identities and verify independence after Codex
+   and Sheeps restarts. The store-level test in
+   `crates/sheeps-store/src/repositories/accounts_tests/qualification.rs` uses
+   two *simulated* identities with fixture subject fingerprints. It proves
+   rotation and hard-pin behaviour in the store only. It is not evidence about
+   real upstream identities, duplicate detection on real subjects, or quota
+   independence, and it contains no tokens.
 2. Re-run the protocol/profile qualification on every supported Codex upgrade
    and retain the exact version evidence.
-3. Decide whether same-UID file storage is acceptable. If not, qualify an
-   external secret broker or OS-user/container isolation; do not describe
+3. Same-UID file storage is an **accepted risk** for the single-operator
+   deployment (see Safety boundaries). Multi-user or hosted use still requires
+   an external secret broker or OS-user/container isolation; do not describe
    separate homes alone as isolation.
 4. Prove exact-version native cross-account resume or a portable checkpoint.
    Until then, opaque continuation remains blocked rather than silently

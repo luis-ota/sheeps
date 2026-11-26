@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -123,11 +123,12 @@ pub struct CodexRuntime {
 }
 
 impl CodexRuntime {
-    pub fn start(binary: &Path, engine_home: &Path) -> Result<Self, CodexError> {
+    pub fn start(binary: &PinnedExecutable, engine_home: &Path) -> Result<Self, CodexError> {
         prepare_engine_home(engine_home)?;
         let cli_version = probe_version(binary)?;
         let path = env::var_os("PATH").unwrap_or_default();
-        let mut child = Command::new(binary)
+        let mut child = binary
+            .command()
             .args(["app-server", "--listen", "stdio://"])
             .env_clear()
             .env("PATH", path)
@@ -476,8 +477,9 @@ fn read_wire(mut stdout: std::process::ChildStdout, sender: Sender<WireMessage>)
     let _ = sender.send(WireMessage::Closed);
 }
 
-fn probe_version(binary: &Path) -> Result<String, CodexError> {
-    let mut child = Command::new(binary)
+fn probe_version(binary: &PinnedExecutable) -> Result<String, CodexError> {
+    let mut child = binary
+        .command()
         .arg("--version")
         .env_clear()
         .env("PATH", env::var_os("PATH").unwrap_or_default())
@@ -528,83 +530,125 @@ fn probe_version(binary: &Path) -> Result<String, CodexError> {
     }
 }
 
-pub fn find_codex_binary() -> Result<PathBuf, CodexError> {
+/// An executable resolved once and held by descriptor.
+///
+/// Every later use runs through `/proc/self/fd/<n>`, so the inode that was
+/// validated is the inode that executes, even if the path is replaced after
+/// validation. Pinning requires Linux; elsewhere the adapter fails closed.
+#[cfg(target_os = "linux")]
+pub struct PinnedExecutable {
+    fd: std::os::fd::OwnedFd,
+}
+
+#[cfg(target_os = "linux")]
+impl PinnedExecutable {
+    pub fn command(&self) -> Command {
+        use std::os::fd::AsRawFd;
+        Command::new(format!("/proc/self/fd/{}", self.fd.as_raw_fd()))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub struct PinnedExecutable(std::convert::Infallible);
+
+#[cfg(not(target_os = "linux"))]
+impl PinnedExecutable {
+    pub fn command(&self) -> Command {
+        match self.0 {}
+    }
+}
+
+pub fn find_codex_binary() -> Result<PinnedExecutable, CodexError> {
     let path = env::var_os("PATH").ok_or(CodexError::BinaryNotFound)?;
     for directory in env::split_paths(&path) {
-        if !trusted_directory(&directory) {
+        if !directory.is_absolute() {
             continue;
         }
-        let candidate = directory.join("codex");
-        if trusted_executable(&candidate) {
-            return Ok(candidate);
-        }
-        #[cfg(windows)]
-        for extension in ["exe", "cmd", "bat"] {
-            let candidate = directory.join(format!("codex.{extension}"));
-            if trusted_executable(&candidate) {
-                return Ok(candidate);
-            }
+        if let Ok(pinned) = pin_executable(&directory.join("codex")) {
+            return Ok(pinned);
         }
     }
     Err(CodexError::BinaryNotFound)
 }
 
-fn trusted_directory(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
-    let Ok(resolved) = fs::canonicalize(path) else {
-        return false;
-    };
-    let Ok(metadata) = fs::metadata(&resolved) else {
-        return false;
-    };
-    if !metadata.is_dir() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.mode() & 0o022 != 0 || !owned_by_current_or_root(metadata.uid()) {
-            return false;
-        }
-    }
-    true
-}
-
-fn trusted_executable(path: &Path) -> bool {
-    let Ok(resolved) = fs::canonicalize(path) else {
-        return false;
-    };
-    let Ok(metadata) = fs::metadata(&resolved) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let mode = metadata.mode();
-        if mode & 0o111 == 0 || mode & 0o022 != 0 || !owned_by_current_or_root(metadata.uid()) {
-            return false;
-        }
-    }
-    true
-}
-
+/// Resolves `path` once and validates every ancestor and the file by handle.
+///
+/// The canonical path is walked with `openat` from a validated parent handle and
+/// `O_NOFOLLOW`, so each component is checked as the same object that is opened
+/// next. A component that is not owned by the current user or root, is writable
+/// by group or others, or is a symlink is refused.
 #[cfg(target_os = "linux")]
-fn owned_by_current_or_root(uid: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    uid == 0
-        || fs::metadata("/proc/self")
-            .map(|metadata| metadata.uid() == uid)
-            .unwrap_or(false)
+pub fn pin_executable(path: &Path) -> Result<PinnedExecutable, CodexError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use rustix::process::geteuid;
+
+    let resolved = fs::canonicalize(path).map_err(|_| CodexError::BinaryNotFound)?;
+    let mut names = Vec::new();
+    for component in resolved.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                names.push(name.to_str().ok_or(CodexError::BinaryNotFound)?);
+            }
+            _ => return Err(CodexError::BinaryNotFound),
+        }
+    }
+    let (file_name, directories) = names.split_last().ok_or(CodexError::BinaryNotFound)?;
+    let euid = geteuid().as_raw();
+    let directory_flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = rustix::fs::open("/", directory_flags, Mode::empty())
+        .map_err(|_| CodexError::BinaryNotFound)?;
+    trusted_handle(&directory, true, euid)?;
+    for name in directories {
+        let next = openat(&directory, *name, directory_flags, Mode::empty())
+            .map_err(|_| CodexError::BinaryNotFound)?;
+        trusted_handle(&next, true, euid)?;
+        directory = next;
+    }
+    // The file is opened read-only so /proc/self/fd/<n> can be exec'd exactly
+    // like fexecve. NOFOLLOW pins the validated inode. CLOEXEC is deliberately
+    // omitted: the child resolves /proc/self/fd/<n> at exec time, so the fd
+    // must survive spawn. No path name is used to execute it.
+    let file = openat(
+        &directory,
+        *file_name,
+        OFlags::RDONLY | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(|_| CodexError::BinaryNotFound)?;
+    trusted_handle(&file, false, euid)?;
+    Ok(PinnedExecutable { fd: file })
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
-fn owned_by_current_or_root(_uid: u32) -> bool {
-    true
+#[cfg(not(target_os = "linux"))]
+pub fn pin_executable(_path: &Path) -> Result<PinnedExecutable, CodexError> {
+    Err(CodexError::BinaryNotFound)
+}
+
+/// Checks a validated handle: right kind, owned by the current user or root,
+/// not writable by group or others, and executable when it is a file.
+#[cfg(target_os = "linux")]
+fn trusted_handle(
+    handle: &std::os::fd::OwnedFd,
+    directory: bool,
+    euid: u32,
+) -> Result<(), CodexError> {
+    use rustix::fs::{FileType, fstat};
+
+    let stat = fstat(handle).map_err(|_| CodexError::BinaryNotFound)?;
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    let kind_ok = if directory {
+        matches!(kind, FileType::Directory)
+    } else {
+        matches!(kind, FileType::RegularFile) && stat.st_mode & 0o111 != 0
+    };
+    let owner_ok = stat.st_uid == 0 || stat.st_uid == euid;
+    let writable_by_others = stat.st_mode & 0o022 != 0;
+    if kind_ok && owner_ok && !writable_by_others {
+        Ok(())
+    } else {
+        Err(CodexError::BinaryNotFound)
+    }
 }
 
 pub fn prepare_engine_home(path: &Path) -> Result<(), CodexError> {
@@ -694,3 +738,6 @@ pub fn evidence_hash(value: &Value) -> String {
     let bytes = serde_json::to_vec(value).unwrap_or_default();
     format!("{:x}", Sha256::digest(bytes))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod pin_tests;

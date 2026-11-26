@@ -205,6 +205,108 @@ pub fn plan_route(
     )
 }
 
+/// Typed durable wake for a waiting route or wait ticket.
+///
+/// Provider resets are authoritative. Unknown resets and failed probes use a
+/// sparse next check, which is never presented as a provider reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakePlan {
+    wake_at_ms: Option<i64>,
+}
+
+impl WakePlan {
+    /// A waiting route with no durable timer; only an external event wakes it.
+    pub const fn none() -> Self {
+        Self { wake_at_ms: None }
+    }
+
+    /// Sparse check after an unknown reset or a failed probe.
+    pub fn next_check(now_ms: i64, probe_count: u32) -> Self {
+        Self {
+            wake_at_ms: Some(quota::unknown_reset_next_check(now_ms, probe_count)),
+        }
+    }
+
+    pub const fn wake_at_ms(self) -> Option<i64> {
+        self.wake_at_ms
+    }
+
+    /// Stable audit label for routing events.
+    pub const fn audit_kind(self) -> &'static str {
+        if self.wake_at_ms.is_some() {
+            "provider_reset_or_next_check"
+        } else {
+            "none"
+        }
+    }
+}
+
+/// Probe count for a ticket being re-planned. A wake that already passed means
+/// one more probe was due.
+pub fn next_probe_count(previous_count: u32, previous_wake_at_ms: Option<i64>, now_ms: i64) -> u32 {
+    if previous_wake_at_ms.is_some_and(|wake| wake <= now_ms) {
+        previous_count.saturating_add(1)
+    } else {
+        previous_count
+    }
+}
+
+/// Whether a candidate's blocking quota is what keeps this route waiting.
+pub fn has_quota_blocker(
+    request: &RouteRequest,
+    candidates: &[AccountCandidate],
+    candidate_accounts: &[String],
+) -> bool {
+    let model_family = request.model_family.as_deref().unwrap_or(&request.model);
+    candidates.iter().any(|candidate| {
+        candidate.windows.iter().any(|window| {
+            window.blocking
+                && candidate.account.state == AccountState::Ready
+                && window
+                    .model_family
+                    .as_deref()
+                    .is_none_or(|family| family == model_family)
+                && (candidate_accounts.contains(&candidate.account.account_id)
+                    || candidate_accounts.iter().any(|account_id| {
+                        candidates
+                            .iter()
+                            .find(|item| item.account.account_id == *account_id)
+                            .is_some_and(|item| {
+                                item.account.state == AccountState::Ready
+                                    && item
+                                        .account
+                                        .quota_scopes
+                                        .iter()
+                                        .any(|scope| scope == &window.scope_key)
+                            })
+                    }))
+        })
+    })
+}
+
+/// Plans the durable wake for a waiting route.
+///
+/// A quota-timed reason with a blocking window and no provider reset gets a
+/// sparse check. A timer that has already passed, or any repeated timed wait,
+/// is replaced by backoff so a stale reset cannot busy-loop admission.
+pub fn plan_waiting_wake(
+    reason: WaitReason,
+    provider_wake_at_ms: Option<i64>,
+    quota_blocked: bool,
+    now_ms: i64,
+    probe_count: u32,
+) -> WakePlan {
+    let wake_at_ms = provider_wake_at_ms.or_else(|| {
+        (quota_blocked && reason.uses_quota_timer())
+            .then(|| quota::unknown_reset_next_check(now_ms, probe_count))
+    });
+    let timed = reason.uses_quota_timer() || reason == WaitReason::BlockedResume;
+    if probe_count > 0 && timed && wake_at_ms.is_some_and(|wake| wake <= now_ms) {
+        return WakePlan::next_check(now_ms, probe_count);
+    }
+    WakePlan { wake_at_ms }
+}
+
 fn waiting_for_accounts(
     _request: &RouteRequest,
     candidates: &[&AccountCandidate],
