@@ -1,53 +1,38 @@
-//! Durable edge store: one connection, one writer, immediate transactions.
+//! Edge store over the canonical writer connection.
 //!
-//! The edge is an in-process adapter of the coordinator. It never opens its
-//! own database file: the composition root lends it the canonical store's
-//! writer connection through [`EdgeBackend`]. Every acceptance decision
-//! (`delivery` + `work_item` + `audit`) happens in a single transaction on
-//! that connection, and no second connection is created by this crate.
+//! The edge owns no database file and no schema. The composition root lends
+//! the coordinator's writer connection through [`EdgeBackend`]; the tables it
+//! uses are created by the canonical migrations of `sheeps-store`. Approval
+//! gates live in the canonical `approvals` table and the audit trail in
+//! `audit_events`. Every acceptance decision (`delivery` + `work_item` +
+//! `audit`) happens in a single transaction on that connection.
 
 pub mod approvals;
 pub mod audit;
 pub mod deliveries;
 pub mod queue;
 pub mod schedule;
-pub mod schema;
 pub mod wake;
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::{ServerError, ServerResult};
 
 /// Store transaction, always `BEGIN IMMEDIATE`.
-pub(crate) type Tx<'a> = Transaction<'a>;
+pub(crate) type Tx<'a> = rusqlite::Transaction<'a>;
 
 /// The single writer connection lent to the edge by the composition root.
 ///
-/// A production backend is the coordinator's `Store`; a test backend is an
-/// in-memory SQLite database. Keeping this boundary explicit prevents the
-/// server from opening `automation.sqlite3` or a second connection to the
-/// canonical `state.sqlite3`.
+/// A production backend is the coordinator's `Store`; tests use the canonical
+/// store opened in a temporary directory. This boundary prevents the server
+/// from opening its own database or a second connection to the canonical one.
 pub trait EdgeBackend: Send {
     /// Shared connection for reads.
     fn connection(&self) -> &Connection;
     /// Exclusive connection access for a transaction.
     fn connection_mut(&mut self) -> &mut Connection;
-}
-
-struct MemoryBackend {
-    connection: Connection,
-}
-
-impl EdgeBackend for MemoryBackend {
-    fn connection(&self) -> &Connection {
-        &self.connection
-    }
-
-    fn connection_mut(&mut self) -> &mut Connection {
-        &mut self.connection
-    }
 }
 
 /// Edge write handle over a borrowed backend.
@@ -66,19 +51,8 @@ impl std::fmt::Debug for ServerStore {
 
 impl ServerStore {
     /// Builds the edge over the coordinator's writer connection.
-    ///
-    /// The canonical schema already includes the edge tables (migration 0008),
-    /// so this constructor applies no DDL and opens no file.
     pub fn from_backend(backend: Box<dyn EdgeBackend>) -> Self {
         Self { backend }
-    }
-
-    /// In-memory database for contract tests, without touching real state.
-    pub fn open_memory() -> ServerResult<Self> {
-        let connection = Connection::open_in_memory()?;
-        configure(&connection, false)?;
-        connection.execute_batch(schema::SCHEMA)?;
-        Ok(Self::from_backend(Box::new(MemoryBackend { connection })))
     }
 
     /// Short read connection for queries without a transaction.
@@ -108,19 +82,9 @@ impl ServerStore {
         Ok(())
     }
 
-    /// Verifies the whole audit chain.
-    pub fn audit_chain_ok(&self) -> ServerResult<bool> {
-        audit::chain_ok(self.connection())
-    }
-
-    /// Verifies the chain and its head against an external anchor.
-    pub fn audit_chain_ok_against(&self, anchor: &str) -> ServerResult<bool> {
-        audit::chain_ok_against(self.connection(), Some(anchor))
-    }
-
-    /// Current audit head to store as an external completeness anchor.
-    pub fn audit_head_hash(&self) -> ServerResult<String> {
-        audit::head_hash(self.connection())
+    /// Verifies that every audit row still matches its payload digest.
+    pub fn audit_intact(&self) -> ServerResult<bool> {
+        audit::intact(self.connection())
     }
 
     /// Row count of a known table (metrics and tests).
@@ -151,13 +115,13 @@ pub enum Table {
     WorkItems,
     /// Schedule occurrence ledger.
     Occurrences,
-    /// Automation domain events.
+    /// Automation intake events.
     Events,
     /// Wake requests.
     Wakes,
-    /// Approval gates.
+    /// Canonical approval gates (edge and domain rows).
     Approvals,
-    /// Audit chain.
+    /// Canonical append-only audit trail.
     Audit,
 }
 
@@ -170,20 +134,10 @@ impl Table {
             Self::Occurrences => "schedule_occurrences",
             Self::Events => "automation_events",
             Self::Wakes => "wake_requests",
-            Self::Approvals => "automation_approvals",
-            Self::Audit => "automation_audit",
+            Self::Approvals => "approvals",
+            Self::Audit => "audit_events",
         }
     }
-}
-
-fn configure(connection: &Connection, durable: bool) -> ServerResult<()> {
-    connection.busy_timeout(Duration::from_millis(5_000))?;
-    connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.pragma_update(None, "synchronous", "FULL")?;
-    if durable {
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-    }
-    Ok(())
 }
 
 /// Current instant in milliseconds since the Unix epoch.
@@ -195,7 +149,7 @@ pub fn now_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-/// Generates a canonical ULID identifier for edge resources.
+/// Generates a prefixed identifier for edge resources.
 pub fn new_id(prefix: &str) -> String {
     format!("{prefix}{id}", id = ulid::Ulid::new())
 }
@@ -211,31 +165,31 @@ pub(crate) fn parse_id<'a>(field: &'static str, value: &'a str) -> ServerResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_store;
 
     #[test]
-    fn edge_schema_is_idempotent_in_memory() {
-        let connection = Connection::open_in_memory().unwrap();
-        configure(&connection, false).unwrap();
-        connection.execute_batch(schema::SCHEMA).unwrap();
-        connection.execute_batch(schema::SCHEMA).unwrap();
-        let store = ServerStore::from_backend(Box::new(MemoryBackend { connection }));
+    fn edge_runs_on_the_canonical_store() {
+        let store = open_store();
         store.ping().unwrap();
         assert_eq!(store.count(Table::WorkItems).unwrap(), 0);
-        assert!(store.audit_chain_ok().unwrap());
+        assert!(store.audit_intact().unwrap());
     }
 
     #[test]
-    fn in_memory_database_needs_no_directory() {
-        let store = ServerStore::open_memory().unwrap();
+    fn no_second_edge_database_tables_exist() {
+        let store = open_store();
+        for legacy in ["automation_approvals", "automation_audit"] {
+            let found: i64 = store
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
+                    [legacy],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 0, "{legacy} must not exist");
+        }
+        assert_eq!(store.count(Table::Approvals).unwrap(), 0);
         assert_eq!(store.count(Table::Audit).unwrap(), 0);
-    }
-
-    #[test]
-    fn backend_is_a_single_connection() {
-        // The edge is built from a backend: there is no file-based constructor
-        // that could create `automation.sqlite3` or a second writer on the
-        // canonical `state.sqlite3`.
-        let store = ServerStore::open_memory().unwrap();
-        assert!(store.ping().is_ok());
     }
 }

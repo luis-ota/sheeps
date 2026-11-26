@@ -72,6 +72,9 @@ pub enum Command {
         /// autonomy tick interval in milliseconds
         #[arg(long, value_name = "MS")]
         tick_ms: Option<u64>,
+        /// operator TOML file with [server], [[hooks]], [[sheep]] and [[automations]]
+        #[arg(long, value_name = "PATH")]
+        config: Option<std::path::PathBuf>,
     },
     /// open the interactive TUI (the default when no subcommand is given)
     Tui {

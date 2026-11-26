@@ -59,6 +59,12 @@ pub fn tick<P: SheepInvoker>(
                 as u32;
     }
 
+    // Work is claimed only when sheeps can start. A disabled runtime leaves the
+    // queue untouched: no lease, no gate, no run and no attempt are created for
+    // work that cannot execute.
+    if invoker.ready().is_err() {
+        return Ok(report);
+    }
     let claimed = {
         let mut store = state.lock_store()?;
         queue::claim(

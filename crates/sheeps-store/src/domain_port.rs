@@ -1,18 +1,29 @@
 //! `StorePort` adapter over the canonical single-writer store.
 //!
 //! The composition root uses this adapter to run `sheeps_core::DomainService`
-//! on the same connection as the HTTP edge. Core aggregates are kept as typed
-//! JSON in the canonical `settings` table, while the relational domain tables
-//! (`runs`, `run_attempts`, `approvals`, `run_events`, `outbox` and
-//! `audit_events`) receive their canonical projections in the same
-//! `BEGIN IMMEDIATE` transaction. No second database and no second writer is
-//! opened by the server.
+//! on the same connection as the HTTP edge. Every aggregate is persisted in
+//! its canonical row, inside the `BEGIN IMMEDIATE` transaction of the
+//! operation:
+//!
+//! - bots: `bots` plus immutable `bot_versions` (a new version only when the
+//!   content hash of the bot changes);
+//! - runs: `runs` (projection columns and `outcome_json`, the aggregate);
+//! - attempts: `run_attempts` (projection columns and `attempt_json`);
+//! - approvals: `approvals` (projection columns and `approval_json`), the same
+//!   table the edge gates use;
+//! - events: `run_events`, `outbox` and `audit_events`.
+//!
+//! No aggregate is written to `settings`. Artifacts, memories and schedules
+//! have no mapping in the automation edge and fail closed.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sheeps_core::error::{DomainError, DomainResult};
 use sheeps_core::events::{DomainEvent, EventKind};
+use sheeps_core::hash::ContentHash;
 use sheeps_core::ids::{ApprovalId, AttemptId, BotId, MemoryId, RunId, ScheduleId};
 use sheeps_core::model::{Approval, Artifact, Attempt, Bot, IdempotencyKey, Memory, Run, Schedule};
 use sheeps_core::ports::store::{StorePort, StoreTx};
@@ -20,10 +31,8 @@ use sheeps_core::ports::store::{StorePort, StoreTx};
 const IDEMPOTENCY_SCOPE: &str = "automation";
 
 /// Borrowed adapter from the coordinator's writer connection to the
-/// transactional port.
-///
-/// It is not `Clone`: the coordinator owns the canonical store and lends its
-/// single connection to one operation at a time, through the edge adapter.
+/// transactional port. It is not `Clone`: one operation borrows the single
+/// writer at a time.
 pub struct DomainStore<'a> {
     connection: &'a mut Connection,
 }
@@ -68,70 +77,18 @@ fn hex_digest(value: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn json<T: serde::Serialize>(operation: &'static str, value: &T) -> DomainResult<String> {
+fn json<T: Serialize>(operation: &'static str, value: &T) -> DomainResult<String> {
     serde_json::to_string(value).map_err(|_| storage_error(operation))
 }
 
-fn load_json<T: serde::de::DeserializeOwned>(
-    connection: &Connection,
-    key: &str,
-) -> DomainResult<Option<T>> {
-    let raw: Option<String> = connection
-        .query_row(
-            "SELECT value_json FROM settings WHERE key = ?1",
-            [key],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|_| store_failure("load"))?;
-    raw.map(|raw| serde_json::from_str(&raw).map_err(|_| storage_error("decode")))
-        .transpose()
+fn decode<T: DeserializeOwned>(operation: &'static str, raw: &str) -> DomainResult<T> {
+    serde_json::from_str(raw).map_err(|_| storage_error(operation))
 }
 
-fn save_json<T: serde::Serialize>(
-    connection: &Connection,
-    key: &str,
-    value: &T,
-    now_ms: i64,
-) -> DomainResult<()> {
-    let raw = json("encode", value)?;
-    connection
-        .execute(
-            "INSERT INTO settings(key, value_json, updated_at_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
-                 updated_at_ms = excluded.updated_at_ms",
-            rusqlite::params![key, raw, now_ms],
-        )
-        .map_err(|_| store_failure("save"))?;
-    Ok(())
-}
-
-fn run_key(id: RunId) -> String {
-    format!("automation.domain.run.{id}")
-}
-
-fn bot_key(id: BotId) -> String {
-    format!("automation.domain.bot.{id}")
-}
-
-fn attempt_key(id: AttemptId) -> String {
-    format!("automation.domain.attempt.{id}")
-}
-
-fn approval_key(id: ApprovalId) -> String {
-    format!("automation.domain.approval.{id}")
-}
-
-fn artifact_key(id: sheeps_core::ids::ArtifactId) -> String {
-    format!("automation.domain.artifact.{id}")
-}
-
-fn memory_key(id: MemoryId) -> String {
-    format!("automation.domain.memory.{id}")
-}
-
-fn schedule_key(id: ScheduleId) -> String {
-    format!("automation.domain.schedule.{id}")
+/// Envelope of `runs.outcome_json`: the run aggregate lives under `domain_run`.
+#[derive(serde::Deserialize)]
+struct RunEnvelope {
+    domain_run: Run,
 }
 
 fn run_state_text(state: sheeps_core::model::RunState) -> &'static str {
@@ -247,17 +204,20 @@ impl DomainTx<'_> {
     fn save_attempt_projection(&self, attempt: &Attempt) -> DomainResult<()> {
         let now = crate::connection::now_ms();
         let state = attempt_state_text(attempt.state);
+        let aggregate = json("encode attempt", attempt)?;
         self.connection()
             .execute(
                 "INSERT INTO run_attempts(attempt_id, run_id, attempt_no, desired_state,
-                     observed_state, started_at_ms, finished_at_ms, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)
+                     observed_state, started_at_ms, finished_at_ms, created_at_ms, updated_at_ms,
+                     attempt_json)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(attempt_id) DO UPDATE SET
                      desired_state = excluded.desired_state,
                      observed_state = excluded.observed_state,
                      started_at_ms = excluded.started_at_ms,
                      finished_at_ms = excluded.finished_at_ms,
-                     updated_at_ms = excluded.updated_at_ms",
+                     updated_at_ms = excluded.updated_at_ms,
+                     attempt_json = excluded.attempt_json",
                 rusqlite::params![
                     attempt.id.to_string(),
                     attempt.run_id.to_string(),
@@ -267,6 +227,7 @@ impl DomainTx<'_> {
                     attempt.finished_at.map(|value| value.as_millis() as i64),
                     attempt.created_at.as_millis() as i64,
                     now,
+                    aggregate,
                 ],
             )
             .map_err(|_| store_failure("save attempt projection"))?;
@@ -282,19 +243,21 @@ impl DomainTx<'_> {
                 "scope": approval.scope,
             }),
         )?;
+        let aggregate = json("encode approval", approval)?;
         let hash = approval.payload_hash.to_string();
         self.connection()
             .execute(
                 "INSERT INTO approvals(approval_id, run_id, action, payload_json, payload_hash,
                      policy_version, requested_by, state, requested_at_ms, expires_at_ms,
-                     decided_at_ms, decided_by, decision_reason, consumed_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     decided_at_ms, decided_by, decision_reason, consumed_at_ms, approval_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(approval_id) DO UPDATE SET
                      state = excluded.state,
                      decided_at_ms = excluded.decided_at_ms,
                      decided_by = excluded.decided_by,
                      decision_reason = excluded.decision_reason,
-                     consumed_at_ms = excluded.consumed_at_ms",
+                     consumed_at_ms = excluded.consumed_at_ms,
+                     approval_json = excluded.approval_json",
                 rusqlite::params![
                     approval.id.to_string(),
                     approval.run_id.to_string(),
@@ -310,9 +273,74 @@ impl DomainTx<'_> {
                     approval.decided_by.as_ref().map(ToString::to_string),
                     approval.decision_reason.as_ref().map(ToString::to_string),
                     approval.consumed_at.map(|value| value.as_millis() as i64),
+                    aggregate,
                 ],
             )
             .map_err(|_| store_failure("save approval projection"))?;
+        Ok(())
+    }
+
+    fn save_bot_version(&self, bot: &Bot) -> DomainResult<()> {
+        let conn = self.connection();
+        let spec_json = json("encode bot", bot)?;
+        let spec_hash = ContentHash::compute_json(bot)
+            .map_err(|_| storage_error("hash bot"))?
+            .to_string();
+        let policy_json = json("encode policy", &bot.policy)?;
+        let policy_hash = ContentHash::compute_json(&bot.policy)
+            .map_err(|_| storage_error("hash policy"))?
+            .to_string();
+        let latest: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT version, spec_hash FROM bot_versions
+                 WHERE bot_id = ?1 ORDER BY version DESC LIMIT 1",
+                [bot.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| store_failure("load bot version"))?;
+        let version = match latest {
+            // Same configuration hash: the current version still describes it.
+            Some((_, hash)) if hash == spec_hash => return Ok(()),
+            Some((version, _)) => version + 1,
+            None => 1,
+        };
+        let now = crate::connection::now_ms();
+        conn.execute(
+            "INSERT INTO bots(bot_id, name, role, provider, workspace, policy_version,
+                 archived_at_ms, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, NULL, NULL, ?3, ?4, ?5, ?6, ?6)
+             ON CONFLICT(bot_id) DO UPDATE SET
+                 name = excluded.name,
+                 workspace = excluded.workspace,
+                 policy_version = excluded.policy_version,
+                 archived_at_ms = excluded.archived_at_ms,
+                 updated_at_ms = excluded.updated_at_ms",
+            rusqlite::params![
+                bot.id.to_string(),
+                bot.name,
+                bot.workspace.to_string_lossy().into_owned(),
+                bot.policy.version.to_string(),
+                bot.archived_at.map(|value| value.as_millis() as i64),
+                now,
+            ],
+        )
+        .map_err(|_| store_failure("save bot"))?;
+        conn.execute(
+            "INSERT INTO bot_versions(bot_id, version, spec_json, spec_hash,
+                 policy_snapshot_json, policy_hash, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                bot.id.to_string(),
+                version,
+                spec_json,
+                spec_hash,
+                policy_json,
+                policy_hash,
+                now,
+            ],
+        )
+        .map_err(|_| store_failure("save bot version"))?;
         Ok(())
     }
 
@@ -387,20 +415,36 @@ impl DomainTx<'_> {
 
 impl StoreTx for DomainTx<'_> {
     fn load_bot(&mut self, id: BotId) -> DomainResult<Option<Bot>> {
-        load_json(self.connection(), &bot_key(id))
+        let raw: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT spec_json FROM bot_versions WHERE bot_id = ?1
+                 ORDER BY version DESC LIMIT 1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| store_failure("load bot"))?;
+        raw.map(|raw| decode("decode bot", &raw)).transpose()
     }
 
     fn save_bot(&mut self, bot: &Bot) -> DomainResult<()> {
-        save_json(
-            self.connection(),
-            &bot_key(bot.id),
-            bot,
-            bot.created_at.as_millis() as i64,
-        )
+        self.save_bot_version(bot)
     }
 
     fn load_run(&mut self, id: RunId) -> DomainResult<Option<Run>> {
-        load_json(self.connection(), &run_key(id))
+        let raw: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT outcome_json FROM runs WHERE run_id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| store_failure("load run"))?
+            .flatten();
+        raw.map(|raw| decode::<RunEnvelope>("decode run", &raw).map(|envelope| envelope.domain_run))
+            .transpose()
     }
 
     fn find_run_by_idempotency(
@@ -440,76 +484,73 @@ impl StoreTx for DomainTx<'_> {
     }
 
     fn save_run(&mut self, run: &Run) -> DomainResult<()> {
-        self.save_run_projection(run)?;
-        save_json(
-            self.connection(),
-            &run_key(run.id),
-            run,
-            run.created_at.as_millis() as i64,
-        )
+        self.save_run_projection(run)
     }
 
     fn load_attempt(&mut self, id: AttemptId) -> DomainResult<Option<Attempt>> {
-        load_json(self.connection(), &attempt_key(id))
+        let raw: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT attempt_json FROM run_attempts WHERE attempt_id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| store_failure("load attempt"))?
+            .flatten();
+        raw.map(|raw| decode("decode attempt", &raw)).transpose()
     }
 
     fn save_attempt(&mut self, attempt: &Attempt) -> DomainResult<()> {
-        self.save_attempt_projection(attempt)?;
-        save_json(
-            self.connection(),
-            &attempt_key(attempt.id),
-            attempt,
-            attempt.created_at.as_millis() as i64,
-        )
+        self.save_attempt_projection(attempt)
     }
 
     fn load_approval(&mut self, id: ApprovalId) -> DomainResult<Option<Approval>> {
-        load_json(self.connection(), &approval_key(id))
+        let raw: Option<String> = self
+            .connection()
+            .query_row(
+                "SELECT approval_json FROM approvals WHERE approval_id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| store_failure("load approval"))?
+            .flatten();
+        raw.map(|raw| decode("decode approval", &raw)).transpose()
     }
 
     fn save_approval(&mut self, approval: &Approval) -> DomainResult<()> {
-        self.save_approval_projection(approval)?;
-        save_json(
-            self.connection(),
-            &approval_key(approval.id),
-            approval,
-            approval.requested_at.as_millis() as i64,
-        )
+        self.save_approval_projection(approval)
     }
 
-    fn save_artifact(&mut self, artifact: &Artifact) -> DomainResult<()> {
-        save_json(
-            self.connection(),
-            &artifact_key(artifact.id),
-            artifact,
-            crate::connection::now_ms(),
-        )
+    fn save_artifact(&mut self, _artifact: &Artifact) -> DomainResult<()> {
+        Err(storage_error(
+            "artifacts are not persisted by the automation edge",
+        ))
     }
 
-    fn load_memory(&mut self, id: MemoryId) -> DomainResult<Option<Memory>> {
-        load_json(self.connection(), &memory_key(id))
+    fn load_memory(&mut self, _id: MemoryId) -> DomainResult<Option<Memory>> {
+        Err(storage_error(
+            "memories are not persisted by the automation edge",
+        ))
     }
 
-    fn save_memory(&mut self, memory: &Memory) -> DomainResult<()> {
-        save_json(
-            self.connection(),
-            &memory_key(memory.id),
-            memory,
-            crate::connection::now_ms(),
-        )
+    fn save_memory(&mut self, _memory: &Memory) -> DomainResult<()> {
+        Err(storage_error(
+            "memories are not persisted by the automation edge",
+        ))
     }
 
-    fn load_schedule(&mut self, id: ScheduleId) -> DomainResult<Option<Schedule>> {
-        load_json(self.connection(), &schedule_key(id))
+    fn load_schedule(&mut self, _id: ScheduleId) -> DomainResult<Option<Schedule>> {
+        Err(storage_error(
+            "schedules are not persisted by the automation edge",
+        ))
     }
 
-    fn save_schedule(&mut self, schedule: &Schedule) -> DomainResult<()> {
-        save_json(
-            self.connection(),
-            &schedule_key(schedule.id),
-            schedule,
-            crate::connection::now_ms(),
-        )
+    fn save_schedule(&mut self, _schedule: &Schedule) -> DomainResult<()> {
+        Err(storage_error(
+            "schedules are not persisted by the automation edge",
+        ))
     }
 
     fn append_events(&mut self, events: &[DomainEvent]) -> DomainResult<()> {
@@ -538,7 +579,12 @@ mod tests {
         let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
         // The edge tables are part of the canonical schema (migration 0008),
         // not a second database next to it.
-        for table in ["work_items", "webhook_deliveries", "automation_audit"] {
+        for table in [
+            "work_items",
+            "webhook_deliveries",
+            "audit_events",
+            "approvals",
+        ] {
             let found: i64 = store
                 .connection()
                 .query_row(
@@ -548,6 +594,17 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(found, 1, "{table} must exist in the canonical store");
+        }
+        for legacy in ["automation_approvals", "automation_audit"] {
+            let found: i64 = store
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
+                    [legacy],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 0, "{legacy} must not exist");
         }
         // The port borrows the single writer connection; nothing else is opened.
         let _port = DomainStore::new(store.connection_mut());

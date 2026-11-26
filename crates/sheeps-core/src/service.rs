@@ -389,6 +389,39 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
+    /// Finaliza um run ativo como falha terminal.
+    ///
+    /// Used when the runtime cannot start the attempt after the run was
+    /// persisted, so the bot is not blocked by a non-terminal run. The attempt
+    /// is left as persisted: the run's terminal state is what gates new runs.
+    pub fn fail_run(
+        &mut self,
+        store: &mut dyn StorePort,
+        run_id: RunId,
+        kind: crate::model::run::FailureKind,
+        reason: crate::model::ReasonCode,
+    ) -> DomainResult<()> {
+        let now = self.clock.now();
+        let correlation_id = self.ids.correlation_id()?;
+        let mut tx = store.transaction()?;
+        let mut run = tx
+            .load_run(run_id)?
+            .ok_or_else(|| DomainError::not_found("run", run_id))?;
+        run.validate()?;
+        let event_id = self.ids.event_id()?;
+        let meta = EventMeta {
+            event_id,
+            occurred_at: now,
+            correlation_id,
+        };
+        let event = run.fail(kind, None, reason, meta)?;
+        run.validate()?;
+        tx.save_run(&run)?;
+        tx.append_events(std::slice::from_ref(&event))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Observa o runtime a partir de um terminal já vinculado.
     pub fn observe_runtime(
         &mut self,

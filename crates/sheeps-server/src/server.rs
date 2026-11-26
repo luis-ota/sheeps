@@ -511,8 +511,8 @@ impl ServerState {
     }
 
     /// Verifies the audit chain.
-    pub fn audit_chain_ok(&self) -> ServerResult<bool> {
-        self.lock_store()?.audit_chain_ok()
+    pub fn audit_intact(&self) -> ServerResult<bool> {
+        self.lock_store()?.audit_intact()
     }
 
     /// Runs an autonomy runtime tick with the given invoker.

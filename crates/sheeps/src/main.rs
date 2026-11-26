@@ -196,7 +196,15 @@ async fn main() -> ExitCode {
             enable,
             bind,
             tick_ms,
-        }) => match automation::run_cli(enable, bind, tick_ms).await {
+            config,
+        }) => match automation::run_cli(automation::ServerArgs {
+            enable,
+            bind,
+            tick_ms,
+            config,
+        })
+        .await
+        {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("🐑 {}", crate::sanitize::text(&message));

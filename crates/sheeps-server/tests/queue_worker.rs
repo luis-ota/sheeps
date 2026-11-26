@@ -27,6 +27,14 @@ impl CoordinatorApi for FixedCoordinator {
     ) -> sheeps_server::ServerResult<PersistedRun> {
         Ok(self.persisted.clone())
     }
+
+    fn fail_run(
+        &self,
+        _run_id: sheeps_core::ids::RunId,
+        _reason: &'static str,
+    ) -> sheeps_server::ServerResult<()> {
+        Ok(())
+    }
 }
 
 struct FakeRuntime {
@@ -154,7 +162,7 @@ fn transient_failure_requeues_and_keeps_the_item() {
 
 #[test]
 fn queue_keeps_fence_after_lease_recovery() {
-    let mut store = sheeps_server::ServerStore::open_memory().unwrap();
+    let mut store = common::open_store();
     // The start deadline must still be in the future when the recovered item
     // is claimed again; a queued item past its deadline fails with
     // `queue_timeout` instead of being claimed.

@@ -601,7 +601,7 @@ The default bind is loopback. Remote ingress requires TLS and either an allowlis
 | `Content-Type: application/json` | yes | any other type is `415` |
 | `Sheeps-Event` | yes | event type, lowercase, `<source>.<name>` |
 | `Sheeps-Timestamp` | yes | unix seconds; must be within 300 s of server time |
-| `Sheeps-Signature` | yes | `t=<ts>,v1=<hex hmac>`; up to two `v1` values during rotation |
+| `Sheeps-Signature` | yes | `t=<ts>,v2=<hex hmac>`; up to two `v2` values during rotation |
 | `Sheeps-Key-Id` | yes | key id shown once at creation or rotation |
 | `Idempotency-Key` | recommended | opaque, <= 200 chars; derived if absent |
 | `Sheeps-Delivery` | optional | sender's own id, echoed in logs only |
@@ -611,8 +611,8 @@ These names are protocol identifiers and keep canonical capitalization; `Sheeps-
 ### 13.3 signature
 
 ```text
-signed_payload = <timestamp> + "." + <raw request body bytes>
-v1             = lowercase_hex(HMAC-SHA256(secret, signed_payload))
+signed_payload = frame("sheeps-hook-v2") || frame(<timestamp>) || frame(<event>) || frame(<idempotency key>) || frame(<raw request body bytes>)   # frame(p) = u64_be(len(p)) || p
+v2             = lowercase_hex(HMAC-SHA256(secret, signed_payload))   # v1 is retired
 ```
 
 Verification order:
@@ -657,7 +657,7 @@ curl -sS -X POST "$SHEEPS_HOOK_URL" \
   -H "Sheeps-Timestamp: $ts" \
   -H 'Sheeps-Key-Id: key_2' \
   -H 'Idempotency-Key: github:push:9f1c2a7d' \
-  -H "Sheeps-Signature: t=$ts,v1=$sig" \
+  -H "Sheeps-Signature: t=$ts,v2=$sig" \
   --data-binary @"$body"
 ```
 

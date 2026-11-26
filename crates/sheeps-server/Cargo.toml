@@ -15,14 +15,17 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "time", "sync"] }
+tokio = { workspace = true, features = ["io-util", "net", "time", "sync", "macros", "rt"] }
 tracing = { workspace = true }
 ulid = { workspace = true }
 
+# Tests open the canonical store (same migrations as production) behind the
+# `EdgeBackend` boundary; the library itself never depends on the store.
 [dev-dependencies]
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 sheeps-core = { workspace = true }
+sheeps-store = { workspace = true }
 tempfile = "3"
 
 [lints]

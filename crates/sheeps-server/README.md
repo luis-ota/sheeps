@@ -21,7 +21,7 @@ canonical `runs`, `outbox` and `audit_events` tables.
 | schedule | `cron`, `store::schedule` | `(schedule_id, scheduled_for)` ledger, explicit catch-up and overlap |
 | wakes | `store::wake` | durable event per workspace, coalescing with cursor + count |
 | gates | `store::approvals` | exact digest, TTL, ordering, first decision wins, human-only |
-| edge audit | `store::audit` | append-only, hash-chained edge projection |
+| edge audit | `store::audit` | rows in the canonical `audit_events` (append-only triggers, payload digest per row) |
 | canonical domain | `runtime::CoordinatorApi` | run/attempt/approval/outbox/audit via `StorePort` in the composition root |
 | runtime | `runtime`, `worker` | persisted coordinator identities + `RuntimePort` with typed `argv`; no shell |
 
@@ -52,8 +52,9 @@ canonical `runs`, `outbox` and `audit_events` tables.
   its HMAC, while remote management routes require the operator bearer token.
 - `Debug` for HTTP headers redacts credentials/signatures and request bodies are
   shown only as lengths.
-- Edge audit completeness needs an external anchor: `audit_head_hash()` must be
-  stored outside the database and later checked with `audit_chain_ok_against`.
+- Audit completeness: `audit_events` is append-only and each row carries the digest
+  of its payload (`audit_intact`). Truncating the tail is not detected by the
+  database alone; anchoring the last row externally is an operator decision.
 - There is no SSE at this stage; event reads use `GET /v1/events?after=N`.
 - Action mediation, tool allowlists, Browser and WebTools are not wired here.
 

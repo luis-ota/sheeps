@@ -40,6 +40,9 @@ pub mod server;
 pub mod store;
 pub mod worker;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use auth::{ApiToken, Principal, Scope, TokenRegistry};
 pub use automation::{AutomationConfig, AutomationRegistry};
 pub use error::{ServerError, ServerResult};

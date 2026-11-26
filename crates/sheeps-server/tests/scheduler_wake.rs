@@ -1,4 +1,5 @@
-use sheeps_server::ServerStore;
+mod common;
+
 use sheeps_server::store::schedule::{self, CatchUp, NewSchedule, Overlap};
 use sheeps_server::store::wake::{self, EventInput, WakeSubscription};
 
@@ -16,7 +17,7 @@ fn schedule<'a>(automation: &'a str, overlap: Overlap) -> NewSchedule<'a> {
 
 #[test]
 fn overlap_is_scoped_per_automation_not_per_sheep() {
-    let mut store = ServerStore::open_memory().unwrap();
+    let mut store = common::open_store();
     let first = schedule::create(&mut store, schedule("auto_a", Overlap::Skip), 1_000).unwrap();
     let second = schedule::create(&mut store, schedule("auto_b", Overlap::Skip), 1_000).unwrap();
     assert_ne!(first.schedule_id, second.schedule_id);
@@ -32,7 +33,7 @@ fn overlap_is_scoped_per_automation_not_per_sheep() {
 
 #[test]
 fn catch_up_skip_records_missed_without_run() {
-    let mut store = ServerStore::open_memory().unwrap();
+    let mut store = common::open_store();
     let created = schedule::create(&mut store, schedule("auto", Overlap::Queue), 1_000).unwrap();
     let late = created.next_fire_at_ms + 10 * 60_000;
     let occurrences = schedule::materialize_due(&mut store, late, 10).unwrap();
@@ -45,7 +46,7 @@ fn catch_up_skip_records_missed_without_run() {
 
 #[test]
 fn already_materialized_occurrence_does_not_duplicate_item() {
-    let mut store = ServerStore::open_memory().unwrap();
+    let mut store = common::open_store();
     let created = schedule::create(&mut store, schedule("auto", Overlap::Queue), 1_000).unwrap();
     let scheduled = created.next_fire_at_ms;
     schedule::materialize_due(&mut store, scheduled, 10).unwrap();
@@ -67,7 +68,7 @@ fn already_materialized_occurrence_does_not_duplicate_item() {
 
 #[test]
 fn wake_coalesces_and_materializes_a_single_item() {
-    let mut store = ServerStore::open_memory().unwrap();
+    let mut store = common::open_store();
     let subscription = WakeSubscription {
         workspace_id: "ws",
         automation_id: "auto",

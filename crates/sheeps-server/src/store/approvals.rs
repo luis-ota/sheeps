@@ -1,9 +1,13 @@
-//! Human approval gates.
+//! Human approval gates on the canonical `approvals` table.
 //!
 //! A gate is a durable object, not a sentence in the prompt. It is bound to
 //! the exact action digest, has a TTL and ordering, and only a local human
 //! session decides it. No token, automation or webhook builds a
 //! [`HumanPrincipal`] (docs/architecture/automation-server.md §8).
+//!
+//! An edge gate is requested before any run exists, so its row has no `run_id`
+//! and is identified by `workspace_id`, `requested_by` (the sheep) and
+//! `sequence`. Domain approvals use the same table with a `run_id`.
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -11,7 +15,12 @@ use serde::Serialize;
 use crate::error::{ServerError, ServerResult};
 use crate::store::audit::{self, AuditDecision, AuditEntry};
 use crate::store::queue::{self, ApprovalResolution};
-use crate::store::{ServerStore, Tx, new_id};
+use crate::store::{ServerStore, Tx};
+
+/// Policy version recorded on every edge gate row.
+const EDGE_POLICY_VERSION: &str = "automation-edge-1";
+/// Action recorded on every edge gate row.
+const EDGE_ACTION: &str = "sheep.invoke";
 
 /// Local human principal, created only by the TUI/CLI surface or by the
 /// server's loopback listener. The field is private on purpose.
@@ -70,7 +79,7 @@ pub struct ApprovalRequest<'a> {
 /// Persisted gate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApprovalRecord {
-    /// `ap_...` id.
+    /// ULID of the canonical approval row.
     pub approval_id: String,
     /// Workspace.
     pub workspace_id: String,
@@ -138,27 +147,36 @@ pub fn request(
     }
     let tx = store.transaction()?;
     let sequence: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM automation_approvals
-         WHERE workspace_id = ?1 AND requester = ?2",
+        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM approvals
+         WHERE workspace_id = ?1 AND requested_by = ?2",
         rusqlite::params![new.workspace_id, new.requester],
         |row| row.get(0),
     )?;
-    let approval_id = new_id("ap_");
+    let approval_id = ulid::Ulid::new().to_string();
+    let payload_json = serde_json::to_string(&serde_json::json!({
+        "work_item_id": new.work_item_id,
+        "summary": new.summary,
+        "sequence": sequence,
+    }))?;
     tx.execute(
-        "INSERT INTO automation_approvals(
-            approval_id, workspace_id, work_item_id, requester, action_digest,
-            summary, sequence, state, requested_at_ms, expires_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9)",
+        "INSERT INTO approvals(
+            approval_id, run_id, action, payload_json, payload_hash, policy_version,
+            requested_by, state, requested_at_ms, expires_at_ms,
+            workspace_id, work_item_id, sequence, summary
+         ) VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?9, ?10, ?11, ?12)",
         rusqlite::params![
             approval_id,
-            new.workspace_id,
-            new.work_item_id,
-            new.requester,
+            EDGE_ACTION,
+            payload_json,
             new.action_digest,
-            new.summary,
-            sequence,
+            EDGE_POLICY_VERSION,
+            new.requester,
             now_ms,
             now_ms.saturating_add(new.ttl_ms),
+            new.workspace_id,
+            new.work_item_id,
+            sequence,
+            new.summary,
         ],
     )?;
     queue::block_tx(
@@ -231,8 +249,8 @@ pub fn decide(
     }
     let earlier_states: Vec<String> = {
         let mut statement = tx.prepare(
-            "SELECT state FROM automation_approvals
-             WHERE workspace_id = ?1 AND requester = ?2 AND sequence < ?3
+            "SELECT state FROM approvals
+             WHERE workspace_id = ?1 AND requested_by = ?2 AND sequence < ?3
              ORDER BY sequence ASC",
         )?;
         let rows = statement.query_map(
@@ -286,7 +304,7 @@ pub fn decide(
         ApprovalDecision::Deny => "denied",
     };
     tx.execute(
-        "UPDATE automation_approvals
+        "UPDATE approvals
          SET state = ?2, decided_at_ms = ?3, decided_by = ?4, decision_reason = ?5
          WHERE approval_id = ?1 AND state = 'pending'",
         rusqlite::params![approval_id, state, now_ms, human.actor(), reason],
@@ -360,7 +378,7 @@ pub fn consume(
         return Err(ServerError::ApprovalExpired);
     }
     tx.execute(
-        "UPDATE automation_approvals SET state = 'consumed', consumed_at_ms = ?2
+        "UPDATE approvals SET state = 'consumed', consumed_at_ms = ?2
          WHERE approval_id = ?1 AND state = 'approved'",
         rusqlite::params![approval_id, now_ms],
     )?;
@@ -390,8 +408,8 @@ pub fn expire_overdue(store: &mut ServerStore, now_ms: i64) -> ServerResult<u32>
     let mut tx = store.transaction()?;
     let ids: Vec<String> = {
         let mut statement = tx.prepare(
-            "SELECT approval_id FROM automation_approvals
-             WHERE state = 'pending' AND expires_at_ms <= ?1",
+            "SELECT approval_id FROM approvals
+             WHERE state = 'pending' AND workspace_id IS NOT NULL AND expires_at_ms <= ?1",
         )?;
         let rows = statement.query_map([now_ms], |row| row.get::<_, String>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
@@ -409,7 +427,7 @@ pub fn expire_overdue(store: &mut ServerStore, now_ms: i64) -> ServerResult<u32>
 
 fn expire_one(tx: &mut Tx<'_>, record: &mut ApprovalRecord, now_ms: i64) -> ServerResult<()> {
     tx.execute(
-        "UPDATE automation_approvals
+        "UPDATE approvals
          SET state = 'expired', decided_at_ms = ?2, decision_reason = 'approval_expired'
          WHERE approval_id = ?1 AND state = 'pending'",
         rusqlite::params![record.approval_id, now_ms],
@@ -453,10 +471,10 @@ pub fn pending(
     limit: u32,
 ) -> ServerResult<Vec<ApprovalRecord>> {
     let mut statement = connection.prepare(
-        "SELECT approval_id, workspace_id, work_item_id, requester, action_digest,
+        "SELECT approval_id, workspace_id, work_item_id, requested_by, payload_hash,
                 summary, sequence, state, requested_at_ms, expires_at_ms,
                 decided_at_ms, decided_by, decision_reason, consumed_at_ms
-         FROM automation_approvals
+         FROM approvals
          WHERE workspace_id = ?1 AND state = 'pending'
          ORDER BY requested_at_ms ASC LIMIT ?2",
     )?;
@@ -471,10 +489,10 @@ pub fn pending(
 fn get_from(connection: &Connection, approval_id: &str) -> ServerResult<Option<ApprovalRecord>> {
     connection
         .query_row(
-            "SELECT approval_id, workspace_id, work_item_id, requester, action_digest,
+            "SELECT approval_id, workspace_id, work_item_id, requested_by, payload_hash,
                     summary, sequence, state, requested_at_ms, expires_at_ms,
                     decided_at_ms, decided_by, decision_reason, consumed_at_ms
-             FROM automation_approvals WHERE approval_id = ?1",
+             FROM approvals WHERE approval_id = ?1 AND workspace_id IS NOT NULL",
             [approval_id],
             map_record,
         )
@@ -485,15 +503,15 @@ fn get_from(connection: &Connection, approval_id: &str) -> ServerResult<Option<A
 fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
     Ok(ApprovalRecord {
         approval_id: row.get(0)?,
-        workspace_id: row.get(1)?,
-        work_item_id: row.get(2)?,
+        workspace_id: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        work_item_id: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
         requester: row.get(3)?,
         action_digest: row.get(4)?,
-        summary: row.get(5)?,
-        sequence: row.get(6)?,
+        summary: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        sequence: row.get::<_, Option<i64>>(6)?.unwrap_or_default(),
         state: row.get(7)?,
         requested_at_ms: row.get(8)?,
-        expires_at_ms: row.get(9)?,
+        expires_at_ms: row.get::<_, Option<i64>>(9)?.unwrap_or_default(),
         decided_at_ms: row.get(10)?,
         decided_by: row.get(11)?,
         decision_reason: row.get(12)?,
@@ -505,8 +523,9 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
 mod tests {
     use super::*;
     use crate::store::queue::NewWorkItem;
+    use crate::test_support::open_store;
 
-    fn blocked_item(store: &mut ServerStore, _key: &str) -> String {
+    fn blocked_item(store: &mut ServerStore, key: &str) -> String {
         let outcome = queue::enqueue(
             store,
             NewWorkItem {
@@ -514,7 +533,7 @@ mod tests {
                 automation_id: "auto",
                 kind: "manual",
                 priority: 1,
-                dedupe_key: _key,
+                dedupe_key: key,
                 available_at_ms: 100,
                 start_deadline_at_ms: None,
                 deadline_at_ms: None,
@@ -547,8 +566,37 @@ mod tests {
     }
 
     #[test]
+    fn gate_is_a_canonical_row_with_a_canonical_audit_entry() {
+        let mut store = open_store();
+        let work = blocked_item(&mut store, "a");
+        let digest = action_digest(&["git.push", "main"]);
+        let approval = request(&mut store, gate(&work, "reviewer", &digest), 120).unwrap();
+        assert_eq!(store.count(crate::store::Table::Approvals).unwrap(), 1);
+        let (run_id, policy): (Option<String>, String) = store
+            .connection()
+            .query_row(
+                "SELECT run_id, policy_version FROM approvals WHERE approval_id = ?1",
+                [&approval.approval_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(run_id, None);
+        assert_eq!(policy, EDGE_POLICY_VERSION);
+        let audited: i64 = store
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_events
+                 WHERE action = 'approval.requested' AND resource_id = ?1",
+                [&approval.approval_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 1);
+    }
+
+    #[test]
     fn first_decision_wins_and_second_is_rejected() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = open_store();
         let work = blocked_item(&mut store, "a");
         let digest = action_digest(&["git.push", "main"]);
         let approval = request(&mut store, gate(&work, "reviewer", &digest), 120).unwrap();
@@ -575,7 +623,7 @@ mod tests {
 
     #[test]
     fn deny_ends_the_work_item_without_effect() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = open_store();
         let work = blocked_item(&mut store, "a");
         let digest = action_digest(&["git.push", "main"]);
         let approval = request(&mut store, gate(&work, "reviewer", &digest), 120).unwrap();
@@ -595,7 +643,7 @@ mod tests {
 
     #[test]
     fn different_digest_invalidates_the_gate() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = open_store();
         let work = blocked_item(&mut store, "a");
         let digest = action_digest(&["git.push", "main"]);
         let approval = request(&mut store, gate(&work, "reviewer", &digest), 120).unwrap();
@@ -619,7 +667,7 @@ mod tests {
 
     #[test]
     fn expired_gate_does_not_resurrect() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = open_store();
         let work = blocked_item(&mut store, "a");
         let digest = action_digest(&["git.push", "main"]);
         let approval = request(&mut store, gate(&work, "reviewer", &digest), 120).unwrap();
@@ -645,7 +693,7 @@ mod tests {
 
     #[test]
     fn earlier_denial_blocks_a_later_approval() {
-        let mut store = ServerStore::open_memory().unwrap();
+        let mut store = open_store();
         let work_a = blocked_item(&mut store, "a");
         let work_b = blocked_item(&mut store, "b");
         let digest = action_digest(&["git.push", "main"]);
