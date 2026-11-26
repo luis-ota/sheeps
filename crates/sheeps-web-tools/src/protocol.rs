@@ -8,7 +8,8 @@ use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
 use crate::artifact::ArtifactReceipt;
-use crate::authorization::{ApprovalRequest, ContentTaint, SearchRegion, ToolCall};
+pub use crate::authorization::ToolCall;
+use crate::authorization::{ApprovalRequest, ContentTaint, SearchRegion};
 use crate::class::DataClass;
 use crate::class::{ApprovalClass, SearchTool, WebTool};
 use crate::error::{ToolError, ToolResult};
