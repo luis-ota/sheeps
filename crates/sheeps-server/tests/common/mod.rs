@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use sheeps_core::model::IdempotencyKey;
+use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
 use sheeps_server::auth::{ApiToken, Scope, TokenRegistry};
 use sheeps_server::automation::{AutomationConfig, AutomationRegistry};
 use sheeps_server::hooks::{HookConfig, HookRegistry};
@@ -13,6 +15,16 @@ use sheeps_server::store::ServerStore;
 pub const SECRET: &str = "test-secret";
 pub const TOKEN: &str = "tok_test_secret";
 pub const TS: i64 = 1_795_000_000;
+
+pub fn persisted_run() -> sheeps_server::PersistedRun {
+    let mut ids = UlidIdGenerator;
+    sheeps_server::PersistedRun {
+        run_id: ids.run_id().unwrap(),
+        attempt_id: ids.attempt_id().unwrap(),
+        bot_id: ids.bot_id().unwrap(),
+        idempotency_key: IdempotencyKey::new("auto:auto_1:wi_1").unwrap(),
+    }
+}
 
 pub struct Fixture {
     pub state: ServerState,
@@ -77,17 +89,6 @@ impl Fixture {
             .accept_webhook("hk_1", &self.headers(TS, body), body, TS * 1_000)
     }
 
-    pub fn accept_with_key(
-        &self,
-        body: &[u8],
-        key: &str,
-    ) -> sheeps_server::ServerResult<sheeps_server::WebhookReceipt> {
-        let mut headers = self.headers(TS, body);
-        headers.insert("idempotency-key", key);
-        self.state
-            .accept_webhook("hk_1", &headers, body, TS * 1_000)
-    }
-
     pub fn headers(&self, timestamp: i64, body: &[u8]) -> Headers {
         headers(
             timestamp,
@@ -108,7 +109,8 @@ pub fn headers(
     key: &str,
     key_id: &str,
 ) -> Headers {
-    let signature = sheeps_server::crypto::sign(secret.as_bytes(), timestamp, body).unwrap();
+    let signature =
+        sheeps_server::crypto::sign(secret.as_bytes(), timestamp, event, key, body).unwrap();
     let mut headers = Headers::new();
     headers.insert("content-type", "application/json");
     headers.insert("sheeps-key-id", key_id);

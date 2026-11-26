@@ -1,8 +1,11 @@
 //! Hook configuration and HMAC verification.
 //!
 //! The secret comes from the keyring by reference and never enters the
-//! database, the log or the response. Verification precedes JSON parsing and
-//! any state write; the only trace of a failure is the audited digest.
+//! database, the log or the response. All headers are parsed first and the
+//! signature covers `timestamp.event.idempotency_key.body`, so swapping the
+//! declared event or the idempotency key invalidates the HMAC. Verification
+//! precedes JSON parsing and any state write; the only trace of a failure is
+//! the audited digest.
 
 use std::collections::HashMap;
 
@@ -130,8 +133,11 @@ pub struct VerifiedHook {
 
 /// Verifies the headers of a signed POST and returns the trusted envelope.
 ///
-/// The order is: known and enabled hook → key id → timestamp/skew →
-/// signature over the exact bytes → allowed event → idempotency.
+/// The order is: known and enabled hook → key id → timestamp/skew → signature
+/// header framing → event and idempotency parsing → signature over
+/// `timestamp.event.idempotency_key.body` → allowed events. Because the
+/// signature runs after the headers are parsed, a modified event or key never
+/// verifies.
 pub fn verify(
     registry: &HookRegistry,
     hook_id: &str,
@@ -169,18 +175,11 @@ pub fn verify(
     if header_timestamp != timestamp {
         return Err(ServerError::Signature("timestamp_mismatch"));
     }
-    let secret = hook.secret.expose().as_bytes();
-    if !crypto::verify_any(secret, timestamp, raw_body, &candidates) {
-        return Err(ServerError::Signature("signature_mismatch"));
-    }
 
     let event = headers
         .get("sheeps-event")
         .ok_or(ServerError::BadRequest("missing Sheeps-Event"))?;
     validate_event(event)?;
-    if !hook.allowed_events.is_empty() && !hook.allowed_events.iter().any(|item| item == event) {
-        return Err(ServerError::HookDisabled);
-    }
     let idempotency_key = match headers.get("idempotency-key") {
         Some(key) => validate_idempotency_key(key)?,
         None => {
@@ -190,6 +189,20 @@ pub fn verify(
             sha256_hex(&material)
         }
     };
+    let secret = hook.secret.expose().as_bytes();
+    if !crypto::verify_any(
+        secret,
+        timestamp,
+        event,
+        &idempotency_key,
+        raw_body,
+        &candidates,
+    ) {
+        return Err(ServerError::Signature("signature_mismatch"));
+    }
+    if !hook.allowed_events.is_empty() && !hook.allowed_events.iter().any(|item| item == event) {
+        return Err(ServerError::HookDisabled);
+    }
     let source_delivery_id = headers
         .get("sheeps-delivery")
         .map(|value| value.to_owned())
@@ -275,8 +288,13 @@ mod tests {
         headers.insert("sheeps-timestamp", &timestamp.to_string());
         headers.insert("sheeps-signature", signature);
         headers.insert("sheeps-event", "github.push");
+        headers.insert("idempotency-key", "github:push:1");
         headers.insert("content-type", "application/json");
         headers
+    }
+
+    fn signed(timestamp: i64, event: &str, key: &str, body: &[u8]) -> String {
+        crypto::sign(b"secret", timestamp, event, key, body).unwrap()
     }
 
     #[test]
@@ -287,9 +305,8 @@ mod tests {
             .unwrap();
         let body = br#"{"ref":"refs/heads/main"}"#;
         let timestamp = 1_795_000_000;
-        let signature = crypto::sign(b"secret", timestamp, body).unwrap();
-        let mut map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
-        map.insert("idempotency-key", "github:push:1");
+        let signature = signed(timestamp, "github.push", "github:push:1", body);
+        let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
         let verified = verify(&registry, "hk_1", &map, body, timestamp * 1_000 + 5_000).unwrap();
         assert_eq!(verified.event, "github.push");
         assert_eq!(verified.workspace_id, "ws");
@@ -304,7 +321,7 @@ mod tests {
             .add(HookConfig::new("hk_1", "ws", "github", "key_1", "secret"))
             .unwrap();
         let timestamp = 1_795_000_000;
-        let signature = crypto::sign(b"secret", timestamp, b"{}").unwrap();
+        let signature = signed(timestamp, "github.push", "github:push:1", b"{}");
         let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
         let error = verify(
             &registry,
@@ -318,6 +335,32 @@ mod tests {
     }
 
     #[test]
+    fn replay_with_a_swapped_event_or_key_fails() {
+        let mut registry = HookRegistry::new();
+        registry
+            .add(HookConfig::new("hk_1", "ws", "github", "key_1", "secret"))
+            .unwrap();
+        let body = b"{}";
+        let timestamp = 1_795_000_000;
+        let signature = signed(timestamp, "github.push", "github:push:1", body);
+        let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
+
+        let mut swapped_event = map.clone();
+        swapped_event.insert("sheeps-event", "github.pull_request");
+        assert!(matches!(
+            verify(&registry, "hk_1", &swapped_event, body, timestamp * 1_000),
+            Err(ServerError::Signature("signature_mismatch"))
+        ));
+
+        let mut swapped_key = map.clone();
+        swapped_key.insert("idempotency-key", "github:push:2");
+        assert!(matches!(
+            verify(&registry, "hk_1", &swapped_key, body, timestamp * 1_000),
+            Err(ServerError::Signature("signature_mismatch"))
+        ));
+    }
+
+    #[test]
     fn wrong_key_id_and_skew_do_not_reveal_which_part_failed() {
         let mut registry = HookRegistry::new();
         registry
@@ -325,7 +368,7 @@ mod tests {
             .unwrap();
         let body = b"{}";
         let timestamp = 1_795_000_000;
-        let signature = crypto::sign(b"secret", timestamp, body).unwrap();
+        let signature = signed(timestamp, "github.push", "github:push:1", body);
         let mut wrong_key = headers(timestamp, &format!("t={timestamp},v1={signature}"));
         wrong_key.insert("sheeps-key-id", "key_2");
         assert!(matches!(
@@ -359,7 +402,7 @@ mod tests {
         registry.add(hook).unwrap();
         let body = b"{}";
         let timestamp = 1_795_000_000;
-        let signature = crypto::sign(b"secret", timestamp, body).unwrap();
+        let signature = signed(timestamp, "github.push", "github:push:1", body);
         let map = headers(timestamp, &format!("t={timestamp},v1={signature}"));
         assert!(matches!(
             verify(&registry, "hk_1", &map, body, timestamp * 1_000),

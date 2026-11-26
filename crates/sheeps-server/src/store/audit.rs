@@ -3,7 +3,9 @@
 //! Every acceptance, rejection, claim, wake and decision writes a row in the
 //! same state transaction (docs/architecture/automation-server.md §12.1). The
 //! row stores only metadata and digests: never a body, prompt, token or
-//! secret. The chain detects editing or truncation.
+//! secret. The chain detects edited, reordered or forged middle rows. Truncating
+//! the tail without breaking the chain is only detectable against an external
+//! anchor hash (see [`head_hash`]); the database alone cannot prove completeness.
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -130,8 +132,19 @@ fn compute_hash(
     sha256_hex(canonical.as_bytes())
 }
 
-/// Recomputes the whole chain; `false` indicates editing or truncation.
+/// Recomputes the whole chain; `false` indicates editing, reordering or a
+/// forged middle row. A truncated tail is only detectable against an external
+/// anchor hash with [`chain_ok_against`].
 pub(crate) fn chain_ok(connection: &Connection) -> ServerResult<bool> {
+    chain_ok_against(connection, None)
+}
+
+/// Recomputes the chain and, when provided, requires its head to match the
+/// externally stored anchor. This is what makes tail truncation detectable.
+pub(crate) fn chain_ok_against(
+    connection: &Connection,
+    anchor: Option<&str>,
+) -> ServerResult<bool> {
     let mut statement = connection.prepare(
         "SELECT seq, event_id, occurred_at_ms, workspace_id, actor, action,
                 decision, object_kind, object_id, reason_code, detail_json,
@@ -177,7 +190,26 @@ pub(crate) fn chain_ok(connection: &Connection) -> ServerResult<bool> {
         }
         previous = hash;
     }
+    if anchor.is_some_and(|anchor| anchor != previous) {
+        return Ok(false);
+    }
     Ok(true)
+}
+
+/// Returns the current audit head hash, suitable for storing as an external
+/// completeness anchor outside this database.
+pub fn head_hash(connection: &Connection) -> ServerResult<String> {
+    connection
+        .query_row(
+            "SELECT hash FROM automation_audit ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(GENESIS_HASH.to_owned()),
+            error => Err(error),
+        })
+        .map_err(ServerError::from)
 }
 
 /// Latest entries, for timelines and tests.
@@ -240,6 +272,33 @@ mod tests {
         }
         assert!(store.audit_chain_ok().unwrap());
         assert_eq!(store.count(crate::store::Table::Audit).unwrap(), 2);
+    }
+
+    #[test]
+    fn tail_truncation_requires_an_external_anchor() {
+        let mut store = ServerStore::open_memory().unwrap();
+        {
+            let tx = store.transaction().unwrap();
+            let detail = serde_json::json!({"bytes": 1});
+            append(&tx, entry("ws", "first", &detail)).unwrap();
+            append(&tx, entry("ws", "second", &detail)).unwrap();
+            tx.commit().unwrap();
+        }
+        let anchor = store.audit_head_hash().unwrap();
+        let connection = store.connection();
+        connection
+            .execute("DROP TRIGGER automation_audit_no_delete", [])
+            .unwrap();
+        let last: i64 = connection
+            .query_row("SELECT MAX(seq) FROM automation_audit", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        connection
+            .execute("DELETE FROM automation_audit WHERE seq = ?1", [last])
+            .unwrap();
+        assert!(store.audit_chain_ok().unwrap());
+        assert!(!store.audit_chain_ok_against(&anchor).unwrap());
     }
 
     #[test]

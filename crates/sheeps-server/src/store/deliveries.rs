@@ -193,13 +193,23 @@ pub fn pending_for_hook(
         .map_err(ServerError::from)
 }
 
+/// Marks the delivery as filtered out because no automation subscribed to
+/// its exact event. This closes the inbox instead of leaving it pending.
+pub(crate) fn mark_filtered_out(tx: &Tx<'_>, delivery_id: &str) -> ServerResult<()> {
+    let changed = tx.execute(
+        "UPDATE webhook_deliveries
+         SET status = 'filtered_out'
+         WHERE delivery_id = ?1 AND status = 'accepted'",
+        [delivery_id],
+    )?;
+    if changed != 1 {
+        return Err(ServerError::Conflict("delivery is not pending"));
+    }
+    Ok(())
+}
+
 /// Marks the delivery as queued for a work item.
-pub(crate) fn mark_queued(
-    tx: &Tx<'_>,
-    delivery_id: &str,
-    work_item_id: &str,
-    now_ms: i64,
-) -> ServerResult<()> {
+pub(crate) fn mark_queued(tx: &Tx<'_>, delivery_id: &str, work_item_id: &str) -> ServerResult<()> {
     let changed = tx.execute(
         "UPDATE webhook_deliveries
          SET status = 'queued', work_item_id = ?2
@@ -209,17 +219,6 @@ pub(crate) fn mark_queued(
     if changed != 1 {
         return Err(ServerError::Conflict("delivery is not pending"));
     }
-    let _ = now_ms;
-    Ok(())
-}
-
-/// Marks the delivery as running (state auditing).
-#[allow(dead_code)]
-pub(crate) fn mark_status(tx: &Tx<'_>, delivery_id: &str, status: &str) -> ServerResult<()> {
-    tx.execute(
-        "UPDATE webhook_deliveries SET status = ?2 WHERE delivery_id = ?1",
-        rusqlite::params![delivery_id, status],
-    )?;
     Ok(())
 }
 

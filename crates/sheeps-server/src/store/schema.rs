@@ -1,11 +1,11 @@
-//! Durable schema of the automation edge.
+//! Durable schema of the automation edge prototype.
 //!
 //! The tables use the domain prefix (`webhook_deliveries`, `work_items`,
-//! `schedule_occurrences`, `wake_requests`, `automation_*`) and live in the
-//! coordinator's own `state.sqlite3`. The edge is co-located: one write
-//! connection, `BEGIN IMMEDIATE` transactions and no second database. The
-//! schema is idempotent so the edge can open a database already migrated by
-//! the herd store.
+//! `schedule_occurrences`, `wake_requests`, `automation_*`) and live in a
+//! separate automation database. This crate is not integrable with the
+//! coordinator yet: `ServerStore` refuses the coordinator's `state.sqlite3`
+//! so it cannot become a second writer. The schema is idempotent for repeated
+//! prototype startup.
 
 pub(crate) const SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;

@@ -1,9 +1,10 @@
-//! Durable edge store: one write connection, immediate transactions.
+//! Durable edge store: one isolated writer, immediate transactions.
 //!
-//! The server does not open a second database: the coordinator's own
-//! `state.sqlite3` receives the automation tables, and every acceptance
-//! decision (`delivery` + `work_item` + `audit`) happens in a single
-//! transaction (docs/architecture/automation-server.md §7.1).
+//! This prototype deliberately does not open the coordinator's `state.sqlite3`
+//! and creates no second writer on it. It uses a separate automation database;
+//! production integration must replace this store with `StorePort` adapters.
+//! Every acceptance decision (`delivery` + `work_item` + `audit`) happens in a
+//! single transaction.
 
 pub mod approvals;
 pub mod audit;
@@ -44,6 +45,15 @@ impl ServerStore {
         let path = path.into();
         if path.as_os_str().is_empty() {
             return Err(ServerError::BadRequest("empty store path"));
+        }
+        if path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value == "state.sqlite3")
+        {
+            return Err(ServerError::BadRequest(
+                "isolated prototype must not open the coordinator state.sqlite3",
+            ));
         }
         let connection = Connection::open(&path)?;
         configure(&connection, true)?;
@@ -89,6 +99,16 @@ impl ServerStore {
     /// Verifies the whole audit chain.
     pub fn audit_chain_ok(&self) -> ServerResult<bool> {
         audit::chain_ok(&self.connection)
+    }
+
+    /// Verifies the chain and its head against an external anchor.
+    pub fn audit_chain_ok_against(&self, anchor: &str) -> ServerResult<bool> {
+        audit::chain_ok_against(&self.connection, Some(anchor))
+    }
+
+    /// Current audit head to store as an external completeness anchor.
+    pub fn audit_head_hash(&self) -> ServerResult<String> {
+        audit::head_hash(&self.connection)
     }
 
     /// Row count of a known table (metrics and tests).
@@ -183,7 +203,7 @@ mod tests {
     #[test]
     fn schema_is_idempotent_and_database_survives_reopen() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("state.sqlite3");
+        let path = directory.path().join("automation.sqlite3");
         {
             let store = ServerStore::open(&path).unwrap();
             store.ping().unwrap();
@@ -202,5 +222,13 @@ mod tests {
     #[test]
     fn empty_path_is_rejected() {
         assert!(ServerStore::open("").is_err());
+    }
+
+    #[test]
+    fn coordinator_state_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.sqlite3");
+        assert!(ServerStore::open(&path).is_err());
+        assert!(!path.exists());
     }
 }

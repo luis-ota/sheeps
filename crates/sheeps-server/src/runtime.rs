@@ -3,8 +3,10 @@
 //! The server never receives a shell, a raw `hc` client or a path to execute.
 //! It receives an already registered [`SheepSpec`] and hands a structured
 //! `argv` to the core's [`RuntimePort`], the real port to the runtime
-//! (`herdr-core` in the composition root). The server is therefore an adapter,
-//! not a second executor.
+//! (`herdr-core` in the composition root). Run, attempt and bot identities must
+//! first be returned by [`CoordinatorApi`] after durable persistence; this
+//! adapter never invents them. The server is therefore an adapter, not a
+//! second executor or coordinator.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -13,7 +15,6 @@ use sheeps_core::ids::{AttemptId, BotId, RunId};
 use sheeps_core::model::IdempotencyKey;
 use sheeps_core::ports::runtime::RuntimeStatus;
 use sheeps_core::ports::{RuntimePort, SpawnRequest, TerminalRef};
-use ulid::Ulid;
 
 use crate::error::{ServerError, ServerResult};
 use crate::store::approvals::action_digest;
@@ -190,10 +191,35 @@ pub struct InvocationRequest {
     pub task: String,
 }
 
+/// Identifiers returned by the coordinator after the run and attempt are
+/// durably persisted. The edge never invents these identities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedRun {
+    /// Persisted run.
+    pub run_id: RunId,
+    /// Persisted attempt.
+    pub attempt_id: AttemptId,
+    /// Existing bot that owns the run.
+    pub bot_id: BotId,
+    /// Idempotency key of the persisted run.
+    pub idempotency_key: IdempotencyKey,
+}
+
+/// Coordinator boundary required before any runtime side effect.
+///
+/// A production adapter must call `DomainService::create_run` followed by
+/// `DomainService::create_attempt` through `StorePort` and return only committed
+/// identities. The isolated prototype intentionally ships no fake production
+/// adapter: composition must provide a real coordinator implementation.
+pub trait CoordinatorApi {
+    /// Persists the run and attempt, or returns the existing idempotent run.
+    fn create_automation_run(&self, request: &InvocationRequest) -> ServerResult<PersistedRun>;
+}
+
 /// Invocation receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvocationReceipt {
-    /// Generated run.
+    /// Coordinator-persisted run id.
     pub run_id: String,
     /// Terminal returned by the runtime (core id, never invented).
     pub terminal_id: String,
@@ -209,37 +235,30 @@ pub trait SheepInvoker {
     fn invoke(&self, request: &InvocationRequest) -> ServerResult<InvocationReceipt>;
 }
 
-/// Adapter from the core's real port to the edge.
+/// Adapter from the coordinator and the core's real runtime port to the edge.
 #[derive(Debug, Clone, Copy)]
-pub struct RuntimePortInvoker<P> {
+pub struct RuntimePortInvoker<P, C> {
     port: P,
+    coordinator: C,
 }
 
-impl<P> RuntimePortInvoker<P> {
-    /// Wraps the core runtime port.
-    pub const fn new(port: P) -> Self {
-        Self { port }
+impl<P, C> RuntimePortInvoker<P, C> {
+    /// Wraps a real coordinator and runtime port.
+    pub const fn new(port: P, coordinator: C) -> Self {
+        Self { port, coordinator }
     }
 }
 
-impl<P: RuntimePort> SheepInvoker for RuntimePortInvoker<P> {
+impl<P: RuntimePort, C: CoordinatorApi> SheepInvoker for RuntimePortInvoker<P, C> {
     fn invoke(&self, request: &InvocationRequest) -> ServerResult<InvocationReceipt> {
-        let run_id = RunId::from_ulid(Ulid::new());
-        let attempt_id = AttemptId::from_ulid(Ulid::new());
-        let bot_id = BotId::from_ulid(Ulid::new());
-        let idempotency_key = IdempotencyKey::new(format!(
-            "auto:{automation}:{item}",
-            automation = request.automation_id,
-            item = request.work_item_id
-        ))
-        .map_err(|_| ServerError::BadRequest("invalid idempotency key"))?;
+        let persisted = self.coordinator.create_automation_run(request)?;
         let spawn = SpawnRequest::new(
-            run_id,
-            attempt_id,
-            bot_id,
+            persisted.run_id,
+            persisted.attempt_id,
+            persisted.bot_id,
             request.sheep.argv.clone(),
             request.sheep.cwd.clone(),
-            idempotency_key,
+            persisted.idempotency_key,
         )
         .map_err(|_| ServerError::Runtime("invalid spawn request"))?;
         let terminal: TerminalRef = self
@@ -263,7 +282,7 @@ impl<P: RuntimePort> SheepInvoker for RuntimePortInvoker<P> {
             RuntimeStatus::Lost => ("lost", false),
         };
         Ok(InvocationReceipt {
-            run_id: run_id.to_string(),
+            run_id: persisted.run_id.to_string(),
             terminal_id: terminal.terminal_id,
             status: status.to_owned(),
             started,
@@ -271,24 +290,33 @@ impl<P: RuntimePort> SheepInvoker for RuntimePortInvoker<P> {
     }
 }
 
-/// Test/observation invoker: records requests and simulates a start.
-#[derive(Debug, Default)]
+/// Observation-only invoker used by contract tests; it records requests and
+/// echoes a coordinator-supplied persisted run.
+#[doc(hidden)]
+#[derive(Debug)]
 pub struct RecordingInvoker {
     requests: Mutex<Vec<InvocationRequest>>,
     fail: bool,
+    persisted: PersistedRun,
 }
 
 impl RecordingInvoker {
-    /// Invoker that accepts everything.
-    pub fn new() -> Self {
-        Self::default()
+    /// Observation-only invoker that echoes a run already supplied by a
+    /// coordinator. It does not create domain identities or a runtime terminal.
+    pub fn new(persisted: PersistedRun) -> Self {
+        Self {
+            requests: Mutex::new(Vec::new()),
+            fail: false,
+            persisted,
+        }
     }
 
-    /// Invoker that refuses every invocation.
-    pub fn failing() -> Self {
+    /// Invoker that refuses every invocation after a persisted run is supplied.
+    pub fn failing(persisted: PersistedRun) -> Self {
         Self {
             requests: Mutex::new(Vec::new()),
             fail: true,
+            persisted,
         }
     }
 
@@ -305,8 +333,8 @@ impl SheepInvoker for RecordingInvoker {
             return Err(ServerError::Runtime("simulated failure"));
         }
         Ok(InvocationReceipt {
-            run_id: format!("run_{id}", id = Ulid::new()),
-            terminal_id: format!("term_{id}", id = Ulid::new()),
+            run_id: self.persisted.run_id.to_string(),
+            terminal_id: "terminal_recording".to_owned(),
             status: "working".to_owned(),
             started: true,
         })
@@ -319,9 +347,36 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use sheeps_core::model::IdempotencyKey;
+    use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
+
+    struct FixedCoordinator {
+        persisted: PersistedRun,
+    }
+
+    impl CoordinatorApi for FixedCoordinator {
+        fn create_automation_run(
+            &self,
+            _request: &InvocationRequest,
+        ) -> ServerResult<PersistedRun> {
+            Ok(self.persisted.clone())
+        }
+    }
+
+    fn persisted_run() -> PersistedRun {
+        let mut ids = UlidIdGenerator;
+        PersistedRun {
+            run_id: ids.run_id().unwrap(),
+            attempt_id: ids.attempt_id().unwrap(),
+            bot_id: ids.bot_id().unwrap(),
+            idempotency_key: IdempotencyKey::new("auto:auto:wi_1").unwrap(),
+        }
+    }
+
     struct CountingRuntime {
         spawns: Arc<AtomicUsize>,
         argv: Arc<Mutex<Vec<Vec<String>>>>,
+        run_ids: Arc<Mutex<Vec<RunId>>>,
         inputs: Arc<Mutex<Vec<String>>>,
         status: RuntimeStatus,
     }
@@ -330,6 +385,7 @@ mod tests {
         fn spawn(&self, request: SpawnRequest) -> sheeps_core::DomainResult<TerminalRef> {
             self.spawns.fetch_add(1, Ordering::SeqCst);
             self.argv.lock().unwrap().push(request.argv);
+            self.run_ids.lock().unwrap().push(request.run_id);
             TerminalRef::new("term-core-1", None)
         }
 
@@ -379,14 +435,22 @@ mod tests {
     fn invocation_uses_the_typed_runtime_port() {
         let spawns = Arc::new(AtomicUsize::new(0));
         let argv = Arc::new(Mutex::new(Vec::new()));
+        let run_ids = Arc::new(Mutex::new(Vec::new()));
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let runtime = CountingRuntime {
             spawns: Arc::clone(&spawns),
             argv: Arc::clone(&argv),
+            run_ids: Arc::clone(&run_ids),
             inputs: Arc::clone(&inputs),
             status: RuntimeStatus::Working,
         };
-        let invoker = RuntimePortInvoker::new(runtime);
+        let persisted = persisted_run();
+        let invoker = RuntimePortInvoker::new(
+            runtime,
+            FixedCoordinator {
+                persisted: persisted.clone(),
+            },
+        );
         let request = InvocationRequest {
             workspace_id: "ws".into(),
             automation_id: "auto".into(),
@@ -397,7 +461,9 @@ mod tests {
         let receipt = invoker.invoke(&request).unwrap();
         assert!(receipt.started);
         assert_eq!(receipt.terminal_id, "term-core-1");
+        assert_eq!(receipt.run_id, persisted.run_id.to_string());
         assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(run_ids.lock().unwrap()[0], persisted.run_id);
         assert_eq!(
             argv.lock().unwrap()[0],
             vec!["provider", "--model", "small"]

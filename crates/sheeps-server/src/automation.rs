@@ -146,18 +146,31 @@ pub fn dispatch_pending(
     for hook_id in hooks {
         let pending = deliveries::pending_for_hook(store.connection(), &hook_id, 50)?;
         for delivery in pending {
-            let automation = registry
-                .for_hook(&hook_id)
-                .find(|item| {
-                    item.workspace_id == delivery.workspace_id
-                        && item.event.as_deref() == Some(delivery.event.as_str())
-                })
-                .or_else(|| {
-                    registry
-                        .for_hook(&hook_id)
-                        .find(|item| item.workspace_id == delivery.workspace_id)
-                });
+            let automation = registry.for_hook(&hook_id).find(|item| {
+                item.workspace_id == delivery.workspace_id
+                    && item.event.as_deref() == Some(delivery.event.as_str())
+            });
             let Some(automation) = automation else {
+                // A hook-level allowlist may still accept events that this
+                // automation does not subscribe to. Close the inbox explicitly;
+                // never dispatch through a fallback that widens the filter.
+                let tx = store.transaction()?;
+                deliveries::mark_filtered_out(&tx, &delivery.delivery_id)?;
+                audit::append(
+                    &tx,
+                    AuditEntry {
+                        workspace_id: &delivery.workspace_id,
+                        actor: "system:autonomy",
+                        action: "automation.filtered",
+                        decision: AuditDecision::Denied,
+                        object_kind: "delivery",
+                        object_id: &delivery.delivery_id,
+                        reason_code: Some("event_not_subscribed"),
+                        detail: &serde_json::json!({"event": &delivery.event}),
+                        occurred_at_ms: now_ms,
+                    },
+                )?;
+                tx.commit()?;
                 continue;
             };
             let tx = store.transaction()?;
@@ -185,7 +198,7 @@ pub fn dispatch_pending(
                     now_ms,
                 },
             )?;
-            deliveries::mark_queued(&tx, &delivery.delivery_id, outcome.id(), now_ms)?;
+            deliveries::mark_queued(&tx, &delivery.delivery_id, outcome.id())?;
             audit::append(
                 &tx,
                 AuditEntry {
@@ -242,5 +255,52 @@ mod tests {
         assert!(!json_depth_ok(&shallow, 2));
         let long = serde_json::json!({"a": "x".repeat(20_000)});
         assert!(!json_depth_ok(&long, 16));
+    }
+
+    #[test]
+    fn unmatched_event_is_filtered_out_without_creating_work() {
+        let mut store = ServerStore::open_memory().unwrap();
+        let mut registry = AutomationRegistry::new();
+        registry
+            .add(
+                AutomationConfig::new("auto", "ws", "reviewer", "prompt")
+                    .on_webhook("hk_1", "github.push"),
+            )
+            .unwrap();
+        let digest = "0".repeat(64);
+        deliveries::accept(
+            &mut store,
+            deliveries::NewDelivery {
+                workspace_id: "ws",
+                hook_id: "hk_1",
+                event: "github.pull_request",
+                idempotency_key: "github:pull_request:1",
+                body_sha256: &digest,
+                body_len: 2,
+                received_at_ms: 100,
+                expires_at_ms: 7 * 86_400_000,
+            },
+        )
+        .unwrap();
+        assert!(
+            dispatch_pending(&mut store, &registry, 200)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.count(crate::store::Table::WorkItems).unwrap(), 0);
+        assert!(
+            deliveries::pending_for_hook(store.connection(), "hk_1", 10)
+                .unwrap()
+                .is_empty()
+        );
+        let record = store
+            .connection()
+            .query_row(
+                "SELECT status FROM webhook_deliveries WHERE idempotency_key = 'github:pull_request:1'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap();
+        assert_eq!(record, "filtered_out");
     }
 }

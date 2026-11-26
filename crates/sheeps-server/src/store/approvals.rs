@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::error::{ServerError, ServerResult};
 use crate::store::audit::{self, AuditDecision, AuditEntry};
+use crate::store::queue::{self, ApprovalResolution};
 use crate::store::{ServerStore, Tx, new_id};
 
 /// Local human principal, created only by the TUI/CLI surface or by the
@@ -26,10 +27,13 @@ impl HumanPrincipal {
     /// route `/v1/approvals/{id}/decision`, which rejects `Authorization`.
     pub(crate) fn from_local_session(actor: impl Into<String>) -> ServerResult<Self> {
         let actor = actor.into();
-        if actor.is_empty()
+        let Some(name) = actor.strip_prefix("human:") else {
+            return Err(ServerError::BadRequest("invalid human actor"));
+        };
+        if name.is_empty()
+            || name.trim().is_empty()
             || actor.len() > 200
             || actor.chars().any(char::is_control)
-            || !actor.starts_with("human:")
         {
             return Err(ServerError::BadRequest("invalid human actor"));
         }
@@ -49,6 +53,10 @@ pub struct ApprovalRequest<'a> {
     pub workspace_id: &'a str,
     /// Blocked work item.
     pub work_item_id: &'a str,
+    /// Owner of the fenced lease that requested the gate.
+    pub lease_owner: &'a str,
+    /// Fence issued with that lease.
+    pub fencing_token: i64,
     /// Request line (sheep/conversation); ordering is per line.
     pub requester: &'a str,
     /// SHA-256 of the canonical action.
@@ -153,15 +161,14 @@ pub fn request(
             now_ms.saturating_add(new.ttl_ms),
         ],
     )?;
-    let changed = tx.execute(
-        "UPDATE work_items SET state = 'blocked', approval_id = ?2, updated_at_ms = ?3,
-             lease_owner = NULL, lease_until_ms = NULL
-         WHERE work_item_id = ?1 AND state IN ('queued', 'claimed', 'running')",
-        rusqlite::params![new.work_item_id, approval_id, now_ms],
+    queue::block_tx(
+        &tx,
+        new.work_item_id,
+        new.lease_owner,
+        new.fencing_token,
+        &approval_id,
+        now_ms,
     )?;
-    if changed != 1 && !work_item_blocked(&tx, new.work_item_id)? {
-        return Err(ServerError::Conflict("work item is not awaiting approval"));
-    }
     audit::append(
         &tx,
         AuditEntry {
@@ -183,17 +190,6 @@ pub fn request(
     let record = get_from(&tx, &approval_id)?.ok_or(ServerError::Internal)?;
     tx.commit()?;
     Ok(record)
-}
-
-fn work_item_blocked(tx: &Tx<'_>, work_item_id: &str) -> ServerResult<bool> {
-    let state: Option<String> = tx
-        .query_row(
-            "SELECT state FROM work_items WHERE work_item_id = ?1",
-            [work_item_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(state.as_deref() == Some("blocked"))
 }
 
 /// Records the first human decision. A second one gets `E_APPROVAL_DECIDED`.
@@ -295,23 +291,22 @@ pub fn decide(
          WHERE approval_id = ?1 AND state = 'pending'",
         rusqlite::params![approval_id, state, now_ms, human.actor(), reason],
     )?;
-    let work_state = if decision == ApprovalDecision::Approve {
-        "queued"
-    } else {
-        "failed"
+    let resolution = match decision {
+        ApprovalDecision::Approve => ApprovalResolution::Queued,
+        ApprovalDecision::Deny => ApprovalResolution::Failed,
     };
     let reason_code = if decision == ApprovalDecision::Approve {
         "approval_approved"
     } else {
         "approval_refused"
     };
-    tx.execute(
-        "UPDATE work_items
-         SET state = ?2, available_at_ms = CASE WHEN ?2 = 'queued' THEN ?3 ELSE available_at_ms END,
-             updated_at_ms = ?3,
-             last_error = CASE WHEN ?2 = 'failed' THEN 'approval_refused' ELSE last_error END
-         WHERE work_item_id = ?1 AND state = 'blocked' AND approval_id = ?4",
-        rusqlite::params![record.work_item_id, work_state, now_ms, approval_id],
+    queue::resolve_approval_tx(
+        &tx,
+        &record.work_item_id,
+        approval_id,
+        resolution,
+        reason_code,
+        now_ms,
     )?;
     audit::append(
         &tx,
@@ -419,11 +414,13 @@ fn expire_one(tx: &mut Tx<'_>, record: &mut ApprovalRecord, now_ms: i64) -> Serv
          WHERE approval_id = ?1 AND state = 'pending'",
         rusqlite::params![record.approval_id, now_ms],
     )?;
-    tx.execute(
-        "UPDATE work_items
-         SET state = 'cancelled', last_error = 'approval_expired', updated_at_ms = ?2
-         WHERE work_item_id = ?1 AND state = 'blocked' AND approval_id = ?3",
-        rusqlite::params![record.work_item_id, now_ms, record.approval_id],
+    queue::resolve_approval_tx(
+        tx,
+        &record.work_item_id,
+        &record.approval_id,
+        ApprovalResolution::Cancelled,
+        "approval_expired",
+        now_ms,
     )?;
     audit::append(
         tx,
@@ -507,7 +504,7 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::queue::{self, NewWorkItem};
+    use crate::store::queue::NewWorkItem;
 
     fn blocked_item(store: &mut ServerStore, _key: &str) -> String {
         let outcome = queue::enqueue(
@@ -540,6 +537,8 @@ mod tests {
         ApprovalRequest {
             workspace_id: "ws",
             work_item_id,
+            lease_owner: "worker",
+            fencing_token: 1,
             requester,
             action_digest: digest,
             summary: "push fix/issue-412 to main",
@@ -681,6 +680,8 @@ mod tests {
     fn approval_rejects_a_non_human_actor() {
         assert!(HumanPrincipal::from_local_session("token:abc").is_err());
         assert!(HumanPrincipal::from_local_session("automation:x").is_err());
-        assert!(HumanPrincipal::from_local_session("human:").is_ok());
+        assert!(HumanPrincipal::from_local_session("human:").is_err());
+        assert!(HumanPrincipal::from_local_session("human:   ").is_err());
+        assert!(HumanPrincipal::from_local_session("human:pastor").is_ok());
     }
 }

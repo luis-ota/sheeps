@@ -105,6 +105,32 @@ fn timestamp_outside_window_is_401() {
 }
 
 #[test]
+fn replay_with_swapped_event_or_key_is_rejected() {
+    let fixture = Fixture::new();
+    let payload = br#"{"x":1}"#;
+    assert_eq!(post_hook(&fixture, payload).status, 202);
+
+    let mut changed_event = fixture.headers(TS, payload);
+    changed_event.insert("sheeps-event", "github.pull_request");
+    let response = fixture.state.handle_http(
+        &request("POST", "/v1/hooks/hk_1", changed_event, payload, false),
+        TS * 1_000,
+    );
+    assert_eq!(response.status, 401);
+    assert_eq!(body(&response)["error"]["code"], "E_SIGNATURE");
+
+    let mut changed_key = fixture.headers(TS, payload);
+    changed_key.insert("idempotency-key", "github:push:2");
+    let response = fixture.state.handle_http(
+        &request("POST", "/v1/hooks/hk_1", changed_key, payload, false),
+        TS * 1_000,
+    );
+    assert_eq!(response.status, 401);
+    assert_eq!(body(&response)["error"]["code"], "E_SIGNATURE");
+    assert_eq!(fixture.state.count(Table::Deliveries).unwrap(), 1);
+}
+
+#[test]
 fn payload_above_limit_is_413_before_parse() {
     let fixture = Fixture::new();
     let payload = vec![b'{'; 256 * 1024 + 1];

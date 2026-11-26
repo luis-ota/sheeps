@@ -6,8 +6,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use sheeps_core::secret::SecretValue;
+
 use crate::auth::{Principal, TokenRegistry, require_workspace};
 use crate::automation::{AutomationRegistry, json_depth_ok};
+use crate::crypto::{constant_time_eq, token_hash};
 use crate::error::{ServerError, ServerResult};
 use crate::hooks::{HookRegistry, VerifiedHook};
 use crate::http::{Headers, Request, Response};
@@ -37,6 +40,68 @@ impl Default for ServerConfig {
             approval_ttl_ms: 15 * 60_000,
             allow_local_approvals: true,
             tick_limit: 50,
+        }
+    }
+}
+
+/// Listener exposure policy.
+///
+/// The default prototype is loopback-only. A non-loopback bind is refused
+/// unless an operator credential is supplied; signed hook ingress remains
+/// reachable remotely, while management routes require the operator bearer
+/// token. The local approval route is always loopback-only.
+#[derive(Clone)]
+pub enum ListenerPolicy {
+    /// Only loopback binds and peers are accepted.
+    LoopbackOnly,
+    /// Allows a non-loopback bind and protects management routes with a token.
+    OperatorToken(SecretValue),
+}
+
+impl std::fmt::Debug for ListenerPolicy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LoopbackOnly => formatter.write_str("LoopbackOnly"),
+            Self::OperatorToken(_) => formatter.write_str("OperatorToken([REDACTED])"),
+        }
+    }
+}
+
+impl ListenerPolicy {
+    fn validate_bind(&self, address: std::net::SocketAddr) -> ServerResult<()> {
+        if !address.ip().is_loopback() && matches!(self, Self::LoopbackOnly) {
+            return Err(ServerError::BadRequest(
+                "non-loopback listener requires an operator credential",
+            ));
+        }
+        Ok(())
+    }
+
+    fn permits(&self, request: &Request) -> bool {
+        if request.loopback {
+            return true;
+        }
+        match self {
+            Self::LoopbackOnly => false,
+            Self::OperatorToken(token) => {
+                // Hook ingress has its own HMAC credential. Every other route
+                // requires the operator bearer token from a non-loopback peer.
+                request.path.starts_with("/v1/hooks/")
+                    || request.headers.get("authorization").is_some_and(|header| {
+                        let provided = header
+                            .strip_prefix("Bearer ")
+                            .or_else(|| header.strip_prefix("bearer "))
+                            .unwrap_or("")
+                            .trim();
+                        !provided.is_empty()
+                            && provided.len() <= 512
+                            && !provided.chars().any(char::is_control)
+                            && constant_time_eq(
+                                token_hash(provided).as_bytes(),
+                                token_hash(token.expose()).as_bytes(),
+                            )
+                    })
+            }
         }
     }
 }
@@ -91,7 +156,7 @@ impl ServerState {
         }
     }
 
-    fn lock_store(&self) -> ServerResult<std::sync::MutexGuard<'_, ServerStore>> {
+    pub(crate) fn lock_store(&self) -> ServerResult<std::sync::MutexGuard<'_, ServerStore>> {
         self.store.lock().map_err(|_| ServerError::Unavailable)
     }
 
@@ -472,10 +537,16 @@ fn parse_after(query: &str) -> ServerResult<i64> {
 }
 
 /// Runs the HTTP listener until cancelled.
-pub async fn serve(state: Arc<ServerState>, listener: tokio::net::TcpListener) -> ServerResult<()> {
+pub async fn serve(
+    state: Arc<ServerState>,
+    listener: tokio::net::TcpListener,
+    policy: ListenerPolicy,
+) -> ServerResult<()> {
+    policy.validate_bind(listener.local_addr()?)?;
     loop {
         let (mut stream, peer) = listener.accept().await?;
         let state = Arc::clone(&state);
+        let policy = policy.clone();
         tokio::spawn(async move {
             let loopback = peer.ip().is_loopback();
             let request = crate::http::read_request(
@@ -485,7 +556,8 @@ pub async fn serve(state: Arc<ServerState>, listener: tokio::net::TcpListener) -
             )
             .await;
             let response = match request {
-                Ok(request) => state.handle_http(&request, now_ms()),
+                Ok(request) if policy.permits(&request) => state.handle_http(&request, now_ms()),
+                Ok(_) => Response::error(&ServerError::TokenInvalid, &new_id("req_")),
                 Err(error) => Response::error(&error, &new_id("req_")),
             };
             let _ = crate::http::write_response(&mut stream, &response).await;
@@ -504,5 +576,48 @@ mod tests {
         assert!(parse_after("token=abc").is_err());
         assert!(parse_after("after=-1").is_err());
         assert!(parse_after("after=1&token=x").is_err());
+    }
+
+    #[tokio::test]
+    async fn loopback_policy_refuses_a_non_loopback_bind() {
+        let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        assert!(ListenerPolicy::LoopbackOnly.validate_bind(address).is_err());
+        assert!(
+            ListenerPolicy::OperatorToken(SecretValue::new("operator-token"))
+                .validate_bind(address)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn operator_token_protects_remote_management_but_not_signed_hooks() {
+        let policy = ListenerPolicy::OperatorToken(SecretValue::new("operator-token"));
+        let hook = Request {
+            method: "POST".to_owned(),
+            path: "/v1/hooks/hk_1".to_owned(),
+            query: String::new(),
+            headers: Headers::new(),
+            body: Vec::new(),
+            loopback: false,
+        };
+        assert!(policy.permits(&hook));
+
+        let mut headers = Headers::new();
+        headers.insert("authorization", "Bearer operator-token");
+        let management = Request {
+            method: "GET".to_owned(),
+            path: "/v1/events".to_owned(),
+            query: String::new(),
+            headers,
+            body: Vec::new(),
+            loopback: false,
+        };
+        assert!(policy.permits(&management));
+        let mut wrong = management.clone();
+        wrong.headers.insert("authorization", "Bearer wrong");
+        assert!(!policy.permits(&wrong));
+        assert!(!ListenerPolicy::LoopbackOnly.permits(&management));
+        assert!(!format!("{policy:?}").contains("operator-token"));
     }
 }

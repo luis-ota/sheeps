@@ -43,7 +43,7 @@ pub fn tick<P: SheepInvoker>(
 ) -> ServerResult<TickReport> {
     let mut report = TickReport::default();
     {
-        let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+        let mut store = state.lock_store()?;
         approvals::expire_overdue(&mut store, now_ms)?;
         report.leases_recovered = queue::recover_expired(&mut store, now_ms)?;
         let occurrences =
@@ -60,7 +60,7 @@ pub fn tick<P: SheepInvoker>(
     }
 
     let claimed = {
-        let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+        let mut store = state.lock_store()?;
         queue::claim(
             &mut store,
             &state.config.worker_id,
@@ -68,20 +68,20 @@ pub fn tick<P: SheepInvoker>(
             state.config.lease_ttl_ms,
         )?
     };
-    let Some(claimed) = claimed else {
+    let Some(lease) = claimed else {
         return Ok(report);
     };
-    let work_item_id = claimed.item.work_item_id.clone();
+    let work_item_id = lease.item.work_item_id.clone();
     report.work_item_id = Some(work_item_id.clone());
-    let owner = state.config.worker_id.clone();
-    let fence = claimed.fencing_token;
+    let owner = lease.owner.clone();
+    let fence = lease.fencing_token;
 
-    if claimed
+    if lease
         .item
         .deadline_at_ms
         .is_some_and(|deadline| now_ms > deadline)
     {
-        let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+        let mut store = state.lock_store()?;
         queue::complete(
             &mut store,
             &work_item_id,
@@ -94,7 +94,7 @@ pub fn tick<P: SheepInvoker>(
         return Ok(report);
     }
 
-    let Some(automation) = state.automations.get(&claimed.item.automation_id) else {
+    let Some(automation) = state.automations.get(&lease.item.automation_id) else {
         fail(
             state,
             &work_item_id,
@@ -106,10 +106,7 @@ pub fn tick<P: SheepInvoker>(
         )?;
         return Ok(report);
     };
-    let Some(sheep) = state
-        .sheep
-        .get(&claimed.item.workspace_id, &automation.sheep)
-    else {
+    let Some(sheep) = state.sheep.get(&lease.item.workspace_id, &automation.sheep) else {
         fail(
             state,
             &work_item_id,
@@ -121,7 +118,7 @@ pub fn tick<P: SheepInvoker>(
         )?;
         return Ok(report);
     };
-    let payload = claimed.item.payload()?;
+    let payload = lease.item.payload()?;
     let task = payload
         .get("prompt_template")
         .and_then(serde_json::Value::as_str)
@@ -131,14 +128,16 @@ pub fn tick<P: SheepInvoker>(
     let needs_approval = automation.requires_approval || sheep.fence == Fence::Act;
 
     if needs_approval {
-        match claimed.item.approval_id.as_deref() {
+        match lease.item.approval_id.as_deref() {
             None => {
-                let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+                let mut store = state.lock_store()?;
                 let approval = approvals::request(
                     &mut store,
                     ApprovalRequest {
-                        workspace_id: &claimed.item.workspace_id,
+                        workspace_id: &lease.item.workspace_id,
                         work_item_id: &work_item_id,
+                        lease_owner: &lease.owner,
+                        fencing_token: lease.fencing_token,
                         requester: &automation.sheep,
                         action_digest: &digest,
                         summary: &format!(
@@ -156,7 +155,7 @@ pub fn tick<P: SheepInvoker>(
                 return Ok(report);
             }
             Some(approval_id) => {
-                let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+                let mut store = state.lock_store()?;
                 let approval = approvals::get(&store, approval_id)?
                     .ok_or(ServerError::NotFound("approval"))?;
                 match approval.state.as_str() {
@@ -200,7 +199,7 @@ pub fn tick<P: SheepInvoker>(
     }
 
     let request = InvocationRequest {
-        workspace_id: claimed.item.workspace_id.clone(),
+        workspace_id: lease.item.workspace_id.clone(),
         automation_id: automation.automation_id.clone(),
         work_item_id: work_item_id.clone(),
         sheep: sheep.clone(),
@@ -208,7 +207,7 @@ pub fn tick<P: SheepInvoker>(
     };
     match invoker.invoke(&request) {
         Ok(receipt) if receipt.started => {
-            let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+            let mut store = state.lock_store()?;
             queue::complete(
                 &mut store,
                 &work_item_id,
@@ -221,7 +220,7 @@ pub fn tick<P: SheepInvoker>(
             wake::publish(
                 &mut store,
                 EventInput {
-                    workspace_id: &claimed.item.workspace_id,
+                    workspace_id: &lease.item.workspace_id,
                     kind: "run.started",
                     aggregate_id: &receipt.run_id,
                     payload: &serde_json::json!({
@@ -283,7 +282,7 @@ fn fail(
     retryable: bool,
     now_ms: i64,
 ) -> ServerResult<()> {
-    let mut store = state.store.lock().map_err(|_| ServerError::Unavailable)?;
+    let mut store = state.lock_store()?;
     queue::fail(
         &mut store,
         work_item_id,

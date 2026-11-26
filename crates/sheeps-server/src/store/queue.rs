@@ -187,11 +187,14 @@ pub fn enqueue(store: &mut ServerStore, new: NewWorkItem<'_>) -> ServerResult<En
     Ok(outcome)
 }
 
-/// Item claimed by a worker.
+/// Work item claimed by a worker, including the exact lease identity used by
+/// every later fenced transition.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ClaimedWork {
+pub struct Lease {
     /// Full item.
     pub item: WorkItem,
+    /// Owner recorded in the claim.
+    pub owner: String,
     /// Fence issued in this claim.
     pub fencing_token: i64,
 }
@@ -206,7 +209,7 @@ pub fn claim(
     owner: &str,
     now_ms: i64,
     lease_ttl_ms: i64,
-) -> ServerResult<Option<ClaimedWork>> {
+) -> ServerResult<Option<Lease>> {
     let tx = store.transaction()?;
     // An expired queue deadline becomes `failed(queue_timeout)` in the same
     // transaction, without starting a run.
@@ -261,9 +264,13 @@ pub fn claim(
         )?;
     }
     tx.commit()?;
-    Ok(claimed.map(|item| ClaimedWork {
-        fencing_token: item.fencing_token,
-        item,
+    Ok(claimed.map(|item| {
+        let fencing_token = item.fencing_token;
+        Lease {
+            item,
+            owner: owner.to_owned(),
+            fencing_token,
+        }
     }))
 }
 
@@ -295,17 +302,62 @@ pub fn renew(
     Ok(())
 }
 
-/// Recovers items whose lease expired, without losing their history.
+/// Recovers items whose lease expired, without losing their history. An item
+/// that has already consumed `max_attempts` fails terminally instead of being
+/// placed back on the queue forever.
 pub fn recover_expired(store: &mut ServerStore, now_ms: i64) -> ServerResult<u32> {
-    let changed = store.connection().execute(
-        "UPDATE work_items
-         SET state = 'queued', lease_owner = NULL, lease_until_ms = NULL,
-             available_at_ms = ?1, last_error = 'lease_lost', updated_at_ms = ?1
-         WHERE state IN ('claimed', 'running')
-           AND lease_until_ms IS NOT NULL AND lease_until_ms < ?1",
-        [now_ms],
-    )?;
-    Ok(changed as u32)
+    let tx = store.transaction()?;
+    let expired: Vec<(String, String, i64, i64)> = {
+        let mut statement = tx.prepare(
+            "SELECT work_item_id, workspace_id, attempt, max_attempts
+             FROM work_items
+             WHERE state IN ('claimed', 'running')
+               AND lease_until_ms IS NOT NULL AND lease_until_ms < ?1
+             ORDER BY work_item_id",
+        )?;
+        let rows = statement.query_map([now_ms], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut recovered = 0_u32;
+    for (work_item_id, workspace_id, attempt, max_attempts) in expired {
+        let (state, reason_code) = if attempt >= max_attempts {
+            ("failed", "attempts_exhausted")
+        } else {
+            ("queued", "lease_lost")
+        };
+        let changed = tx.execute(
+            "UPDATE work_items
+             SET state = ?2, lease_owner = NULL, lease_until_ms = NULL,
+                 available_at_ms = ?3, last_error = ?4, updated_at_ms = ?3
+             WHERE work_item_id = ?1 AND state IN ('claimed', 'running')",
+            rusqlite::params![work_item_id, state, now_ms, reason_code],
+        )?;
+        if changed != 1 {
+            return Err(ServerError::Conflict("lease changed during recovery"));
+        }
+        audit::append(
+            &tx,
+            AuditEntry {
+                workspace_id: &workspace_id,
+                actor: "system:autonomy",
+                action: "queue.recover",
+                decision: AuditDecision::Observed,
+                object_kind: "work_item",
+                object_id: &work_item_id,
+                reason_code: Some(reason_code),
+                detail: &serde_json::json!({
+                    "attempt": attempt,
+                    "max_attempts": max_attempts,
+                }),
+                occurred_at_ms: now_ms,
+            },
+        )?;
+        recovered += 1;
+    }
+    tx.commit()?;
+    Ok(recovered)
 }
 
 /// Final outcome of a work item.
@@ -446,16 +498,36 @@ pub fn fail(
     Ok(retry)
 }
 
-/// Blocks the item waiting for a human gate; the lease is released.
-pub fn block_for_approval(
-    store: &mut ServerStore,
+/// Resolution of a blocked work item after a human gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ApprovalResolution {
+    /// Return the item to the queue.
+    Queued,
+    /// Fail terminally.
+    Failed,
+    /// Cancel after expiry or another terminal gate outcome.
+    Cancelled,
+}
+
+impl ApprovalResolution {
+    const fn state(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Blocks a claimed item for a human gate in the caller's transaction.
+pub(crate) fn block_tx(
+    tx: &Tx<'_>,
     work_item_id: &str,
     owner: &str,
     fencing_token: i64,
     approval_id: &str,
     now_ms: i64,
 ) -> ServerResult<()> {
-    let tx = store.transaction()?;
     let changed = tx.execute(
         "UPDATE work_items
          SET state = 'blocked', approval_id = ?3, lease_owner = NULL,
@@ -467,21 +539,37 @@ pub fn block_for_approval(
     if changed != 1 {
         return Err(ServerError::FenceDenied);
     }
-    tx.commit()?;
     Ok(())
 }
 
-/// Returns a blocked item to the queue after an approved gate.
-pub fn requeue(store: &mut ServerStore, work_item_id: &str, now_ms: i64) -> ServerResult<()> {
-    let changed = store.connection().execute(
+/// Resolves a blocked gate transition in the caller's transaction.
+pub(crate) fn resolve_approval_tx(
+    tx: &Tx<'_>,
+    work_item_id: &str,
+    approval_id: &str,
+    resolution: ApprovalResolution,
+    reason_code: &str,
+    now_ms: i64,
+) -> ServerResult<()> {
+    let changed = tx.execute(
         "UPDATE work_items
-         SET state = 'queued', available_at_ms = ?2, lease_owner = NULL,
-             lease_until_ms = NULL, updated_at_ms = ?2
-         WHERE work_item_id = ?1 AND state = 'blocked'",
-        rusqlite::params![work_item_id, now_ms],
+         SET state = ?2,
+             available_at_ms = CASE WHEN ?2 = 'queued' THEN ?3 ELSE available_at_ms END,
+             last_error = CASE WHEN ?2 IN ('failed', 'cancelled') THEN ?4 ELSE last_error END,
+             updated_at_ms = ?3
+         WHERE work_item_id = ?1 AND state = 'blocked' AND approval_id = ?5",
+        rusqlite::params![
+            work_item_id,
+            resolution.state(),
+            now_ms,
+            reason_code,
+            approval_id
+        ],
     )?;
     if changed != 1 {
-        return Err(ServerError::Conflict("work item is not blocked"));
+        return Err(ServerError::Conflict(
+            "work item is not awaiting this approval",
+        ));
     }
     Ok(())
 }
@@ -689,6 +777,26 @@ mod tests {
         let item = get(&store, &claimed.item.work_item_id).unwrap().unwrap();
         assert_eq!(item.state, "queued");
         assert_eq!(item.available_at_ms, 5_120);
+    }
+
+    #[test]
+    fn recovery_respects_max_attempts() {
+        let mut store = ServerStore::open_memory().unwrap();
+        let payload = serde_json::json!({"sheep": "reviewer"});
+        let mut new = new_item("single-attempt", 1, 100, &payload);
+        new.max_attempts = 1;
+        enqueue(&mut store, new).unwrap();
+        let claimed = claim(&mut store, "worker", 110, 1_000).unwrap().unwrap();
+        assert_eq!(claimed.item.attempt, 1);
+        assert_eq!(recover_expired(&mut store, 2_000).unwrap(), 1);
+        let item = get(&store, &claimed.item.work_item_id).unwrap().unwrap();
+        assert_eq!(item.state, "failed");
+        assert_eq!(item.last_error.as_deref(), Some("attempts_exhausted"));
+        assert!(
+            claim(&mut store, "other-worker", 2_010, 1_000)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

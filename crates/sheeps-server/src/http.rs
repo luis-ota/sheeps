@@ -21,9 +21,31 @@ pub const HOOK_BODY_LIMIT: usize = 256 * 1024;
 pub const API_BODY_LIMIT: usize = 1024 * 1024;
 
 /// Headers with names normalized to lowercase.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Headers {
     values: HashMap<String, String>,
+}
+
+impl std::fmt::Debug for Headers {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &[&str] = &[
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "set-cookie",
+            "sheeps-signature",
+            "x-api-key",
+        ];
+        let mut map = formatter.debug_map();
+        for (name, value) in &self.values {
+            if REDACTED.contains(&name.as_str()) {
+                map.entry(name, &"[REDACTED]");
+            } else {
+                map.entry(name, value);
+            }
+        }
+        map.finish()
+    }
 }
 
 impl Headers {
@@ -55,7 +77,7 @@ impl Headers {
 }
 
 /// Already framed request.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     /// Uppercase method.
     pub method: String,
@@ -81,6 +103,20 @@ impl Request {
                 value == "application/json" || value.starts_with("application/json;")
             })
             .unwrap_or(false)
+    }
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("query", &self.query)
+            .field("headers", &self.headers)
+            .field("body_len", &self.body.len())
+            .field("loopback", &self.loopback)
+            .finish()
     }
 }
 
@@ -374,5 +410,27 @@ mod tests {
     fn parser_rejects_folding_and_duplicates() {
         assert!(parse_headers("A: 1\r\n B: 2").is_err());
         assert!(parse_headers("Content-Length: 1\r\ncontent-length: 2").is_err());
+    }
+
+    #[test]
+    fn debug_redacts_credentials_and_body() {
+        let mut headers = Headers::new();
+        headers.insert("authorization", "Bearer tok_secret_value");
+        headers.insert("sheeps-signature", "t=1,v1=abcdef");
+        headers.insert("sheeps-event", "github.push");
+        let request = Request {
+            method: "POST".to_owned(),
+            path: "/v1/hooks/hk_1".to_owned(),
+            query: String::new(),
+            headers,
+            body: b"private body".to_vec(),
+            loopback: false,
+        };
+        let rendered = format!("{request:?}");
+        assert!(!rendered.contains("tok_secret_value"));
+        assert!(!rendered.contains("abcdef"));
+        assert!(!rendered.contains("private body"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains("body_len"));
     }
 }

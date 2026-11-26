@@ -11,7 +11,8 @@ async fn start(fixture: Fixture) -> (std::net::SocketAddr, tokio::task::JoinHand
     let address = listener.local_addr().unwrap();
     let state = Arc::new(fixture.state);
     let handle = tokio::spawn(async move {
-        let _ = sheeps_server::serve(state, listener).await;
+        let _ = sheeps_server::serve(state, listener, sheeps_server::ListenerPolicy::LoopbackOnly)
+            .await;
     });
     (address, handle)
 }
@@ -35,7 +36,14 @@ fn hook_request(body: &str) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let signature = sheeps_server::crypto::sign(SECRET.as_bytes(), now, body.as_bytes()).unwrap();
+    let signature = sheeps_server::crypto::sign(
+        SECRET.as_bytes(),
+        now,
+        "github.push",
+        "github:push:1",
+        body.as_bytes(),
+    )
+    .unwrap();
     format!(
         "POST /v1/hooks/hk_1 HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n\
          Sheeps-Key-Id: key_1\r\nSheeps-Timestamp: {now}\r\n\

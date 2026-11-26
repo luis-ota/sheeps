@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Fixture, TS, request};
+use common::{Fixture, TS, persisted_run, request};
 use sheeps_server::auth::{Principal, Scope};
 use sheeps_server::http::{Headers, Response};
 use sheeps_server::runtime::RecordingInvoker;
@@ -14,7 +14,7 @@ fn body(response: &Response) -> serde_json::Value {
 fn effect_with_gate_only_happens_after_human_decision() {
     let fixture = Fixture::with_approval();
     fixture.accept(br#"{"ref":"refs/heads/main"}"#).unwrap();
-    let invoker = RecordingInvoker::new();
+    let invoker = RecordingInvoker::new(persisted_run());
     let report = fixture.state.tick(&invoker, TS * 1_000 + 1).unwrap();
     let approval_id = report.approval_id.clone().expect("gate opened");
     assert!(report.blocked);
@@ -58,7 +58,7 @@ fn effect_with_gate_only_happens_after_human_decision() {
 fn second_decision_is_409() {
     let fixture = Fixture::with_approval();
     fixture.accept(br#"{"x":1}"#).unwrap();
-    let invoker = RecordingInvoker::new();
+    let invoker = RecordingInvoker::new(persisted_run());
     let report = fixture.state.tick(&invoker, TS * 1_000 + 1).unwrap();
     let approval_id = report.approval_id.unwrap();
     let make = || {
@@ -86,7 +86,7 @@ fn second_decision_is_409() {
 fn automation_token_cannot_approve() {
     let fixture = Fixture::with_approval();
     fixture.accept(br#"{"x":1}"#).unwrap();
-    let invoker = RecordingInvoker::new();
+    let invoker = RecordingInvoker::new(persisted_run());
     let report = fixture.state.tick(&invoker, TS * 1_000 + 1).unwrap();
     let approval_id = report.approval_id.unwrap();
     let principal = Principal::ApiToken {
@@ -118,7 +118,7 @@ fn approval_route_is_loopback_only_and_without_authorization() {
     fixture.accept(br#"{"x":1}"#).unwrap();
     let report = fixture
         .state
-        .tick(&RecordingInvoker::new(), TS * 1_000 + 1)
+        .tick(&RecordingInvoker::new(persisted_run()), TS * 1_000 + 1)
         .unwrap();
     let approval_id = report.approval_id.unwrap();
 
@@ -155,7 +155,7 @@ fn approval_route_is_loopback_only_and_without_authorization() {
 fn deny_ends_without_invoking_runtime() {
     let fixture = Fixture::with_approval();
     fixture.accept(br#"{"x":1}"#).unwrap();
-    let invoker = RecordingInvoker::new();
+    let invoker = RecordingInvoker::new(persisted_run());
     let report = fixture.state.tick(&invoker, TS * 1_000 + 1).unwrap();
     let work_item_id = report.work_item_id.unwrap();
     let approval_id = report.approval_id.unwrap();
