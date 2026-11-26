@@ -1,6 +1,6 @@
 //! Firecrawl Local v2 HTTP adapter. Cloud fallback is rejected fail-closed.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -291,7 +291,7 @@ impl FirecrawlClient {
         body: Option<Value>,
     ) -> ToolResult<crate::http::HttpResponse> {
         let url = format!("{}{path}", self.endpoint);
-        let mut request = match method {
+        let request = match method {
             HttpMethod::Get => HttpRequest::get(url),
             HttpMethod::Post => {
                 let body = body.ok_or(ToolError::Internal("missing_body"))?;

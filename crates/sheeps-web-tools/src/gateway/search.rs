@@ -250,11 +250,11 @@ impl WebToolsGateway {
                                     ToolError::SearchUnavailable | ToolError::SearchTimeout
                                 )
                             {
-                                if let Some(entry) = self
-                                    .l2
-                                    .get_stale(&principal.workspace_id, &prepared.cache_key, now)
-                                    .await?
-                                {
+                                if let Some(entry) = self.l2.get_stale(
+                                    &principal.workspace_id,
+                                    &prepared.cache_key,
+                                    now,
+                                )? {
                                     draft.cache_hit = Some(CacheLayer::L3);
                                     draft.request_id = entry.payload.request_id.clone();
                                     draft.stale = true;
@@ -337,7 +337,6 @@ impl WebToolsGateway {
             now,
             actual,
             draft.cost_source,
-            false,
             CacheInfo {
                 hit: false,
                 age_seconds: 0,
@@ -856,7 +855,6 @@ fn response_outcome(
     now: Timestamp,
     actual: u64,
     source: CostSource,
-    stale: bool,
     cache: CacheInfo,
     degraded: bool,
 ) -> ToolOutcome {

@@ -184,7 +184,7 @@ impl WebToolsGateway {
 
     #[allow(clippy::collapsible_if)]
     async fn web_read(
-        &self,
+        &mut self,
         principal: &Principal,
         url: PublicUrl,
         draft: &mut AuditDraft,
@@ -252,7 +252,7 @@ impl WebToolsGateway {
     }
 
     async fn web_links(
-        &self,
+        &mut self,
         principal: &Principal,
         url: PublicUrl,
         limit: u16,
@@ -280,7 +280,7 @@ impl WebToolsGateway {
     }
 
     async fn web_batch(
-        &self,
+        &mut self,
         principal: &Principal,
         urls: Vec<PublicUrl>,
         input_digest: ContentHash,

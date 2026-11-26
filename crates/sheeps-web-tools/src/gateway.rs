@@ -416,7 +416,7 @@ impl ToolGateway for WebToolsGateway {
 
 impl WebToolsGateway {
     async fn settle(
-        &self,
+        &mut self,
         principal: &Principal,
         mut draft: AuditDraft,
         class: ApprovalClass,
@@ -475,7 +475,8 @@ impl WebToolsGateway {
             policy_version: self.policy_version,
             grant_version: draft.grant_version,
         };
-        let audit_result = self.audit.record(event).await;
+        let audit = Arc::clone(&self.audit);
+        let audit_result = audit.record(event).await;
         match result {
             Ok((outcome, _)) => {
                 audit_result?;
