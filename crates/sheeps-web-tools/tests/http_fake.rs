@@ -81,7 +81,7 @@ impl FixedClock {
 
 impl Default for FixedClock {
     fn default() -> Self {
-        Self(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(NOW)))
+        Self(std::sync::atomic::AtomicU64::new(NOW))
     }
 }
 
@@ -564,7 +564,8 @@ async fn firecrawl_read_sanitizes_truncates_and_never_audits_page_body() {
     assert!(!result.markdown.contains('\u{1b}'));
     assert!(result.artifact.is_some());
     let rendered = {
-        let event = audit.events().last().unwrap();
+        let events = audit.events();
+        let event = events.last().unwrap();
         format!("{event:?}")
     };
     assert!(!rendered.contains("secret-page-body"));
