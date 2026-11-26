@@ -9,36 +9,6 @@ use std::time::{Duration, Instant};
 
 use super::state::BotStatus;
 
-/// Stable, evenly distributed wool points used by the cinematic entry screen.
-pub(crate) fn flock_points(count: usize) -> Vec<[f32; 3]> {
-    (0..count)
-        .map(|i| {
-            let y = 1.0 - 2.0 * (i as f32 + 0.5) / count.max(1) as f32;
-            let radius = (1.0 - y * y).sqrt();
-            let angle = i as f32 * 2.399_963_1;
-            [radius * angle.cos(), y, radius * angle.sin()]
-        })
-        .collect()
-}
-
-pub(crate) fn project(
-    point: [f32; 3],
-    angle: f32,
-    width: f32,
-    height: f32,
-) -> Option<(f32, f32, f32)> {
-    let (sin, cos) = angle.sin_cos();
-    let x = point[0] * cos - point[2] * sin;
-    let z = point[0] * sin + point[2] * cos;
-    let depth = 3.0 / (3.0 + z);
-    let out = (
-        width * 0.5 + x * depth * width * 0.34,
-        height * 0.5 - point[1] * depth * height * 0.42,
-        z,
-    );
-    out.0.is_finite().then_some(out)
-}
-
 pub(crate) fn intro_position(seconds: f32, index: usize, left: f32, right: f32) -> f32 {
     let lane = index as f32 - 1.0;
     let target = (left + right) * 0.5 + lane * 10.0 - 4.0;
@@ -68,19 +38,8 @@ pub(crate) fn intro_pose(seconds: f32, index: usize) -> Pose {
 }
 
 #[cfg(test)]
-mod intro_geometry_tests {
+mod intro_motion_tests {
     use super::*;
-    #[test]
-    fn point_cloud_is_deterministic_and_projection_finite() {
-        let a = flock_points(600);
-        assert_eq!(a, flock_points(600));
-        assert_eq!(a.len(), 600);
-        assert!(
-            a.iter()
-                .all(|p| project(*p, 1.25, 80.0, 24.0).unwrap().0.is_finite())
-        );
-    }
-
     #[test]
     fn intro_positions_and_poses_are_deterministic() {
         let a = intro_position(1.1, 2, 0.0, 80.0);

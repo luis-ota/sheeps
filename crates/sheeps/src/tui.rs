@@ -191,11 +191,18 @@ fn run_loop<B: Backend>(
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
 ) -> Result<ExitAction, String> {
-    if intro_enabled() {
-        play_intro(&mut terminal, &options)?;
-    }
+    let intro_event = if options.animation && intro_enabled() {
+        play_intro(
+            &mut terminal,
+            theme::Palette::new(options.color_level),
+            options.unicode && !options.plain,
+        )?
+    } else {
+        None
+    };
     let mut app = App::new(runtime, options);
     app.select_first();
+    forward_intro_event(&mut app, intro_event);
     loop {
         app.tick(Instant::now());
         if app.needs_redraw {
@@ -232,7 +239,13 @@ fn run_loop<B: Backend>(
     }
 }
 
-fn intro_enabled() -> bool {
+fn forward_intro_event(app: &mut App, event: Option<Event>) {
+    if let Some(event) = event.and_then(normalize_event) {
+        app.handle_event(event, Instant::now());
+    }
+}
+
+pub(crate) fn intro_enabled() -> bool {
     if std::env::args().any(|arg| arg == "--no-intro") {
         return false;
     }
@@ -266,86 +279,225 @@ mod intro_config_tests {
     }
 }
 
-fn play_intro<B: Backend>(terminal: &mut Terminal<B>, options: &TuiOptions) -> Result<(), String> {
-    use ratatui::widgets::Widget;
+#[cfg(test)]
+mod intro_runtime_tests {
+    use super::*;
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::layout::Rect;
+
+    #[test]
+    fn intro_preserves_user_input_and_ignores_terminal_only_events() {
+        let key = Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert_eq!(intro_interrupt_event(key.clone()), Some(key));
+        let mouse = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 3,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert_eq!(intro_interrupt_event(mouse.clone()), Some(mouse));
+        assert_eq!(intro_interrupt_event(Event::Resize(80, 24)), None);
+        assert_eq!(intro_interrupt_event(Event::FocusLost), None);
+        assert_eq!(intro_interrupt_event(Event::FocusGained), None);
+        assert_eq!(
+            intro_interrupt_event(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn intro_input_is_forwarded_to_the_app_reducer() {
+        let mut app = App::new(
+            Box::new(UnavailableRuntime::new("test runtime")),
+            TuiOptions::default(),
+        );
+        app.needs_redraw = false;
+        forward_intro_event(
+            &mut app,
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('q'),
+                KeyModifiers::NONE,
+            ))),
+        );
+        assert!(app.needs_redraw);
+    }
+
+    #[test]
+    fn intro_layout_is_bounded_for_terminal_heights_one_through_five() {
+        let palette = theme::Palette::new(theme::ColorLevel::NoColor);
+        for height in 1..=5 {
+            let area = Rect::new(0, 0, 80, height);
+            let mut buffer = ratatui::buffer::Buffer::empty(area);
+            draw_intro_frame(
+                &mut buffer,
+                area,
+                Duration::from_millis(3_600),
+                palette,
+                false,
+            );
+            let face = intro_rect(area, -8, intro_baseline(area), 9, 6);
+            assert!(face.x >= area.x && face.right() <= area.right());
+            assert!(face.y >= area.y && face.bottom() <= area.bottom());
+        }
+    }
+}
+
+pub(crate) fn play_intro<B: Backend>(
+    terminal: &mut Terminal<B>,
+    palette: theme::Palette,
+    unicode: bool,
+) -> Result<Option<Event>, String> {
     let start = Instant::now();
-    let mut palette = theme::Palette::new(options.color_level);
-    palette.panel = ratatui::style::Color::Black;
-    let unicode = options.unicode && !options.plain;
-    let accessories = [
-        state::Accessory::Bow,
-        state::Accessory::Crown,
-        state::Accessory::Headphones,
-        state::Accessory::Flower,
-    ];
     loop {
         let elapsed = start.elapsed();
         if elapsed >= Duration::from_secs(4) {
             break;
         }
         if event::poll(Duration::from_millis(32)).map_err(|e| format!("intro input: {e}"))? {
-            let _ = event::read().map_err(|e| format!("intro input: {e}"))?;
-            break;
+            let event = event::read().map_err(|e| format!("intro input: {e}"))?;
+            if let Some(event) = intro_interrupt_event(event) {
+                return Ok(Some(event));
+            }
         }
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                let buf = frame.buffer_mut();
-                for y in area.y..area.bottom() {
-                    for x in area.x..area.right() {
-                        buf[(x, y)].set_bg(ratatui::style::Color::Black);
-                    }
-                }
-                let t = elapsed.as_secs_f32();
-                let center = area.x + area.width / 2;
-                let baseline = area.y + area.height / 2 - 3;
-                for (i, accessory) in accessories.iter().enumerate() {
-                    let from_x =
-                        animation::intro_position(t, i, area.x as f32, area.right() as f32);
-                    let x = from_x as i32;
-                    if t < 2.9 {
-                        let face_area = ratatui::layout::Rect::new(
-                            x.max(area.x as i32) as u16,
-                            baseline.saturating_sub(1),
-                            9,
-                            6,
-                        );
-                        let pose = animation::intro_pose(t, i);
-                        sheep::SheepFace::new(palette, *accessory, unicode)
-                            .pose(pose)
-                            .render(face_area, buf);
-                    }
-                }
-                if t >= 2.6 {
-                    let reveal = ((t - 2.6) / 0.65 * 6.0) as usize;
-                    let title = "sheeps";
-                    let shown = reveal.min(title.len());
-                    let cursor = shown == title.len() && (t * 3.0) as u8 % 2 == 0;
-                    let label = format!("{}{}", &title[..shown], if cursor { "_" } else { "" });
-                    let x = center.saturating_sub((label.len() / 2) as u16);
-                    buf.set_string(
-                        x,
-                        baseline + 5,
-                        &label,
-                        ratatui::style::Style::default()
-                            .fg(ratatui::style::Color::Rgb(246, 205, 116)),
-                    );
-                    if t > 3.1 {
-                        let subtitle = "herdr runs · sheeps decides";
-                        let x = center.saturating_sub((subtitle.len() as u16) / 2);
-                        buf.set_string(
-                            x,
-                            baseline + 7,
-                            subtitle,
-                            ratatui::style::Style::default()
-                                .fg(ratatui::style::Color::Rgb(165, 168, 164)),
-                        );
-                    }
-                }
+                draw_intro_frame(frame.buffer_mut(), area, elapsed, palette, unicode);
             })
             .map_err(|e| format!("intro draw: {e}"))?;
     }
-    Ok(())
+    Ok(None)
+}
+
+fn intro_interrupt_event(event: Event) -> Option<Event> {
+    match &event {
+        Event::Key(_) | Event::Paste(_) => Some(event),
+        Event::Mouse(mouse) if mouse.kind != crossterm::event::MouseEventKind::Moved => Some(event),
+        Event::Mouse(_) | Event::Resize(_, _) | Event::FocusLost | Event::FocusGained => None,
+    }
+}
+
+fn intro_baseline(area: ratatui::layout::Rect) -> u16 {
+    if area.is_empty() {
+        return area.y;
+    }
+    area.y
+        .saturating_add(area.height / 2)
+        .saturating_sub(3)
+        .clamp(area.y, area.bottom().saturating_sub(1))
+}
+
+fn intro_rect(
+    area: ratatui::layout::Rect,
+    x: i32,
+    y: u16,
+    width: u16,
+    height: u16,
+) -> ratatui::layout::Rect {
+    if area.is_empty() || width == 0 || height == 0 {
+        return ratatui::layout::Rect::default();
+    }
+    let width = width.min(area.width);
+    let x_max = area.right().saturating_sub(width);
+    let x = (x.max(area.x as i32) as u16).min(x_max);
+    if y < area.y || y >= area.bottom() {
+        return ratatui::layout::Rect::default();
+    }
+    ratatui::layout::Rect::new(x, y, width, height.min(area.bottom() - y))
+}
+
+fn draw_intro_text(
+    buf: &mut ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    x: u16,
+    y: u16,
+    text: &str,
+    style: ratatui::style::Style,
+) {
+    if area.is_empty() || y < area.y || y >= area.bottom() || x >= area.right() {
+        return;
+    }
+    let x = x.max(area.x);
+    let max_width = area.right().saturating_sub(x) as usize;
+    let text: String = text.chars().take(max_width).collect();
+    buf.set_string(x, y, &text, style);
+}
+
+fn draw_intro_frame(
+    buf: &mut ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    elapsed: Duration,
+    palette: theme::Palette,
+    unicode: bool,
+) {
+    use ratatui::widgets::Widget;
+    if area.is_empty() {
+        return;
+    }
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            buf[(x, y)].set_bg(palette.pasture);
+        }
+    }
+    let t = elapsed.as_secs_f32();
+    let center = area.x.saturating_add(area.width / 2);
+    let baseline = intro_baseline(area);
+    let accessories = [
+        state::Accessory::Bow,
+        state::Accessory::Crown,
+        state::Accessory::Headphones,
+        state::Accessory::Flower,
+    ];
+    for (i, accessory) in accessories.iter().enumerate() {
+        if t < 2.9 {
+            let x = animation::intro_position(t, i, area.x as f32, area.right() as f32) as i32;
+            let face_area = intro_rect(area, x, baseline.saturating_sub(1).max(area.y), 9, 6);
+            sheep::SheepFace::new(palette, *accessory, unicode)
+                .pose(animation::intro_pose(t, i))
+                .render(face_area, buf);
+        }
+    }
+    if t >= 2.6 {
+        let reveal = ((t - 2.6) / 0.65 * 6.0) as usize;
+        let title = "sheeps";
+        let shown = reveal.min(title.len());
+        let cursor = shown == title.len() && (t * 3.0) as u8 % 2 == 0;
+        let label = format!("{}{}", &title[..shown], if cursor { "_" } else { "" });
+        let title_x = center.saturating_sub((label.len() / 2) as u16).max(area.x);
+        draw_intro_text(
+            buf,
+            area,
+            title_x,
+            baseline.saturating_add(5),
+            &label,
+            ratatui::style::Style::default().fg(palette.honey),
+        );
+        if t > 3.1 {
+            let subtitle = if unicode {
+                "herdr runs · sheeps decides"
+            } else {
+                "herdr runs - sheeps decides"
+            };
+            let subtitle_x = center
+                .saturating_sub((subtitle.chars().count() / 2) as u16)
+                .max(area.x);
+            draw_intro_text(
+                buf,
+                area,
+                subtitle_x,
+                baseline.saturating_add(7),
+                subtitle,
+                ratatui::style::Style::default().fg(palette.muted),
+            );
+        }
+    }
 }
 
 fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(), String> {

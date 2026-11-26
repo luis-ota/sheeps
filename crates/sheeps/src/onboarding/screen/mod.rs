@@ -114,10 +114,13 @@ pub(crate) fn run(options: ScreenOptions) -> u8 {
     let unicode = !options.plain && std::env::var_os("TERM").as_deref() != Some("dumb".as_ref());
     let mut screen = Screen::new(ctx, !options.no_motion, unicode);
     screen.palette = Palette::new(color_level);
-    run_loop(screen)
+    run_loop(
+        screen,
+        !options.no_motion && !options.plain && crate::tui::intro_enabled(),
+    )
 }
 
-fn run_loop(mut screen: Screen) -> u8 {
+fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
     let guard = match TerminalGuard::enter() {
         Ok(guard) => guard,
         Err(message) => {
@@ -136,7 +139,9 @@ fn run_loop(mut screen: Screen) -> u8 {
             return EXIT_FAILURE;
         }
     };
-    let result = panic::catch_unwind(AssertUnwindSafe(|| event_loop(terminal, &mut screen)));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        event_loop(terminal, &mut screen, show_intro)
+    }));
     drop(guard);
     match result {
         Ok(Ok(())) => EXIT_OK,
@@ -151,7 +156,19 @@ fn run_loop(mut screen: Screen) -> u8 {
     }
 }
 
-fn event_loop<B: Backend>(mut terminal: Terminal<B>, screen: &mut Screen) -> Result<(), String> {
+fn event_loop<B: Backend>(
+    mut terminal: Terminal<B>,
+    screen: &mut Screen,
+    show_intro: bool,
+) -> Result<(), String> {
+    let mut intro_event = if show_intro {
+        crate::tui::play_intro(&mut terminal, screen.palette, screen.unicode)?
+    } else {
+        None
+    };
+    if let Some(event) = intro_event.take() {
+        handle_screen_event(screen, event);
+    }
     loop {
         let now = Instant::now();
         screen.tick(now);
@@ -168,14 +185,21 @@ fn event_loop<B: Backend>(mut terminal: Terminal<B>, screen: &mut Screen) -> Res
             .unwrap_or(Duration::from_millis(250))
             .clamp(Duration::from_millis(1), Duration::from_millis(250));
         if event::poll(wait).map_err(|error| format!("poll: {error}"))? {
-            match event::read().map_err(|error| format!("event: {error}"))? {
-                Event::Key(key) => screen.handle_key(key),
-                Event::Mouse(mouse) => screen.handle_mouse(mouse, Instant::now()),
-                Event::Paste(text) => screen.handle_paste(text),
-                Event::Resize(_, _) => screen.needs_redraw = true,
-                Event::FocusLost | Event::FocusGained => {}
-            }
+            handle_screen_event(
+                screen,
+                event::read().map_err(|error| format!("event: {error}"))?,
+            );
         }
+    }
+}
+
+fn handle_screen_event(screen: &mut Screen, event: Event) {
+    match event {
+        Event::Key(key) => screen.handle_key(key),
+        Event::Mouse(mouse) => screen.handle_mouse(mouse, Instant::now()),
+        Event::Paste(text) => screen.handle_paste(text),
+        Event::Resize(_, _) => screen.needs_redraw = true,
+        Event::FocusLost | Event::FocusGained => {}
     }
 }
 
