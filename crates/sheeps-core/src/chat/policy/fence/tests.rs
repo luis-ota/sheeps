@@ -161,6 +161,19 @@ fn executable_subcommands_are_outside_the_fence() {
 }
 
 #[test]
+fn git_command_line_alias_configuration_is_outside_the_fence() {
+    let root = tempfile::tempdir().unwrap();
+    let (trust, _programs, program_root) = trusted(&["git"]);
+    let fence = Fence::new(root.path().display().to_string(), trust).unwrap();
+    let command = exec_in(
+        &program_root,
+        root.path(),
+        &["git", "-c", "alias.example=!true", "example"],
+    );
+    assert_eq!(fence.check(&command), FenceVerdict::Outside);
+}
+
+#[test]
 fn fence_resolves_symlinks_in_cwd_argv_and_paths() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

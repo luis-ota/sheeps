@@ -9,6 +9,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use sheeps_chat_proof::{PolicyEvidence, PolicyReview};
 use sheeps_core::chat::policy::{Evaluation, PolicyOutcome, derive_risk, evaluate};
 use sheeps_core::chat::{
     ActionCommand, ActionKind, AdapterSupport, AllowReason, ChatApproval, ChatApprovalId,
@@ -338,45 +339,61 @@ impl ChatCoordinator {
         Ok((actor, fingerprint, rules))
     }
 
-    /// Displays the complete policy and nonce, then records that exact display
-    /// only after the writer has accepted and flushed the presentation.
-    pub(crate) fn display_action_policy_confirmation(
-        &mut self,
-        policy: &ActionPolicy,
-        writer: &mut impl std::io::Write,
-    ) -> Result<String, String> {
-        let (actor, fingerprint, rules) = self.validate_policy_for_confirmation(policy)?;
-        let fence_policy =
-            FencePolicy::new(policy.version.clone(), rules, self.executables.clone())
-                .map_err(|error| format!("action policy: {error}"))?;
-        let mut presentation = format!(
-            "Action policy confirmation\nWorkspace: {}\nSheep: {}\nVersion: {}\nFingerprint: {}\nRules:\n",
-            policy.workspace_id, policy.sheep_id, policy.version, fingerprint
-        );
-        for (index, rule) in policy.rules.iter().enumerate() {
-            presentation.push_str(&format!(
-                "  {}. {:?}: {:?}\n",
-                index + 1,
-                rule.action_kind,
-                rule.argv
-            ));
+    /// Starts a TUI policy review. This creates no evidence and does not record
+    /// a display; only the sealed policy renderer can produce that capability.
+    pub(crate) fn begin_action_policy_review(&mut self) -> Result<Option<PolicyReview>, String> {
+        if self.action_policy_active {
+            return Ok(None);
         }
-        writer
-            .write_all(presentation.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|error| format!("display action policy: {error}"))?;
+        let Some(policy) = self.action_policy.clone() else {
+            return Ok(None);
+        };
+        let (_actor, fingerprint, _rules) = self.validate_policy_for_confirmation(&policy)?;
+        let baseline = self.latest_policy_confirmation_seq(&policy)?;
         let nonce = Ulid::new().to_string();
-        writer
-            .write_all(format!("Confirmation nonce: {nonce}\n").as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|error| format!("display policy nonce: {error}"))?;
+        let view = PolicyReview {
+            workspace_id: policy.workspace_id.clone(),
+            sheep_id: policy.sheep_id.clone(),
+            version: policy.version.clone(),
+            fingerprint: fingerprint.to_string(),
+            rules: policy
+                .rules
+                .iter()
+                .map(|rule| format!("{:?} argv: {:?}", rule.action_kind, rule.argv))
+                .collect(),
+            nonce: nonce.clone(),
+        };
+        self.pending_action_policy_confirmation =
+            Some((fingerprint.to_string(), nonce, false, baseline));
+        Ok(Some(view))
+    }
 
-        let now = self.now();
+    /// Marks a policy as displayed only with a sealed capability produced by
+    /// the trusted TUI renderer after a complete draw and terminal flush.
+    pub(crate) fn mark_action_policy_displayed(
+        &mut self,
+        evidence: &PolicyEvidence,
+    ) -> Result<(), String> {
+        let Some((fingerprint, nonce, _, baseline)) =
+            self.pending_action_policy_confirmation.clone()
+        else {
+            return Err("no action policy review is pending".to_owned());
+        };
+        if fingerprint != evidence.fingerprint() || nonce != evidence.nonce() {
+            return Err("policy display evidence does not match the current review".to_owned());
+        }
+        let policy = self
+            .action_policy
+            .clone()
+            .ok_or_else(|| "no action policy is loaded".to_owned())?;
+        let (actor, fingerprint, rules) = self.validate_policy_for_confirmation(&policy)?;
         let active = ActiveActionPolicy {
             config: policy.clone(),
-            fence_policy,
+            fence_policy: FencePolicy::new(policy.version.clone(), rules, self.executables.clone())
+                .map_err(|error| format!("action policy: {error}"))?,
             fingerprint,
         };
+        let now = self.now();
         audit_policy(
             &mut self.store,
             DISPLAYED_ACTION,
@@ -384,35 +401,45 @@ impl ChatCoordinator {
             AuditDecision::Observed,
             &self.flock_id,
             &active,
-            serde_json::json!({ "display_nonce": nonce }),
+            serde_json::json!({ "display_nonce": evidence.nonce() }),
             now,
         )?;
-        self.pending_action_policy_confirmation =
-            Some((active.fingerprint.to_string(), nonce.clone()));
-        Ok(nonce)
+        self.pending_action_policy_confirmation = Some((
+            active.fingerprint.to_string(),
+            evidence.nonce().to_owned(),
+            true,
+            baseline,
+        ));
+        Ok(())
     }
 
-    /// Confirms the exact policy only with the nonce displayed for that exact
-    /// revision in this coordinator process. A CLI flag alone is insufficient.
+    /// Confirms the exact revision only with TUI render evidence for the full
+    /// policy and nonce; a CLI flag, PTY output, or typed nonce is insufficient.
     pub(crate) fn confirm_action_policy(
         &mut self,
-        policy: &ActionPolicy,
-        displayed_nonce: &str,
+        evidence: &PolicyEvidence,
     ) -> Result<(), String> {
-        let (actor, fingerprint, rules) = self.validate_policy_for_confirmation(policy)?;
-        let fingerprint_text = fingerprint.to_string();
-        let displayed = self
-            .pending_action_policy_confirmation
-            .as_ref()
-            .is_some_and(|(shown_fingerprint, shown_nonce)| {
-                !displayed_nonce.is_empty()
-                    && shown_fingerprint == &fingerprint_text
-                    && shown_nonce == displayed_nonce
-            });
-        if !displayed {
+        let Some((shown_fingerprint, shown_nonce, displayed, baseline)) =
+            self.pending_action_policy_confirmation.clone()
+        else {
+            return Err("policy confirmation requires a trusted TUI review".into());
+        };
+        if !displayed
+            || shown_fingerprint != evidence.fingerprint()
+            || shown_nonce != evidence.nonce()
+        {
             return Err(
-                "policy confirmation requires the nonce displayed for this revision".into(),
+                "policy confirmation requires displayed TUI evidence for this revision".into(),
             );
+        }
+        let policy = self
+            .action_policy
+            .clone()
+            .ok_or_else(|| "no action policy is loaded".to_owned())?;
+        let (actor, fingerprint, rules) = self.validate_policy_for_confirmation(&policy)?;
+        if self.latest_policy_confirmation_seq(&policy)? != baseline {
+            self.pending_action_policy_confirmation = None;
+            return Err("a newer policy revision has already been confirmed".to_owned());
         }
         let fence_policy =
             FencePolicy::new(policy.version.clone(), rules, self.executables.clone())
@@ -432,7 +459,7 @@ impl ChatCoordinator {
             &active,
             serde_json::json!({
                 "confirmed_by": actor,
-                "display_nonce": displayed_nonce,
+                "display_nonce": evidence.nonce(),
             }),
             now,
         )?;
@@ -443,9 +470,57 @@ impl ChatCoordinator {
         Ok(())
     }
 
+    fn latest_policy_confirmation_seq(
+        &mut self,
+        policy: &ActionPolicy,
+    ) -> Result<Option<i64>, String> {
+        let key = policy_audit_key(&self.flock_id, &policy.sheep_id);
+        let latest = self
+            .store
+            .latest_audit(
+                POLICY_AUDIT_TYPE,
+                &key,
+                CONFIRMED_ACTION,
+                AuditDecision::Allowed,
+            )
+            .map_err(|error| format!("policy confirmation: {error}"))?;
+        Ok(latest.map(|record| record.seq))
+    }
+
+    /// Rechecks the shared audit log at the last coordinator trust boundary.
+    /// A replacement confirmation disables this coordinator and supersedes its
+    /// pending gates before the old in-memory policy can poll or authorize.
+    pub(crate) fn ensure_action_policy_current(&mut self, now: Timestamp) -> Result<bool, String> {
+        if !self.action_policy_active {
+            return Ok(self.action_policy.is_none());
+        }
+        let Some(policy) = self.action_policy.clone() else {
+            self.action_policy_active = false;
+            return Ok(false);
+        };
+        let active = ActiveActionPolicy {
+            fingerprint: policy.fingerprint()?,
+            fence_policy: self.policy.clone(),
+            config: policy,
+        };
+        if confirmation_matches(&mut self.store, &self.flock_id, &active, now)? {
+            return Ok(true);
+        }
+        self.action_policy_active = false;
+        self.policy = FencePolicy::restrictive("policy-superseded", self.executables.clone());
+        self.pending_action_policy_confirmation = None;
+        self.store
+            .supersede_chat_approvals(self.session, &format!("stale-{}", Ulid::new()), now)
+            .map_err(|error| format!("supersede stale action gates: {error}"))?;
+        Ok(false)
+    }
+
     /// Polling is the opt-in: with no confirmed, non-empty allowlist the
     /// adapter is never asked for actions at all.
     pub(crate) fn mediate_requested_actions(&mut self, now: Timestamp) -> Result<(), String> {
+        if !self.ensure_action_policy_current(now)? {
+            return Ok(());
+        }
         if !self.action_policy_active {
             return Ok(());
         }

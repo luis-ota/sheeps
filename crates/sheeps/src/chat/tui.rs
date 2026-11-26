@@ -7,7 +7,7 @@ use base64::Engine;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use sheeps_chat_proof::CommandEvidence;
+use sheeps_chat_proof::{CommandEvidence, PolicyEvidence, PolicyReview};
 use sheeps_core::chat::{DecisionKey, SessionId};
 
 use super::coordinator::{ChatCoordinator, SubmitResult};
@@ -35,10 +35,13 @@ pub struct App {
     last_tick: Instant,
     last_draft: Instant,
     visible_gate: Option<CommandEvidence>,
+    policy_review: Option<PolicyReview>,
+    policy_evidence: Option<PolicyEvidence>,
 }
 
 impl App {
     pub fn new(mut coordinator: ChatCoordinator, plain: bool) -> Self {
+        let policy_review = coordinator.begin_action_policy_review().ok().flatten();
         let mut composer_text = String::new();
         let mut composer_cursor = 0;
         if let Ok(Some(draft)) = coordinator.draft() {
@@ -65,7 +68,12 @@ impl App {
             last_tick: Instant::now(),
             last_draft: Instant::now(),
             visible_gate: None,
+            policy_review,
+            policy_evidence: None,
         };
+        if app.policy_review.is_some() {
+            app.mode = Mode::PolicyReview;
+        }
         app.refresh();
         app
     }
@@ -338,6 +346,29 @@ impl App {
             }
         }
         match self.mode {
+            Mode::PolicyReview => {
+                if key.code == KeyCode::Char('y') {
+                    match self.policy_evidence.as_ref() {
+                        Some(evidence) => match self.coordinator.confirm_action_policy(evidence) {
+                            Ok(()) => {
+                                self.policy_review = None;
+                                self.policy_evidence = None;
+                                self.mode = Mode::Composer;
+                            }
+                            Err(error) => self.set_notice(error),
+                        },
+                        None => {
+                            self.set_notice("policy review is not fully visible; resize terminal")
+                        }
+                    }
+                } else {
+                    self.policy_review = None;
+                    self.policy_evidence = None;
+                    self.mode = Mode::Composer;
+                    self.set_notice("policy review cancelled; action mediation remains disabled");
+                }
+                return;
+            }
             Mode::Palette => return self.handle_palette(key),
             Mode::Help | Mode::Queue | Mode::Diag => {
                 if key.code == KeyCode::Esc {
@@ -460,7 +491,10 @@ pub fn run(coordinator: ChatCoordinator, plain: bool) -> Result<(), String> {
         match event::poll(wait) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) => app.handle_key(key),
-                Ok(Event::Resize(_, _)) => app.visible_gate = None,
+                Ok(Event::Resize(_, _)) => {
+                    app.visible_gate = None;
+                    app.policy_evidence = None;
+                }
                 Ok(Event::Paste(text)) => {
                     if app.mode == Mode::Composer {
                         app.composer_text.push_str(&text);
@@ -494,9 +528,13 @@ fn draw_frame<B: ratatui::backend::Backend>(
         .and_then(|snapshot| snapshot.active.gate.as_ref())
         .map(|gate| gate.id);
     let mut visible_gate = None;
+    let mut policy_capability = None;
     terminal
         .draw(|frame| {
-            if let Some(snapshot) = &app.snapshot {
+            if let Some(review) = &app.policy_review {
+                policy_capability =
+                    sheeps_chat_proof::render_policy_review(frame, frame.area(), review, app.plain);
+            } else if let Some(snapshot) = &app.snapshot {
                 visible_gate = draw(snapshot, &ui, frame);
             }
         })
@@ -510,5 +548,12 @@ fn draw_frame<B: ratatui::backend::Backend>(
             .mark_gate_displayed(approval, evidence.nonce())?;
     }
     app.visible_gate = visible_gate;
+    if let Some(capability) = policy_capability {
+        let evidence = capability.into_evidence();
+        app.coordinator.mark_action_policy_displayed(&evidence)?;
+        app.policy_evidence = Some(evidence);
+    } else if app.policy_review.is_some() {
+        app.policy_evidence = None;
+    }
     Ok(())
 }

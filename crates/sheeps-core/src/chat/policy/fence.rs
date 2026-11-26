@@ -77,6 +77,20 @@ impl Fence {
         if program.semantics.executable {
             return FenceVerdict::Outside;
         }
+        // Git configuration can define aliases (including shell aliases) and
+        // change executable behavior. Do not attempt to interpret its config
+        // grammar: reject every per-invocation config option before matching
+        // path operands.
+        if program.name() == "git"
+            && command.argv.iter().skip(1).any(|argument| {
+                argument == "-c"
+                    || argument.starts_with("-c") && !argument.starts_with("--")
+                    || argument == "--config"
+                    || argument.starts_with("--config=")
+            })
+        {
+            return FenceVerdict::Outside;
+        }
         if program
             .semantics
             .executable_subcommands

@@ -134,17 +134,25 @@ fn read_action(cwd: &std::path::Path) -> RequestedAction {
 }
 
 fn display_and_confirm(coordinator: &mut ChatCoordinator, policy: &ActionPolicy) -> String {
-    let mut display = Vec::new();
-    let nonce = coordinator
-        .display_action_policy_confirmation(policy, &mut display)
+    let review = coordinator.begin_action_policy_review().unwrap().unwrap();
+    assert_eq!(
+        review.fingerprint,
+        policy.fingerprint().unwrap().to_string()
+    );
+    assert_eq!(review.rules.len(), policy.rules.len());
+    let backend = ratatui::backend::TestBackend::new(240, 40);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let mut evidence = None;
+    terminal
+        .draw(|frame| {
+            evidence = sheeps_chat_proof::render_policy_review(frame, frame.area(), &review, true)
+                .map(|capability| capability.into_evidence());
+        })
         .unwrap();
-    let text = String::from_utf8(display).unwrap();
-    assert!(text.contains(&policy.fingerprint().unwrap().to_string()));
-    assert!(text.contains(&nonce));
-    for rule in &policy.rules {
-        assert!(text.contains(&format!("{:?}", rule.argv)));
-    }
-    coordinator.confirm_action_policy(policy, &nonce).unwrap();
+    let evidence = evidence.expect("full review fits trusted test display");
+    coordinator.mark_action_policy_displayed(&evidence).unwrap();
+    let nonce = evidence.nonce().to_owned();
+    coordinator.confirm_action_policy(&evidence).unwrap();
     nonce
 }
 
@@ -274,7 +282,6 @@ fn unavailable_then_ready_dispatches_the_queued_item() {
             session: Some(session.to_string()),
             plain: true,
             action_policy: None,
-            confirm_action_policy: false,
         },
         Box::new(adapter),
         store,
@@ -333,7 +340,6 @@ fn unavailable_identity_refuses_gate_decisions_without_a_grant() {
             session: Some(session.to_string()),
             plain: true,
             action_policy: None,
-            confirm_action_policy: false,
         },
         Box::new(adapter),
         store,
@@ -426,7 +432,6 @@ fn open_mediating(
             session: Some(session.to_string()),
             plain: true,
             action_policy: policy,
-            confirm_action_policy: false,
         },
         Box::new(FakeAdapter {
             state,
@@ -543,11 +548,19 @@ fn unconfirmed_policy_never_polls_and_a_change_needs_a_new_confirmation() {
     );
 
     let original_policy = mediation_policy();
+    let review = coordinator.begin_action_policy_review().unwrap().unwrap();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(240, 40)).unwrap();
+    let mut evidence = None;
+    terminal
+        .draw(|frame| {
+            evidence = sheeps_chat_proof::render_policy_review(frame, frame.area(), &review, true)
+                .map(|capability| capability.into_evidence());
+        })
+        .unwrap();
     assert!(
         coordinator
-            .confirm_action_policy(&original_policy, "not-displayed")
-            .is_err(),
-        "a flag or guessed nonce cannot replace policy presentation"
+            .confirm_action_policy(&evidence.unwrap())
+            .is_err()
     );
     display_and_confirm(&mut coordinator, &original_policy);
     drop(coordinator);
@@ -579,6 +592,58 @@ fn unconfirmed_policy_never_polls_and_a_change_needs_a_new_confirmation() {
             .iter()
             .any(|row| row.action == "action_policy.changed")
     );
+}
+
+#[test]
+fn second_coordinator_confirmation_invalidates_the_first_in_memory_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("shared.sqlite3");
+    let session = SessionId::from_ulid(Ulid::new());
+    let mut seed = Store::open(&database).unwrap();
+    seed_queued(&mut seed, session, Timestamp::from_millis(1));
+    let old_state = Arc::new(Mutex::new(FakeState::default()));
+    let mut old = open_mediating(
+        directory.path(),
+        session,
+        old_state,
+        Some(mediation_policy()),
+        seed,
+    );
+    display_and_confirm(&mut old, &mediation_policy());
+    let now = old.now();
+    assert!(old.ensure_action_policy_current(now).unwrap());
+
+    let mut replacement = mediation_policy();
+    replacement.version = "policy-mediation-replacement".into();
+    // Store deliberately enforces a single writer process, so simulate the
+    // second coordinator's durable confirmation through the same writer handle.
+    let now = old.now();
+    old.store
+        .record_audit(AuditEventInput {
+            event_id: Ulid::new(),
+            actor: replacement.confirmed_by.clone(),
+            action: "action_policy.confirmed".into(),
+            resource_type: "chat_action_policy".into(),
+            resource_id: "flock_test/mimosa".into(),
+            decision: AuditDecision::Allowed,
+            policy_version: Some(replacement.version.clone()),
+            payload: serde_json::json!({
+                "policy_hash": replacement.fingerprint().unwrap().to_string(),
+                "version": replacement.version,
+                "workspace_id": replacement.workspace_id,
+                "sheep_id": replacement.sheep_id,
+                "rule_count": replacement.rules.len(),
+                "confirmed_by": replacement.confirmed_by,
+                "display_nonce": "confirmed-by-second-coordinator"
+            }),
+            correlation_id: None,
+            occurred_at_ms: now.as_millis() as i64,
+        })
+        .unwrap();
+
+    let now = old.now();
+    assert!(!old.ensure_action_policy_current(now).unwrap());
+    assert!(!old.action_policy_active);
 }
 
 #[test]
@@ -621,8 +686,21 @@ fn latest_confirmation_after_more_than_two_hundred_events_blocks_policy_rollback
 
     let mut newer_policy = first_policy;
     newer_policy.version = "policy-mediation-2".into();
-    display_and_confirm(&mut coordinator, &newer_policy);
     drop(coordinator);
+
+    let replacement_state = Arc::new(Mutex::new(FakeState {
+        ready: true,
+        ..FakeState::default()
+    }));
+    let mut replacement_coordinator = open_mediating(
+        directory.path(),
+        session,
+        replacement_state,
+        Some(newer_policy.clone()),
+        Store::open(directory.path().join("state.sqlite3")).unwrap(),
+    );
+    display_and_confirm(&mut replacement_coordinator, &newer_policy);
+    drop(replacement_coordinator);
 
     let state = Arc::new(Mutex::new(FakeState {
         ready: true,

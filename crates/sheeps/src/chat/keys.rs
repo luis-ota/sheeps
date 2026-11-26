@@ -14,6 +14,7 @@ pub enum Mode {
     Help,
     Queue,
     Diag,
+    PolicyReview,
 }
 
 /// Resolved UI action. It carries no domain payload.
@@ -67,10 +68,12 @@ fn shift(key: &KeyEvent) -> bool {
 /// Translates one key in the current region.
 pub fn map_key(mode: Mode, key: KeyEvent) -> UiAction {
     match mode {
-        Mode::Palette | Mode::Help | Mode::Queue | Mode::Diag => match key.code {
-            KeyCode::Esc => UiAction::CloseOverlay,
-            _ => UiAction::Ignore,
-        },
+        Mode::Palette | Mode::Help | Mode::Queue | Mode::Diag | Mode::PolicyReview => {
+            match key.code {
+                KeyCode::Esc => UiAction::CloseOverlay,
+                _ => UiAction::Ignore,
+            }
+        }
         Mode::Gate => match key.code {
             KeyCode::Char(character) => match character.to_ascii_lowercase() {
                 'a' => UiAction::ApproveOnce,

@@ -1,0 +1,9 @@
+error[E0451]: fields `fingerprint` and `nonce` of struct `PolicyEvidence` are private
+ --> tests/compile_fail/policy_evidence_private.rs:5:9
+  |
+4 |     let _forged = PolicyEvidence {
+  |                   -------------- in this type
+5 |         fingerprint: "policy-hash".to_owned(),
+  |         ^^^^^^^^^^^ private field
+6 |         nonce: "display-nonce".to_owned(),
+  |         ^^^^^ private field

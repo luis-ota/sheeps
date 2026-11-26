@@ -51,8 +51,6 @@ pub struct ChatOptions {
     pub plain: bool,
     /// Operator-authored allowlist. Absent means no action mediation at all.
     pub action_policy: Option<ActionPolicy>,
-    /// Confirm the loaded policy revision and exit without opening the TUI.
-    pub confirm_action_policy: bool,
 }
 
 /// Result of a composer submission.
@@ -112,7 +110,7 @@ pub struct ChatCoordinator {
     /// it without reloading the file. It never enables behavior on its own.
     action_policy: Option<ActionPolicy>,
     action_policy_active: bool,
-    pending_action_policy_confirmation: Option<(String, String)>,
+    pending_action_policy_confirmation: Option<(String, String, bool, Option<i64>)>,
     session: SessionId,
     notice: Option<String>,
     waiting_notified: HashSet<TurnId>,

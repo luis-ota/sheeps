@@ -18,6 +18,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use sheeps_core::chat::SessionId;
 
 use crate::gate::{GateView, RenderCapability, gate_command_lines};
+use crate::policy::{PolicyRenderCapability, PolicyReview, policy_review_lines};
 
 fn accent(plain: bool, color: Color) -> Style {
     if plain {
@@ -96,6 +97,42 @@ pub fn render_gate(
     })
 }
 
+/// Draws every policy field covered by the review and issues a sealed proof
+/// only if no line was clipped. The caller must additionally mark the proof in
+/// its trusted TUI/store path before accepting confirmation.
+pub fn render_policy_review(
+    frame: &mut ratatui::Frame<'_>,
+    area: ratatui::layout::Rect,
+    review: &PolicyReview,
+    _plain: bool,
+) -> Option<PolicyRenderCapability> {
+    let lines = policy_review_lines(review);
+    let title = " action policy review · human confirmation required ";
+    let rendered = lines
+        .iter()
+        .map(|line| Line::from(line.as_str()))
+        .collect::<Vec<_>>();
+    frame.render_widget(
+        Paragraph::new(rendered).block(
+            Block::bordered()
+                .title(title)
+                .border_type(BorderType::Thick),
+        ),
+        area,
+    );
+    let inner_width = usize::from(area.width.saturating_sub(2));
+    let inner_height = usize::from(area.height.saturating_sub(2));
+    let fits = lines.len() <= inner_height
+        && lines.iter().all(|line| {
+            !line.chars().any(|character| character.is_control())
+                && Line::from(line.as_str()).width() <= inner_width
+        });
+    fits.then(|| PolicyRenderCapability {
+        fingerprint: review.fingerprint.clone(),
+        nonce: review.nonce.clone(),
+    })
+}
+
 #[cfg(all(test, feature = "render"))]
 mod tests {
     use super::*;
@@ -105,6 +142,17 @@ mod tests {
     use sheeps_core::chat::{ActionCommand, ActionKind, ChatApprovalId, RiskClass};
     use sheeps_core::time::Timestamp;
     use ulid::Ulid;
+
+    fn policy_review() -> PolicyReview {
+        PolicyReview {
+            workspace_id: "flock_test".into(),
+            sheep_id: "mimosa".into(),
+            version: "v7".into(),
+            fingerprint: "hash_policy".into(),
+            rules: vec!["exec [\"/usr/bin/ls\", \"-a\"]".into()],
+            nonce: "nonce_policy".into(),
+        }
+    }
 
     fn gate(nonce: &str) -> GateView {
         let mut command = ActionCommand::new(
@@ -198,6 +246,47 @@ mod tests {
                 "a covered line that does not fit must leave no evidence"
             );
         }
+    }
+
+    #[test]
+    fn complete_policy_review_render_is_the_only_capability_source() {
+        let review = policy_review();
+        let backend = TestBackend::new(120, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut evidence = None;
+        terminal
+            .draw(|frame| {
+                evidence = render_policy_review(frame, frame.area(), &review, true)
+                    .map(PolicyRenderCapability::into_evidence);
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("Fingerprint: hash_policy"));
+        assert!(text.contains("/usr/bin/ls"));
+        assert!(text.contains("Nonce: nonce_policy"));
+        let evidence = evidence.expect("complete trusted render issues policy evidence");
+        assert_eq!(evidence.fingerprint(), "hash_policy");
+        assert_eq!(evidence.nonce(), "nonce_policy");
+    }
+
+    #[test]
+    fn clipped_policy_review_issues_no_capability() {
+        let review = policy_review();
+        let backend = TestBackend::new(30, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut evidence = None;
+        terminal
+            .draw(|frame| {
+                evidence = render_policy_review(frame, frame.area(), &review, true);
+            })
+            .unwrap();
+        assert!(evidence.is_none());
     }
 
     #[test]

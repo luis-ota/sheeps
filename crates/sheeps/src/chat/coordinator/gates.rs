@@ -13,6 +13,10 @@ use super::ChatCoordinator;
 impl ChatCoordinator {
     /// Decides only the gate whose exact command was proven visible.
     pub fn decide(&mut self, key: DecisionKey, evidence: &CommandEvidence) -> Result<(), String> {
+        let policy_check_at = self.now();
+        if !self.ensure_action_policy_current(policy_check_at)? {
+            return Err("action policy changed; pending gates were superseded".to_owned());
+        }
         let Some(gate) = self
             .store
             .visible_chat_gate(self.session)

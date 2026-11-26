@@ -99,7 +99,6 @@ async fn main() -> ExitCode {
             adapter,
             plain,
             action_policy,
-            confirm_action_policy,
             command,
         }) => {
             let cwd = match cwd {
@@ -154,7 +153,6 @@ async fn main() -> ExitCode {
                 session,
                 plain,
                 action_policy,
-                confirm_action_policy,
             };
             let run = tokio::task::spawn_blocking(move || chat::run(options)).await;
             match run {
