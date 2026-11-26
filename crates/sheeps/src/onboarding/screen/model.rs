@@ -787,12 +787,16 @@ impl Screen {
         self.ctx.draft.bots_asked
     }
 
-    /// Persists the draft with the single onboarding state of this stage.
+    /// Persists the draft with the single onboarding state of this stage. A
+    /// failed save is shown as a problem line, never dropped silently.
     pub(super) fn save_draft(&mut self) {
         if self.stage != Stage::Failed {
             self.ctx.draft.state = Some(self.stage.state());
         }
-        let _ = self.ctx.save_draft();
+        if let Err(error) = self.ctx.save_draft() {
+            self.problem = Some(format!("! {error}"));
+            self.needs_redraw = true;
+        }
     }
 
     pub(super) fn seed_conversation(&mut self) {

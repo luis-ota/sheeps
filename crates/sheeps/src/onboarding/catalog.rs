@@ -26,8 +26,6 @@ pub(crate) struct EngineModels {
     pub models: Vec<String>,
     /// Local files that contributed evidence.
     pub sources: Vec<String>,
-    /// Lowercase, non-secret warnings.
-    pub warnings: Vec<String>,
 }
 
 impl EngineModels {
@@ -38,7 +36,6 @@ impl EngineModels {
             configured_model: None,
             models: Vec::new(),
             sources: Vec::new(),
-            warnings: Vec::new(),
         }
     }
 

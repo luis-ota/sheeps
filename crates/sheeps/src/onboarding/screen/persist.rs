@@ -308,15 +308,30 @@ impl Context {
             bots_talk: proposal.bots_talk,
             updated_at: Some(now()),
         });
-        if self.existing.is_some() {
+        // The draft records the confirmed state before the authoritative write.
+        // A crash between the two leaves `Done` without a confirmed config, which
+        // `Screen::new` already resumes at the card. A failed save stops here.
+        let previous = self.draft.state;
+        self.draft.state = Some(OnboardingState::Done);
+        if let Err(error) = self.save_draft() {
+            self.draft.state = previous;
+            return Err(error);
+        }
+        let written = if self.existing.is_some() {
             write::write_config(&self.config_path, &config, true)
         } else {
             write::write_new_config(&self.config_path, &config)
+        };
+        if let Err(error) = written {
+            let failure = format!("could not write {}: {error}", self.config_path.display());
+            self.draft.state = previous;
+            return match self.save_draft() {
+                Ok(()) => Err(failure),
+                Err(restore) => Err(format!("{failure}; {restore}")),
+            };
         }
-        .map_err(|error| format!("could not write {}: {error}", self.config_path.display()))?;
         self.existing = Some(config);
-        self.draft.state = Some(OnboardingState::Done);
-        self.save_draft()
+        Ok(())
     }
 }
 
@@ -383,36 +398,41 @@ fn validate_against_environment(
     Ok(())
 }
 
+/// Whether `model` belongs to `engine`. A model id is only evidence for the
+/// engine that owns it: a bento plan of another CLI never validates a sheep
+/// that runs `engine`, even when the id text is identical.
 fn model_known(
     engine: &str,
     model: &str,
     catalogs: &BTreeMap<String, EngineModels>,
     existing: Option<&SheepsConfig>,
 ) -> bool {
-    catalogs
+    let observed = catalogs
         .get(engine)
-        .is_some_and(|models| models.models.iter().any(|item| item == model))
-        || existing
-            .and_then(|config| config.bento.as_ref())
-            .and_then(|bento| bento.models.as_ref())
-            .is_some_and(|plan| {
-                [
-                    plan.simple.as_deref(),
-                    plan.medium.as_deref(),
-                    plan.complex.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|item| item == model)
-            })
-        || existing
-            .and_then(|config| config.setup.as_ref())
-            .is_some_and(|setup| {
-                setup
-                    .sheep
-                    .iter()
-                    .any(|sheep| sheep.cli == engine && sheep.model.as_deref() == Some(model))
-            })
+        .is_some_and(|models| models.models.iter().any(|item| item == model));
+    let bento_plan = existing
+        .and_then(|config| config.bento.as_ref())
+        .filter(|bento| bento.engine == engine)
+        .and_then(|bento| bento.models.as_ref())
+        .is_some_and(|plan| {
+            [
+                plan.simple.as_deref(),
+                plan.medium.as_deref(),
+                plan.complex.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|item| item == model)
+        });
+    let setup_sheep = existing
+        .and_then(|config| config.setup.as_ref())
+        .is_some_and(|setup| {
+            setup
+                .sheep
+                .iter()
+                .any(|sheep| sheep.cli == engine && sheep.model.as_deref() == Some(model))
+        });
+    observed || bento_plan || setup_sheep
 }
 
 impl Context {
@@ -741,6 +761,46 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    /// Regression: a model id validates a sheep only for the engine that owns it.
+    #[test]
+    fn model_known_is_scoped_to_the_engine_that_owns_the_model() {
+        let mut claude = EngineModels::new("claude");
+        claude.add_model("claude-sonnet-model");
+        let mut catalogs = BTreeMap::new();
+        catalogs.insert("claude".to_owned(), claude);
+        assert!(model_known(
+            "claude",
+            "claude-sonnet-model",
+            &catalogs,
+            None
+        ));
+        assert!(!model_known(
+            "opencode",
+            "claude-sonnet-model",
+            &catalogs,
+            None
+        ));
+
+        let plan = ModelPlan::uniform(Some("provider/model".to_owned()));
+        let existing = SheepsConfig {
+            bento: Some(BentoConfig::f0("opencode").with_models(&plan)),
+            ..SheepsConfig::default()
+        };
+        let empty = BTreeMap::new();
+        assert!(model_known(
+            "opencode",
+            "provider/model",
+            &empty,
+            Some(&existing)
+        ));
+        assert!(!model_known(
+            "claude",
+            "provider/model",
+            &empty,
+            Some(&existing)
+        ));
     }
 
     #[test]

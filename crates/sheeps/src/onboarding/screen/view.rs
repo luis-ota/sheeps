@@ -154,6 +154,7 @@ fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
         Stage::Proposal => vec![
             ("[a] create", Some(Action::ProposalCreate)),
             ("[e] adjust", Some(Action::ProposalAdjust)),
+            ("[m] model", None),
             ("[d] start over", Some(Action::ProposalRestart)),
             ("esc defer", Some(Action::Defer)),
         ],

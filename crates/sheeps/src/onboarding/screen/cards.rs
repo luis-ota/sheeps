@@ -9,7 +9,7 @@ use super::view::wrap;
 use crate::tui::theme::Palette;
 
 /// Height of the confirmation card, used by the card itself and by the layout.
-pub(super) const CONFIRM_CARD_HEIGHT: u16 = 8;
+pub(super) const CONFIRM_CARD_HEIGHT: u16 = 9;
 
 /// Height of the suggestion card for a given number of sheep.
 pub(super) fn proposal_height(sheep: usize) -> u16 {
@@ -206,6 +206,18 @@ pub(super) fn confirm_card(
         .collect::<Vec<_>>()
         .join(" · ");
     canvas.put(x + 2, row, &sheep, panel_text(palette));
+    row += 1;
+    canvas.put(
+        x + 2,
+        row,
+        &format!(
+            "write fence  {} of {} sheep · max {}",
+            proposal.write_sheep(),
+            proposal.sheep.len(),
+            sheeps_core::proposal::MAX_WRITE_SHEEP
+        ),
+        panel_text(palette),
+    );
     row += 1;
     let brains = proposal
         .sheep

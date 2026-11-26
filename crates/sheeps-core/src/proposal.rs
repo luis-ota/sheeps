@@ -23,6 +23,9 @@ pub const SETUP_TEMPLATES: &[&str] = &[
     "incident",
 ];
 
+/// The built-in channel every team has. A work channel may never take its name,
+/// neither by suggestion, by `add` nor by `rename`.
+pub const FLOCK_CHANNEL: &str = "flock";
 /// At most three work channels in a suggestion (`#flock` is built in and is
 /// not part of the draft).
 pub const MAX_CHANNELS: usize = 3;
@@ -212,6 +215,11 @@ impl SetupProposal {
         for (index, channel) in self.channels.iter().enumerate() {
             if !is_channel_slug(channel) {
                 return Err(format!("`{channel}` is not a channel name"));
+            }
+            if channel == FLOCK_CHANNEL {
+                return Err(format!(
+                    "#{FLOCK_CHANNEL} is reserved for the built-in channel"
+                ));
             }
             if self.channels[..index].contains(channel) {
                 return Err(format!("#{channel} appears twice in the draft"));
@@ -609,6 +617,38 @@ mod tests {
             "opencode",
             Some("provider/model"),
         )
+    }
+
+    /// Regression: `#flock` is built in. No add, rename or workspace rename may
+    /// create a second channel with that name, and a refused edit changes nothing.
+    #[test]
+    fn flock_is_reserved_for_add_and_rename() {
+        let mut dirty = draft(Some(GitState::Dirty));
+        let before = dirty.clone();
+        assert!(
+            dirty
+                .apply(&Adjustment::AddChannel("flock".to_owned()))
+                .is_err()
+        );
+        assert!(
+            dirty
+                .apply(&Adjustment::RenameChannel {
+                    from: "reviews".to_owned(),
+                    to: "#flock".to_owned(),
+                })
+                .is_err()
+        );
+        assert!(
+            dirty
+                .apply(&Adjustment::RenameWorkspace("flock".to_owned()))
+                .is_err()
+        );
+        assert_eq!(dirty, before);
+        assert!(
+            dirty
+                .apply(&Adjustment::AddChannel("ops".to_owned()))
+                .is_ok()
+        );
     }
 
     #[test]

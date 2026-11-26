@@ -86,6 +86,7 @@ impl Screen {
                 KeyCode::Tab => self.focus_next_sheep(1),
                 KeyCode::BackTab => self.focus_next_sheep(-1),
                 KeyCode::Char('c') => self.edit_sheep(self.sheep_question),
+                KeyCode::Char('m') => self.edit_sheep_model(self.sheep_question),
                 KeyCode::Char('k') => {
                     self.picker = Some(Picker::new(PickerKind::SheepChannel(self.sheep_question)));
                     self.needs_redraw = true;
