@@ -12,6 +12,13 @@ or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
   profile, and a tab opened later inherits it without another handoff. A test
   opens a second tab and shows it is authenticated while its read is gated as
   `a2`.
+- **F1 residual (medium) — the profile mark is in memory and is not a real
+  profile boundary.** Authentication is a `BTreeSet<ProfileId>` in this
+  process: it is lost on restart, a persistent profile that outlives the
+  process comes back unauthenticated, and the mark does not isolate profiles
+  that share one browser or profile directory. It is only as strong as the
+  deployment's real browser/profile separation, which this crate still does not
+  enforce.
 - **F2 (high) — credential rejection is heuristic.** `browser.act` refuses
   `fill`/`type` only when the reference/role/name matches a short hint list or
   the value is 6–8 digits. A password typed into a generically named field, a
@@ -22,23 +29,29 @@ or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
   its `key`, and `fill`/`type` show only a truncated value digest, so the human
   cannot verify the exact keystroke or value. A redacted but reversible preview
   (or operator-side entry) is required.
-- **F4 (high) — scroll/hover failures are not ambiguous.** Both are
+- **F4 (low) — scroll/hover failures are not ambiguous.** Both are
   non-idempotent page effects, but a post-send adapter failure returns a plain
   error and does not mark the tab `unknown`; it should be
   `E_UNKNOWN_RESULT` like `act`.
 - **F5 (medium) — `fec0::/10` is treated as public.** Deprecated IPv6
   site-local addresses are absent from `classify_v6`, so they pass the public
   check. They must be classified private and covered by a test.
-- **F7 (high) — `capture_network` has no local denylist.** The gateway returns
-  Browse-provided text and trusts adapter-declared redactions; it does not
-  itself deny `Authorization`, `Cookie`, `Set-Cookie`, bearer tokens, or query
-  secrets. Capture stays default-deny until the gateway applies its own
-  allowlist/redaction.
-- **F8 (medium) — DNS answers are unbounded.** `SystemResolver` collects every
+- **F6 (low) — an `open` URL reaches the CLI argv.** The diagnostic CLI wire
+  passes the URL as a process argument, so a query token in the URL is visible
+  to local users through the process list. The CLI is diagnostic only; product
+  traffic uses the MCP wire, which does not put the URL in argv. Do not enable
+  the CLI path beyond diagnostics until this is fixed or token-bearing URLs are
+  refused.
+- **F7 (medium) — `capture_network` has no local denylist.** The gateway
+  returns Browse-provided text and trusts adapter-declared redactions; it does
+  not itself deny `Authorization`, `Cookie`, `Set-Cookie`, bearer tokens, or
+  query secrets. Capture is disabled by coordinator policy until fixed, and the
+  gateway still needs its own allowlist/redaction before it is enabled.
+- **F8 (low) — DNS answers are unbounded.** `SystemResolver` collects every
   A/AAAA answer without a cap, and validation walks all of them, so a hostile
   resolver can force large allocations and long classification. A hard answer
   cap must fail closed.
-- **F9 (high) — `end_run` deletes by run id across bots.** It closes only the
+- **F9 (medium) — `end_run` deletes by run id across bots.** It closes only the
   caller bot's tabs, but approvals, artifacts, and the ephemeral profile are
   keyed and deleted by `run` alone. A mismatched `(bot, run)` can delete another
   bot's run state; cleanup must verify ownership and key every store by
@@ -51,9 +64,10 @@ or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
 ## Production labeling
 
 - The merge is **not production**: no composition-root wiring, no real Browse
-  end-to-end validation, and the F2–F10 gaps above. Do not enable it for a real
-  sheep or label the release production until those are closed and this file is
-  updated.
+  end-to-end validation, and the open gaps above (F1 residual, F2–F10). F2 and
+  F3 are high; F1 residual, F5, F7, F9, and F10 are medium; F4, F6, and F8 are
+  low. Do not enable it for a real sheep or label the release production until
+  the high/medium gaps are closed and this file is updated.
 
 ## Network egress
 
@@ -70,7 +84,7 @@ or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
   not isolated by this crate**: a page can still fetch a private address from
   the browser. The deployment must force Chrome through a proxy or a network
   namespace that applies the same allowlist. Until that exists, network and
-  console capture stay default-deny in every grant.
+  console capture are disabled by coordinator policy until fixed.
 - A cross-origin redirect is refused when the landing page is observed, but
   Browse may already have fetched one or more intermediate hops (and sent
   cookies to them) before the gateway sees the result. Redirect chains are
@@ -142,7 +156,8 @@ or supplies `ProfileFiles`. F0/F1 are partial and the gaps below are open.
   verified end-to-end. F0 and F1 are partial: the catalog, typed requests,
   policy checks, and offline tests exist, while the real Browse wire, its group
   close, and its cancel/handoff primitives are unverified. Network, console and
-  recording support are unverified and stay default-deny in any grant.
+  recording support are unverified and are disabled by coordinator policy until
+  fixed.
 - Page metadata (URL, title, digest, text, artifacts) requires the provider
   clearance to cover the profile class for every tool that returns it, not only
   bulk reads; there is no partial redaction mode.

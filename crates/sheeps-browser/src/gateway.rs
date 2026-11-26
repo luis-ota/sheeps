@@ -9,9 +9,9 @@
 //! The catalog, authorization matrix, and offline tests exist; the real Browse
 //! wire and its group close, cancel, and handoff contracts are not verified
 //! end-to-end. Network capture, console capture, and recording are implemented
-//! but have not been validated against a real Browse; they stay default-deny in
-//! any grant. There is no `SessionGrant` type, no atomic audit commit, and no
-//! enforced browser-profile isolation. See `GAPS.md`.
+//! but have not been validated against a real Browse; they are disabled by
+//! coordinator policy until fixed. There is no `SessionGrant` type, no atomic
+//! audit commit, and no enforced browser-profile isolation. See `GAPS.md`.
 
 mod clocks;
 mod guard;

@@ -3,7 +3,15 @@
 //! **Status: not production and not wired.** `crates/sheeps` never constructs a
 //! [`gateway::BrowserGateway`], so this crate is not part of the running
 //! composition root. The merge must not be labeled production; see the
-//! severity register (F2–F10) in `GAPS.md`.
+//! severity register (F1 residual, F2–F10) in `GAPS.md`.
+//!
+//! The CLI adapter is diagnostic only: its argv carries the `open` URL, so a
+//! query token can be visible in the process list (F6). Product traffic uses
+//! the MCP wire.
+//!
+//! Handoff authentication is per profile but kept in memory: it is lost on
+//! restart, a persistent profile comes back unauthenticated, and it does not
+//! isolate profiles that share one browser (F1 residual).
 //!
 //! The crate owns the browser slice of the coordinator:
 //!

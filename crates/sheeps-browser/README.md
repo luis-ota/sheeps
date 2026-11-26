@@ -2,8 +2,8 @@
 
 > **Status: not production.** This merge must not be deployed or enabled for
 > real sheep. The crate is **not wired into the composition root** (`crates/sheeps`
-> never constructs a `BrowserGateway`), F0/F1 are only partial, and the
-> high-severity gaps in `GAPS.md` (F2–F10) are open.
+> never constructs a `BrowserGateway`), F0/F1 are only partial, and the gaps in `GAPS.md` (F1
+> residual and F2–F10, with F2/F3 high) remain open.
 
 Browse is the only browser backend for Sheeps sheep, and **no sheep talks to
 Browse directly**. This crate is the browser slice of the coordinator's
@@ -50,7 +50,9 @@ or acts on a tab whose state is not known to be safe. A completed handoff marks
 the **profile** `authenticated`, so every tab of that browser profile — including
 ones opened later — is treated as `restricted` for class and clearance, even if
 the profile had a lower class. A new tab inherits the mark without another
-handoff.
+handoff. The mark is in memory: it is lost on restart, a persistent profile
+comes back unauthenticated, and it does not create real isolation between
+profiles sharing one browser (F1 residual).
 
 Every gated content tool (`read`, `find`, `screenshot`, `wait`, capture,
 `upload`, `record`) re-checks the live page digest before it runs, so an
@@ -96,7 +98,9 @@ a retry of a gated `open` never opens a second tab from cache.
 - `adapter::cli::CliBrowseAdapter` is the diagnostic fallback through an
   injected `CommandRunner`; tests never spawn Browse. Because its arguments are
   argv-visible, it refuses value-bearing tools (`fill`, `type`, `press`,
-  `select`, `drag`, `upload`); those exist only on the MCP wire.
+  `select`, `drag`, `upload`); those exist only on the MCP wire. The `open` URL
+  itself still travels in argv, so a query token is visible in the process list
+  (F6); the CLI path is diagnostic only and product traffic uses MCP.
 - Both wires share one primitive table in `adapter.rs`; `eval` and the other
   forbidden primitives are absent from every public path.
 - The in-memory `adapter::fake::FakeBrowse` is compiled only under `#[cfg(test)]`.
