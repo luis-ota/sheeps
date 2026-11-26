@@ -31,6 +31,7 @@ struct PreparedSearch {
     provider: ExaRequest,
     query_hash: ContentHash,
     query_length: u32,
+    query_redactions: Vec<String>,
     cache_key: String,
     cacheable: bool,
     estimate: u64,
@@ -145,6 +146,7 @@ impl WebToolsGateway {
         draft.region = Some(principal.search.region);
         draft.query_hash = Some(prepared.query_hash);
         draft.query_length = Some(prepared.query_length);
+        draft.query_redactions = prepared.query_redactions.clone();
         draft.cost_estimated_usd_micros = prepared.estimate;
         let details = vec![
             ("query_hash".into(), prepared.query_hash.to_string()),
@@ -172,6 +174,7 @@ impl WebToolsGateway {
                 .get(&principal.workspace_id, &prepared.cache_key, now)
             {
                 draft.cache_hit = Some(CacheLayer::L1);
+                draft.request_id = entry.payload.request_id.clone();
                 draft.cost_source = CostSource::NotBilled;
                 let outcome = cached_outcome(entry, &prepared, principal, now, false);
                 return Ok((outcome, class, approved));
@@ -181,6 +184,7 @@ impl WebToolsGateway {
                 .get(&principal.workspace_id, &prepared.cache_key, now)?
             {
                 draft.cache_hit = Some(CacheLayer::L2);
+                draft.request_id = entry.payload.request_id.clone();
                 draft.cost_source = CostSource::NotBilled;
                 let outcome = cached_outcome(entry, &prepared, principal, now, false);
                 return Ok((outcome, class, approved));
@@ -251,6 +255,7 @@ impl WebToolsGateway {
                                     now,
                                 )? {
                                     draft.cache_hit = Some(CacheLayer::L3);
+                                    draft.request_id = entry.payload.request_id.clone();
                                     draft.stale = true;
                                     draft.cost_source = CostSource::NotBilled;
                                     let outcome =
@@ -278,6 +283,7 @@ impl WebToolsGateway {
                             draft.cache_hit = Some(CacheLayer::L3);
                             draft.stale = true;
                             draft.cost_source = CostSource::NotBilled;
+                            draft.request_id = entry.payload.request_id.clone();
                             let outcome = cached_outcome(entry, &prepared, principal, now, true);
                             return Ok((outcome, class, approved));
                         }
@@ -370,6 +376,11 @@ fn prepare_query(
     let query = normalize_query(&args.query)?;
     let objective = normalize_objective(args.objective.as_deref())?;
     let report = screen_query(&query, objective.as_deref())?;
+    let query_redactions = report
+        .categories
+        .iter()
+        .map(|category| (*category).to_owned())
+        .collect::<Vec<_>>();
     validate_common(
         &query,
         objective.as_deref(),
@@ -386,7 +397,7 @@ fn prepare_query(
         if hours > 720 {
             return Err(ToolError::SearchBadRequest);
         }
-        if args.search_type == SearchType::Lite && hours >= 0 {
+        if args.search_type == SearchType::Lite {
             return Err(ToolError::SearchBadRequest);
         }
     }
@@ -452,12 +463,12 @@ fn prepare_query(
         output_schema: None,
         system_prompt: None,
     };
-    let _ = report;
     Ok(PreparedSearch {
         typed: typed.clone(),
         provider,
         query_hash,
         query_length,
+        query_redactions,
         cache_key,
         cacheable: args.freshness_hours != Some(0),
         estimate: estimate_for_type(search_type),
@@ -482,12 +493,10 @@ fn prepare_deep(
         .as_deref()
         .map(normalize_prompt)
         .transpose()?;
-    let report = screen_query(&query, Some(&objective.clone().unwrap_or_default()))?;
+    let _report = screen_query(&query, Some(&objective.clone().unwrap_or_default()))?;
     if let Some(prompt) = &system_prompt {
-        let prompt_report = screen_query("", Some(prompt))?;
-        let _ = prompt_report;
+        let _prompt_report = screen_query("", Some(prompt))?;
     }
-    let _ = report;
     validate_common(
         &query,
         objective.as_deref(),
@@ -561,6 +570,7 @@ fn prepare_deep(
         provider,
         query_hash,
         query_length,
+        query_redactions: Vec::new(),
         cache_key: String::new(),
         cacheable: false,
         estimate: 12_000,

@@ -17,7 +17,7 @@ pub enum BudgetScope {
     SearchDeep,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct BudgetEntry {
     reserved: u64,
     spent: u64,
@@ -275,7 +275,7 @@ impl QuotaLedger {
         &mut self,
         principal: &Principal,
         max_jobs: u32,
-        now: Timestamp,
+        _now: Timestamp,
     ) -> ToolResult<()> {
         let run = RunKey {
             workspace: principal.workspace_id.clone(),
@@ -287,7 +287,7 @@ impl QuotaLedger {
             return Err(ToolError::Quota("crawl_jobs"));
         }
         self.jobs.insert(run, current + 1);
-        self.record_web_request(principal, 30, now)
+        Ok(())
     }
 
     /// Record a web status/cancel request without consuming pages.
