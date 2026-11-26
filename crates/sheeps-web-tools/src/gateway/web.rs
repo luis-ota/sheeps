@@ -182,6 +182,7 @@ impl WebToolsGateway {
         Ok((outcome, prepared.class, approved))
     }
 
+    #[allow(clippy::collapsible_if)]
     async fn web_read(
         &self,
         principal: &Principal,
@@ -383,6 +384,7 @@ impl WebToolsGateway {
         }))
     }
 
+    #[allow(clippy::collapsible_if)]
     async fn web_crawl_status(
         &mut self,
         principal: &Principal,

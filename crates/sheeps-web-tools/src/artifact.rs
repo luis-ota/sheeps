@@ -71,7 +71,13 @@ impl ArtifactSink for LocalArtifactStore {
         retention_days: u32,
     ) -> ToolResult<ArtifactReceipt> {
         if workspace_id.is_empty()
+            || workspace_id == "."
+            || workspace_id == ".."
+            || workspace_id.chars().any(char::is_control)
             || run_id.is_empty()
+            || run_id == "."
+            || run_id == ".."
+            || run_id.chars().any(char::is_control)
             || workspace_id.contains(['/', '\\'])
             || run_id.contains(['/', '\\'])
         {

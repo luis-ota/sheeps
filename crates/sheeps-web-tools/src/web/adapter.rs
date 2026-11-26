@@ -34,12 +34,21 @@ pub struct MapResponse {
 }
 
 /// Crawl/batch start response. The raw id stays at the adapter boundary.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct JobStart {
     /// Raw Firecrawl job id; never returned to a sheep.
     pub id: String,
     /// Initial status.
     pub status: String,
+}
+
+impl std::fmt::Debug for JobStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobStart")
+            .field("id", &"<redacted>")
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 /// Crawl/batch status response.

@@ -124,6 +124,7 @@ impl WebToolsGateway {
         }
     }
 
+    #[allow(clippy::collapsible_if)]
     async fn search_query(
         &mut self,
         principal: &Principal,
@@ -606,6 +607,7 @@ fn hash_value<T: Serialize>(value: &T) -> ToolResult<ContentHash> {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::collapsible_if)]
 fn validate_common(
     query: &str,
     _objective: Option<&str>,
@@ -747,14 +749,17 @@ fn schema_depth(value: &Value, depth: usize) -> usize {
 }
 
 fn user_identifier(principal: &Principal) -> String {
-    let hash = ContentHash::compute_bytes(
+    ContentHash::compute_bytes(
         format!(
             "{}:{}:{}",
             principal.workspace_id, principal.bot_id, principal.run_id
         )
         .as_bytes(),
-    );
-    hash.to_string()[..32].to_owned()
+    )
+    .to_string()
+    .chars()
+    .take(32)
+    .collect()
 }
 
 fn estimate_for_type(search_type: &str) -> u64 {
@@ -803,24 +808,19 @@ fn search_result(
         return None;
     }
     let parsed = Url::parse(&result.url).ok()?;
-    if !matches!(parsed.scheme(), "https" | "http") || parsed.username().is_empty() == false {
+    if !matches!(parsed.scheme(), "https" | "http") || !parsed.username().is_empty() {
         return None;
     }
-    let mut truncated = false;
     let highlights = result
         .highlights
         .iter()
         .take(10)
         .map(|highlight| {
             let clean = sanitize_text(highlight);
-            if clean.len() > max_chars as usize {
-                truncated = true;
-            }
             truncate_utf8(&clean, max_chars as usize).to_owned()
         })
         .filter(|highlight| !highlight.is_empty())
         .collect();
-    let _ = truncated;
     Some(SearchResult {
         title: result
             .title

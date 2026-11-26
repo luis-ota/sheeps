@@ -9,9 +9,9 @@ use sheeps_core::time::Timestamp;
 
 use crate::artifact::ArtifactReceipt;
 pub use crate::authorization::ToolCall;
-use crate::authorization::{ApprovalRequest, ContentTaint, SearchRegion};
+use crate::authorization::{ApprovalRequest, SearchRegion};
 use crate::class::DataClass;
-use crate::class::{ApprovalClass, SearchTool, WebTool};
+use crate::class::{SearchTool, WebTool};
 use crate::error::{ToolError, ToolResult};
 
 /// Exa search mode exposed by `search.query`.
@@ -178,15 +178,23 @@ fn default_deep_type() -> DeepSearchType {
 pub struct EmptyArgs {}
 
 /// Arguments for `web.read`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebReadArgs {
     /// Absolute public HTTP(S) URL.
     pub url: String,
 }
 
+impl fmt::Debug for WebReadArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebReadArgs")
+            .field("url", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Arguments for `web.find_links`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebFindLinksArgs {
     /// Absolute public HTTP(S) entry URL.
@@ -196,20 +204,37 @@ pub struct WebFindLinksArgs {
     pub limit: u16,
 }
 
+impl fmt::Debug for WebFindLinksArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebFindLinksArgs")
+            .field("url", &"<redacted>")
+            .field("limit", &self.limit)
+            .finish()
+    }
+}
+
 fn default_link_limit() -> u16 {
     100
 }
 
 /// Arguments for `web.batch`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebBatchArgs {
     /// Explicit public URL list, 1–50.
     pub urls: Vec<String>,
 }
 
+impl fmt::Debug for WebBatchArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebBatchArgs")
+            .field("url_count", &self.urls.len())
+            .finish()
+    }
+}
+
 /// Arguments for `web.crawl.start`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebCrawlStartArgs {
     /// Absolute public HTTP(S) entry URL.
@@ -226,6 +251,16 @@ pub struct WebCrawlStartArgs {
     /// Optional path denylist.
     #[serde(default)]
     pub exclude_paths: Vec<String>,
+}
+
+impl fmt::Debug for WebCrawlStartArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebCrawlStartArgs")
+            .field("url", &"<redacted>")
+            .field("limit", &self.limit)
+            .field("max_depth", &self.max_depth)
+            .finish()
+    }
 }
 
 fn default_crawl_pages() -> u16 {
@@ -632,16 +667,6 @@ impl ToolOutcome {
     pub const fn needs_approval(&self) -> bool {
         matches!(self, Self::NeedsApproval(_))
     }
-}
-
-/// Internal marker used when validating search provenance.
-pub(crate) fn taint_allows_search(taint: ContentTaint) -> bool {
-    !matches!(taint, ContentTaint::Authenticated)
-}
-
-/// Internal helper for class checks.
-pub(crate) fn class_allows(class: ApprovalClass, ceiling: ApprovalClass) -> bool {
-    class.fits(ceiling)
 }
 
 #[cfg(test)]

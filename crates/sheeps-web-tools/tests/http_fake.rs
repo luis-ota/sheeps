@@ -79,6 +79,12 @@ impl FixedClock {
     }
 }
 
+impl Default for FixedClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         Timestamp::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))

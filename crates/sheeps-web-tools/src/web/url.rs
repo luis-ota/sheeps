@@ -10,7 +10,7 @@ use crate::authorization::WebGrant;
 use crate::error::{ToolError, ToolResult};
 
 /// Canonical public URL with separate origin and digest fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PublicUrl {
     /// Canonical URL without a fragment.
     pub text: String,
@@ -22,6 +22,16 @@ pub struct PublicUrl {
     pub path: String,
     /// SHA-256 of the canonical URL.
     pub digest: ContentHash,
+}
+
+impl std::fmt::Debug for PublicUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PublicUrl")
+            .field("origin", &self.origin)
+            .field("path", &self.path)
+            .field("digest", &self.digest)
+            .finish()
+    }
 }
 
 /// Resolves a hostname to every address that must be classified.
@@ -37,12 +47,11 @@ pub struct SystemResolver;
 #[async_trait]
 impl AddressResolver for SystemResolver {
     async fn resolve(&self, host: &str, port: u16) -> ToolResult<Vec<IpAddr>> {
-        let addresses = tokio::net::lookup_host((host, port))
+        Ok(tokio::net::lookup_host((host, port))
             .await
             .map_err(|_| ToolError::DnsDenied)?
             .map(|address| address.ip())
-            .collect::<Vec<_>>();
-        Ok(addresses)
+            .collect())
     }
 }
 
