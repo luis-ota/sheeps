@@ -32,7 +32,7 @@ use sheeps_core::time::Timestamp;
 
 use crate::artifact::LocalArtifactStore;
 use crate::audit::{AuditEvent, AuditLedger, AuditSink, SqliteAuditLedger};
-use crate::authorization::{Principal, SearchRegion, WebGrant};
+use crate::authorization::{ContentTaint, Principal, SearchRegion, WebGrant};
 use crate::egress::{Dialer, EgressProxy, OriginAllowlist, TcpDialer};
 use crate::error::{ToolError, ToolResult};
 use crate::gateway::{WebToolsGateway, WebToolsLimits};
@@ -572,6 +572,25 @@ fn same_web_grant(left: &WebGrant, right: &WebGrant) -> bool {
         && left.version == right.version
 }
 
+/// Explicit stable names for enums without an `as_str` helper. These labels
+/// are part of the v2 binding format and never change.
+const fn taint_name(taint: ContentTaint) -> &'static str {
+    match taint {
+        ContentTaint::Public => "public",
+        ContentTaint::PublicUntrusted => "public-untrusted",
+        ContentTaint::Authenticated => "authenticated",
+    }
+}
+
+const fn data_class_name(class: crate::class::DataClass) -> &'static str {
+    match class {
+        crate::class::DataClass::Public => "public",
+        crate::class::DataClass::Internal => "internal",
+        crate::class::DataClass::Confidential => "confidential",
+        crate::class::DataClass::Restricted => "restricted",
+    }
+}
+
 /// Stable digest the egress-cell proof must carry for this exact caller: the
 /// bot, run and workspace identity, both taints, and both effective grants.
 /// Every field is encoded explicitly; no serializer or fallback constant runs.
@@ -583,13 +602,16 @@ pub fn execution_binding_digest(principal: &Principal) -> ContentHash {
         .text("bot_id", &principal.bot_id.to_string())
         .text("run_id", &principal.run_id.to_string())
         .text("workspace_id", &principal.workspace_id)
-        .text("web_taint", &format!("{:?}", principal.web_taint))
-        .text("search_taint", &format!("{:?}", principal.search_taint))
+        .text("web_taint", taint_name(principal.web_taint))
+        .text("search_taint", taint_name(principal.search_taint))
         .list(
             "web.tools",
-            web.tools.iter().map(|tool| format!("{tool:?}")).collect(),
+            web.tools
+                .iter()
+                .map(|tool| tool.as_str().to_owned())
+                .collect(),
         )
-        .text("web.max_class", &format!("{:?}", web.max_class))
+        .text("web.max_class", web.max_class.as_str())
         .list("web.origins", web.origins.iter().cloned().collect())
         .text("web.allow_http", &web.allow_http.to_string())
         .text("web.max_pages_per_run", &web.max_pages_per_run.to_string())
@@ -611,12 +633,12 @@ pub fn execution_binding_digest(principal: &Principal) -> ContentHash {
             search
                 .tools
                 .iter()
-                .map(|tool| format!("{tool:?}"))
+                .map(|tool| tool.as_str().to_owned())
                 .collect(),
         )
-        .text("search.max_class", &format!("{:?}", search.max_class))
-        .text("search.region", &format!("{:?}", search.region))
-        .text("search.data_class", &format!("{:?}", search.data_class))
+        .text("search.max_class", search.max_class.as_str())
+        .text("search.region", search.region.as_str())
+        .text("search.data_class", data_class_name(search.data_class))
         .text(
             "search.run_budget_micros",
             &search.run_budget_micros.to_string(),

@@ -521,7 +521,7 @@ here.
 | `artifacts` | `LocalArtifactStore` on a private root | `E_ARTIFACT` |
 | `resolver` | `SystemResolver` | `E_INVALID_REQUEST` |
 | `notifier` | operator's durable idempotent sink | `E_NOTIFICATION` |
-| `egress_verifier` | `ProxyEgressVerifier` (or operator verifier) | `E_WEB_CELL` |
+| `egress_verifier` | `ProxyEgressVerifier` by default (injection seam only in test builds) | none; live proxy verified on every web dispatch |
 | `proof` | `EgressProof` with loopback proxy, cell, allowlist, and execution-binding digests | `E_WEB_CELL` |
 | `grant` | effective run `WebGrant` | `E_EGRESS_DENIED` |
 | `principal` | exact bot/run/workspace, web and search taints, and effective web and search grants for this execution | `E_SCOPE` |
