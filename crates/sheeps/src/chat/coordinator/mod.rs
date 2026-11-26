@@ -484,9 +484,16 @@ impl ChatCoordinator {
     }
 
     /// Snapshot for the TUI. A read failure is an explicit error.
+    ///
+    /// For the displayed gate the coordinator ensures a display nonce exists
+    /// and puts that same nonce in the view model. The nonce is minted once per
+    /// pending gate and stays stable across refreshes, so evidence drawn under
+    /// it remains valid until the gate is decided. The TUI render path binds
+    /// the nonce into the evidence and marks the gate displayed in the store;
+    /// only then will a decision be accepted.
     pub fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
         let now = self.now();
-        build_snapshot(
+        let mut snapshot = build_snapshot(
             &mut self.store,
             self.session,
             now,
@@ -497,7 +504,20 @@ impl ChatCoordinator {
                 role: &self.role,
             },
         )
-        .map_err(|error| format!("view: {error}"))
+        .map_err(|error| format!("view: {error}"))?;
+        if let Some(gate) = &mut snapshot.active.gate {
+            let candidate = ulid::Ulid::new().to_string();
+            self.store
+                .issue_gate_display(gate.id, &candidate)
+                .map_err(|error| format!("gate nonce: {error}"))?;
+            let issued = self
+                .store
+                .gate_display_nonce(gate.id)
+                .map_err(|error| format!("gate nonce: {error}"))?
+                .ok_or_else(|| "gate has no display nonce".to_owned())?;
+            gate.nonce = issued;
+        }
+        Ok(snapshot)
     }
 
     /// Latest timeline page, to load older messages.

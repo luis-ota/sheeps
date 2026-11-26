@@ -485,6 +485,14 @@ fn draw_frame<B: ratatui::backend::Backend>(
     app: &mut App,
 ) -> Result<(), String> {
     let ui = app.ui_state();
+    // The gate id/nonce come from the coordinator-issued snapshot. Only this
+    // in-process TUI draw path may mark a gate displayed in the store; a draw
+    // made elsewhere (e.g. a TestBackend) never reaches this call.
+    let displayed = app
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.active.gate.as_ref())
+        .map(|gate| gate.id);
     let mut visible_gate = None;
     terminal
         .draw(|frame| {
@@ -497,6 +505,10 @@ fn draw_frame<B: ratatui::backend::Backend>(
         .backend_mut()
         .flush()
         .map_err(|error| format!("flush: {error}"))?;
+    if let (Some(approval), Some(evidence)) = (displayed, visible_gate.as_ref()) {
+        app.coordinator
+            .mark_gate_displayed(approval, evidence.nonce())?;
+    }
     app.visible_gate = visible_gate;
     Ok(())
 }

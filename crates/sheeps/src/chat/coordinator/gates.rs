@@ -81,6 +81,20 @@ impl ChatCoordinator {
         self.tick()
     }
 
+    /// Marks a gate as displayed by the trusted in-process TUI render path.
+    /// Only the binary's draw path calls this, with the same nonce the
+    /// coordinator issued for the gate; the store refuses evidence for a gate
+    /// that was not marked this way.
+    pub fn mark_gate_displayed(
+        &mut self,
+        approval_id: ChatApprovalId,
+        nonce: &str,
+    ) -> Result<(), String> {
+        self.store
+            .mark_gate_displayed(approval_id, nonce, self.now())
+            .map_err(|error| format!("mark gate displayed: {error}"))
+    }
+
     /// Pending gates, typed for the view model.
     pub fn visible_gate(&mut self) -> Result<Option<ChatApproval>, String> {
         self.store

@@ -1031,8 +1031,11 @@ Resolution summary:
 - The fence refuses shell indirection and attached short-option values, and it
   resolves dangling symlinks before appending missing suffixes.
 - `CommandEvidence` has no public constructor under any feature. The trusted
-  `sheeps-chat-proof::draw_gate` boundary creates a private render capability
-  only after rendering and fit-checking `env_refs`.
+  in-process TUI render boundary (`sheeps-chat-proof::render_gate`) creates a
+  private render capability only after rendering and fit-checking `env_refs`.
+  The capability's nonce must match the one the coordinator issued for the
+  pending gate and the store must have recorded it as displayed by that TUI
+  path; see `docs/architecture/gate-evidence.md`.
 - Executable identity is an authenticated canonical path, never a basename;
   relative paths, `/tmp/cat` and symlinked programs fail closed.
 - Program/subcommand/option semantics are shared by fence, risk and rules.

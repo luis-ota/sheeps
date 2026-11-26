@@ -272,3 +272,55 @@ fn key_value_operands_outside_the_fence_fail_closed() {
         FenceVerdict::Outside
     );
 }
+
+#[test]
+fn executable_options_of_read_programs_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let (trust, _programs, program_root) = trusted(&["rg", "git", "cat"]);
+    let fence = Fence::new(root.path().display().to_string(), trust).unwrap();
+
+    // `rg --pre` and `rg --hostname-bin` spawn arbitrary programs. Every
+    // spelling (separate value, `--opt=value`, short option) must be refused.
+    for command in [
+        exec_in(&program_root, root.path(), &["rg", "--pre", "/bin/sh"]),
+        exec_in(
+            &program_root,
+            root.path(),
+            &["rg", "--pre=/bin/sh", "pattern"],
+        ),
+        exec_in(
+            &program_root,
+            root.path(),
+            &["rg", "--hostname-bin", "/bin/sh"],
+        ),
+        exec_in(
+            &program_root,
+            root.path(),
+            &["rg", "--hostname-bin=/bin/sh"],
+        ),
+        // `git --open-files-in-pager`, `--extcmd` and `--ext-cmd` likewise run
+        // an attacker-chosen program behind a read command.
+        exec_in(
+            &program_root,
+            root.path(),
+            &["git", "--open-files-in-pager", "sh"],
+        ),
+        exec_in(
+            &program_root,
+            root.path(),
+            &["git", "--open-files-in-pager=sh"],
+        ),
+        exec_in(&program_root, root.path(), &["git", "--extcmd", "sh"]),
+        exec_in(&program_root, root.path(), &["git", "--extcmd=sh"]),
+        exec_in(&program_root, root.path(), &["git", "--ext-cmd", "sh"]),
+        exec_in(&program_root, root.path(), &["git", "--ext-cmd=sh"]),
+    ] {
+        assert_eq!(fence.check(&command), FenceVerdict::Outside, "{command:?}");
+    }
+
+    // A plain read command carrying no executable option is still inside.
+    assert_eq!(
+        fence.check(&exec_in(&program_root, root.path(), &["cat", "file"])),
+        FenceVerdict::Inside
+    );
+}

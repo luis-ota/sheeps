@@ -6,7 +6,7 @@
 use rusqlite_migration::{M, Migrations};
 
 /// Número de migrations suportadas por este binário.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Lista de migrations do banco de um rebanho.
 pub fn migrations() -> Migrations<'static> {
@@ -18,6 +18,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0005_chat_security.sql")),
         M::up(include_str!("migrations/0006_accounts.sql")),
         M::up(include_str!("migrations/0007_account_reconciliation.sql")),
+        M::up(include_str!("migrations/0008_gate_display.sql")),
     ])
 }
 

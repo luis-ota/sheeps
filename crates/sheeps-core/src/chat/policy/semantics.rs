@@ -387,7 +387,7 @@ const PROGRAM_SEMANTICS: &[ProgramSemantics] = &[
         ..ProgramSemantics::known("cargo", CARGO_PATHS)
     },
     ProgramSemantics {
-        executable_options: &["--extcmd", "--ext-cmd"],
+        executable_options: &["--extcmd", "--ext-cmd", "--open-files-in-pager"],
         executable_subcommands: &["difftool", "mergetool"],
         ..ProgramSemantics::known("git", GIT_PATHS)
     },

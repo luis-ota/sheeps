@@ -260,6 +260,9 @@ fn gate_view(gate: &ChatApproval, index: u32, total: u32, now: Timestamp) -> Gat
         expires_in: format!("{}m", remaining / 60_000),
         index,
         total,
+        // The coordinator replaces this with a freshly issued nonce before the
+        // snapshot reaches the TUI; a placeholder keeps the view model total.
+        nonce: String::new(),
     }
 }
 
