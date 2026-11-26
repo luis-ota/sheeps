@@ -9,6 +9,7 @@ use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
 use super::{AuditDraft, Authorization, WebToolsGateway, WebToolsLimits};
+use crate::audit::Provider;
 use crate::authorization::{ContentTaint, Principal, RequestMeta, WebGrant};
 use crate::class::{ApprovalClass, WebTool};
 use crate::error::{ToolError, ToolResult};
@@ -598,7 +599,7 @@ async fn prepare_web(
     resolver: &dyn crate::web::url::AddressResolver,
     limits: &WebToolsLimits,
 ) -> ToolResult<PreparedWeb> {
-    draft.provider = Some("firecrawl-local");
+    draft.provider = Some(Provider::FirecrawlLocal);
     let (kind, class, pages_requested, input_digest) = match request {
         ToolRequest::WebRead(args) => {
             let url = validate_public(&args.url, &principal.web, resolver).await?;

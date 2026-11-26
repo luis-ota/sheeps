@@ -144,6 +144,12 @@ pub enum ToolError {
     /// An internal gateway invariant failed.
     #[error("internal public-web invariant violated: {0}")]
     Internal(&'static str),
+    /// A provider credential is missing, ambiguous, or malformed.
+    #[error("provider credential is not configured")]
+    SecretUnavailable,
+    /// A provider credential file is not a private regular file.
+    #[error("provider credential file is not private")]
+    SecretInsecure,
 }
 
 impl ToolError {
@@ -194,6 +200,8 @@ impl ToolError {
             Self::Http => "E_HTTP",
             Self::HttpTimeout => "E_TIMEOUT",
             Self::Internal(_) => "E_INTERNAL",
+            Self::SecretUnavailable => "E_SECRET_UNAVAILABLE",
+            Self::SecretInsecure => "E_SECRET_INSECURE",
         }
     }
 
