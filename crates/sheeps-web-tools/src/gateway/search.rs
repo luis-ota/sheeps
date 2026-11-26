@@ -786,9 +786,7 @@ fn cache_payload(response: &ExaResponse, max_highlight_chars: u32) -> CachedSear
             .collect(),
         deep_output: response.output.as_ref().map(|output| DeepOutput {
             content: sanitize_json(output.get("content").unwrap_or(output)),
-            grounding: output
-                .get("grounding")
-                .map(|grounding| sanitize_json(grounding)),
+            grounding: output.get("grounding").map(sanitize_json),
         }),
         truncated: response.results.iter().any(|result| {
             result

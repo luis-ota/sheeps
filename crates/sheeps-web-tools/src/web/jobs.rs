@@ -65,6 +65,7 @@ pub struct JobRegistry {
 
 impl JobRegistry {
     /// Create a gateway handle and retain the private provider id.
+    #[allow(clippy::too_many_arguments)]
     pub fn insert(
         &mut self,
         raw_id: String,

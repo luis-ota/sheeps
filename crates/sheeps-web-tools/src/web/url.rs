@@ -145,7 +145,7 @@ pub fn is_public(address: IpAddr) -> bool {
 
 fn public_v4(address: Ipv4Addr) -> bool {
     let octets = address.octets();
-    if address.is_private()
+    !(address.is_private()
         || address.is_loopback()
         || address.is_link_local()
         || address.is_multicast()
@@ -156,28 +156,20 @@ fn public_v4(address: Ipv4Addr) -> bool {
         || (octets[0] == 100 && (64..=127).contains(&octets[1]))
         || (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
         || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
-        || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113)
-    {
-        return false;
-    }
-    true
+        || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113))
 }
 
 fn public_v6(address: Ipv6Addr) -> bool {
     let segments = address.segments();
-    if address.is_loopback()
+    !(address.is_loopback()
         || address.is_unspecified()
         || address.is_multicast()
         || address.is_unicast_link_local()
         || (segments[0] & 0xfe00) == 0xfc00
         || address.to_ipv4_mapped().is_some()
         || (segments[0] == 0x64 && segments[1] == 0xff9b)
-        || (segments[0] == 0x2002)
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
-    {
-        return false;
-    }
-    true
+        || segments[0] == 0x2002
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8))
 }
 
 /// Test resolver with deterministic public answers.

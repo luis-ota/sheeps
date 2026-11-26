@@ -98,9 +98,7 @@ impl L1SearchCache {
     /// Read a fresh L1 entry and mark it most recently used.
     pub fn get(&mut self, workspace_id: &str, key: &str, now: Timestamp) -> Option<CachedSearch> {
         let full_key = format!("{workspace_id}\u{0}{key}");
-        let Some(entry) = self.entries.get(&full_key) else {
-            return None;
-        };
+        let entry = self.entries.get(&full_key)?;
         if age_secs(now, entry.retrieved_at) > L1_TTL.as_secs() {
             self.remove(&full_key);
             return None;

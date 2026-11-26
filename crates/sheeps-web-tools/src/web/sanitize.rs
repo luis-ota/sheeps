@@ -10,7 +10,7 @@ pub fn sanitize_text(raw: &str) -> String {
             '\u{1b}' => {
                 // CSI/OSC and other ESC sequences end at a final byte. BEL is
                 // also an OSC terminator and must not leak into the output.
-                while let Some(next) = characters.next() {
+                for next in characters.by_ref() {
                     if next == '\u{7}' || ('\u{40}'..='\u{7e}').contains(&next) {
                         break;
                     }

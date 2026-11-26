@@ -178,29 +178,28 @@ fn email() -> &'static Regex {
 
 fn phone() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN.get_or_init(|| {
-        Regex::new(r"(?<!\d)(?:\+?\d[\d ()-]{7,}\d)(?!\d)").expect("static phone regex")
-    })
+    PATTERN.get_or_init(|| Regex::new(r"\b\+?\d[\d ()-]{7,}\d\b").expect("static phone regex"))
 }
 
 fn cpf_cnpj() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"(?<!\d)(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{14})(?!\d)")
-            .expect("static CPF/CNPJ regex")
+        Regex::new(
+            r"\b(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{11}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}|\d{14})\b",
+        )
+        .expect("static CPF/CNPJ regex")
     })
 }
 
 fn card() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
-    PATTERN
-        .get_or_init(|| Regex::new(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)").expect("static card regex"))
+    PATTERN.get_or_init(|| Regex::new(r"\b(?:\d[ -]?){13,19}\b").expect("static card regex"))
 }
 
 fn internal_host() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"(?:https?://)?(?:[a-z0-9-]+\.)*(?:internal|local|localhost)(?::\d+)?(?:/|$)|(?<!\d)(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(?!\d)")
+        Regex::new(r"(?:https?://)?(?:[a-z0-9-]+\.)*(?:internal|local|localhost)(?::\d+)?(?:/|$)|\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b")
             .expect("static internal-host regex")
     })
 }
