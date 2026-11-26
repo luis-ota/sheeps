@@ -263,19 +263,23 @@ impl FirecrawlClient {
     ) -> ToolResult<JobStatus> {
         let response = self.send(method, path, body).await?;
         let raw: RawJobStatus = parse_response(response)?;
-        let data = raw.data.unwrap_or_default();
+        let (data_status, data_completed, data_total, pages) = match raw.data {
+            Some(RawJobDataValue::Object(data)) => (
+                data.status,
+                data.completed,
+                data.total,
+                data.pages.unwrap_or_default(),
+            ),
+            Some(RawJobDataValue::Pages(pages)) => (None, None, None, pages),
+            None => (None, None, None, Vec::new()),
+        };
         let status = raw
             .status
-            .or(data.status)
+            .or(data_status)
             .unwrap_or_else(|| "unknown".into());
-        let completed = data.completed.or(raw.completed).unwrap_or(0);
-        let total = data.total.or(raw.total).unwrap_or(completed);
-        let pages = data
-            .pages
-            .unwrap_or_default()
-            .into_iter()
-            .map(parse_scrape_data)
-            .collect();
+        let completed = data_completed.or(raw.completed).unwrap_or(0);
+        let total = data_total.or(raw.total).unwrap_or(completed);
+        let pages = pages.into_iter().map(parse_scrape_data).collect();
         Ok(JobStatus {
             status,
             completed,
@@ -466,13 +470,20 @@ struct RawJobId {
 #[derive(Debug, Deserialize)]
 struct RawJobStatus {
     #[serde(default)]
-    data: Option<RawJobData>,
+    data: Option<RawJobDataValue>,
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     completed: Option<u16>,
     #[serde(default)]
     total: Option<u16>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawJobDataValue {
+    Object(RawJobData),
+    Pages(Vec<RawScrapeData>),
 }
 
 #[derive(Debug, Default, Deserialize)]
