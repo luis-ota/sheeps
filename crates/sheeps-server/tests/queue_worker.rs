@@ -28,6 +28,14 @@ impl CoordinatorApi for FixedCoordinator {
         Ok(self.persisted.clone())
     }
 
+    fn confirm_start(
+        &self,
+        _persisted: &PersistedRun,
+        _terminal: &TerminalRef,
+    ) -> sheeps_server::ServerResult<()> {
+        Ok(())
+    }
+
     fn fail_run(
         &self,
         _run_id: sheeps_core::ids::RunId,

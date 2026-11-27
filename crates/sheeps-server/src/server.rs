@@ -26,7 +26,8 @@ pub struct ServerConfig {
     pub lease_ttl_ms: i64,
     /// Default gate TTL.
     pub approval_ttl_ms: i64,
-    /// Enables the local human decision route.
+    /// Enables the loopback human decision route. Off by default: a gate is
+    /// decided only when the composition root opts in explicitly.
     pub allow_local_approvals: bool,
     /// Items materialized per tick.
     pub tick_limit: u32,
@@ -38,7 +39,7 @@ impl Default for ServerConfig {
             worker_id: "worker-1".to_owned(),
             lease_ttl_ms: 30_000,
             approval_ttl_ms: 15 * 60_000,
-            allow_local_approvals: true,
+            allow_local_approvals: false,
             tick_limit: 50,
         }
     }
@@ -46,13 +47,14 @@ impl Default for ServerConfig {
 
 /// Listener exposure policy.
 ///
-/// The default prototype is loopback-only. A non-loopback bind is refused
+/// The default is loopback-only. A non-loopback bind is refused
 /// unless an operator credential is supplied; signed hook ingress remains
 /// reachable remotely, while management routes require the operator bearer
 /// token. The local approval route is always loopback-only.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub enum ListenerPolicy {
     /// Only loopback binds and peers are accepted.
+    #[default]
     LoopbackOnly,
     /// Allows a non-loopback bind and protects management routes with a token.
     OperatorToken(SecretValue),
@@ -162,10 +164,9 @@ impl ServerState {
 
     /// Runs an operation on the single writer connection.
     ///
-    /// The composition root uses this boundary for its `CoordinatorApi`: the
-    /// domain service opens a `StorePort` transaction on the very connection
-    /// that owns the edge tables, so run creation and edge state share one
-    /// commit path.
+    /// Kept for in-process composition code. [`crate::StoreCoordinator`] uses
+    /// the same writer through `lock_store`, so run creation and edge state
+    /// share one commit path.
     pub fn with_store<R>(&self, operation: impl FnOnce(&mut ServerStore) -> R) -> R {
         let mut store = self.store.lock().expect("edge store lock poisoned");
         operation(&mut store)

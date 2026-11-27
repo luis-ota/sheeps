@@ -25,14 +25,25 @@ pub(crate) type Tx<'a> = rusqlite::Transaction<'a>;
 
 /// The single writer connection lent to the edge by the composition root.
 ///
-/// A production backend is the coordinator's `Store`; tests use the canonical
-/// store opened in a temporary directory. This boundary prevents the server
-/// from opening its own database or a second connection to the canonical one.
+/// The production implementation is `sheeps_store::Store` itself, the
+/// coordinator's only writer. This boundary keeps the server from opening its
+/// own database or a second connection to the canonical one.
 pub trait EdgeBackend: Send {
     /// Shared connection for reads.
     fn connection(&self) -> &Connection;
     /// Exclusive connection access for a transaction.
     fn connection_mut(&mut self) -> &mut Connection;
+}
+
+/// Production backend: the canonical store and its writer lock.
+impl EdgeBackend for sheeps_store::Store {
+    fn connection(&self) -> &Connection {
+        sheeps_store::Store::connection(self)
+    }
+
+    fn connection_mut(&mut self) -> &mut Connection {
+        sheeps_store::Store::connection_mut(self)
+    }
 }
 
 /// Edge write handle over a borrowed backend.
@@ -60,8 +71,8 @@ impl ServerStore {
         self.backend.connection()
     }
 
-    /// Mutable access for in-process adapters (the `StorePort` implementation
-    /// in the composition root). Callers must not keep the reference past the
+    /// Mutable access for in-process adapters (the [`crate::StoreCoordinator`]
+    /// over `DomainStore`). Callers must not keep the reference past the
     /// operation: it is the coordinator's single writer connection.
     pub fn connection_mut(&mut self) -> &mut Connection {
         self.backend.connection_mut()
@@ -165,7 +176,7 @@ pub(crate) fn parse_id<'a>(field: &'static str, value: &'a str) -> ServerResult<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::open_store;
+    use crate::testing::open_store;
 
     #[test]
     fn edge_runs_on_the_canonical_store() {
