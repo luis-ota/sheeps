@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  # Branch pushes only: tag pushes belong to the release workflow.
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Pull requests get their own group (keyed by number, so a fork PR opened from
+# a branch named main never shares a group with main). Only PR runs are
+# cancelled by a newer run; pushes to main and other branches always finish.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Quality and tests
+    runs-on: instabox-medium
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --locked --workspace
+      - name: Check chat proof without default features
+        run: cargo check --locked -p sheeps-chat-proof --no-default-features
+      - name: Test chat proof rendering
+        run: cargo test --locked -p sheeps-chat-proof --features render
+      - name: Check installer and packaging script
+        run: |
+          set -eu
+          command -v shellcheck > /dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
+          shellcheck -s sh install.sh tests/install.sh scripts/package-linux.sh
+          sh tests/install.sh
+      - name: Lint workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  package:
+    name: Package Linux x86_64 (no publish)
+    needs: quality
+    runs-on: instabox-medium
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build, smoke test and package
+        run: |
+          set -eu
+          version=$(awk '/^\[workspace.package\]/{p=1; next} /^\[/{p=0} p && /^version = /{gsub(/"/, "", $3); print $3}' Cargo.toml)
+          test -n "$version"
+          scripts/package-linux.sh "v$version" dist
+          cd dist
+          sha256sum -c SHA256SUMS
+          tar -tzf "sheeps-v$version-x86_64-unknown-linux-gnu.tar.gz"
