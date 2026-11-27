@@ -1,69 +1,76 @@
 name: Release draft
 
+# Creates a DRAFT release only. Publishing is a manual step after review.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing vMAJOR.MINOR.PATCH tag to package as a draft'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build:
+    name: Gate and build Linux x86_64
     runs-on: instabox-medium
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      EVENT: ${{ github.event_name }}
+      REF_TYPE: ${{ github.ref_type }}
+      REF_NAME: ${{ github.ref_name }}
+      INPUT_TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Resolve and verify tag
+        run: |
+          set -eu
+          if [ "$EVENT" = workflow_dispatch ]; then tag=$INPUT_TAG; else test "$REF_TYPE" = tag; tag=$REF_NAME; fi
+          echo "$tag" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          git checkout --detach "refs/tags/$tag"
+          git merge-base --is-ancestor HEAD origin/main
+          version=$(awk '/^\[workspace.package\]/{p=1; next} /^\[/{p=0} p && /^version = /{gsub(/"/, "", $3); print $3}' Cargo.toml)
+          test "v$version" = "$tag"
+          awk -v h="## [$version] - " 'index($0, h) == 1 {found = 1; next} found && /^## / {exit} found {print} END {exit !found}' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          printf 'TAG=%s\n' "$tag" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - name: Validate tag and release notes
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -eu
-          test "$REF_TYPE" = tag
-          echo "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          version=$(awk '/^\[workspace.package\]/{p=1; next} /^\[/{p=0} p && /^version = / {gsub(/"/, "", $3); print $3}' Cargo.toml)
-          test "v$version" = "$TAG"
-          git merge-base --is-ancestor HEAD origin/main
-          awk -v heading="## [$version]" '$0 == heading {found=1; next} found && /^## / {exit} found {print} END {if (!found) exit 1}' CHANGELOG.md > release-notes.md
-          test -s release-notes.md
       - name: Install Rust components
         run: rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Quality gates
         run: |
+          set -eu
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
           cargo check --locked -p sheeps-chat-proof --no-default-features
           cargo test --locked -p sheeps-chat-proof --features render
-          shellcheck -s sh install.sh tests/install.sh
+          command -v shellcheck > /dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
+          shellcheck -s sh install.sh tests/install.sh scripts/package-linux.sh
           sh tests/install.sh
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-      - name: Build and smoke test Linux x86_64
-        env:
-          TAG: ${{ github.ref_name }}
+      - name: Package and verify checksums
         run: |
           set -eu
-          test "$(uname -m)" = x86_64
-          cargo build --locked --release -p sheeps
-          target/release/sheeps --help > /dev/null
-          mkdir -p dist/package
-          cp target/release/sheeps LICENSE README.md dist/package/
-          tar -C dist/package -czf "dist/sheeps-$TAG-x86_64-unknown-linux-gnu.tar.gz" sheeps LICENSE README.md
+          scripts/package-linux.sh "$TAG" dist
+          cp "$RUNNER_TEMP/release-notes.md" dist/release-notes.md
           cd dist
-          sha256sum "sheeps-$TAG-x86_64-unknown-linux-gnu.tar.gz" > SHA256SUMS
-          cp ../release-notes.md .
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-bundle
@@ -75,29 +82,30 @@ jobs:
           retention-days: 7
 
   draft:
+    name: Create draft (not published)
     needs: build
     runs-on: instabox-medium
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-bundle
           path: dist
       - name: Create draft without replacing existing assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -eu
           cd dist
           sha256sum -c SHA256SUMS
-          # API errors must not be confused with an absent release.
-          gh api "repos/$GH_REPO/releases" --paginate --jq '.[].tag_name' > existing-tags
+          # A failed API call must abort here, not look like "no releases".
+          gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' > existing-tags
           if grep -Fxq "$TAG" existing-tags; then
-            echo 'Release already exists; inspect it manually rather than replacing assets.' >&2
+            echo 'A release for this tag already exists (draft or published). Inspect it manually; assets are never replaced.' >&2
             exit 1
           fi
-          gh release create "$TAG" --verify-tag --draft --title "$TAG (validation draft)" --notes-file release-notes.md ./*.tar.gz SHA256SUMS
+          gh release create "$TAG" --verify-tag --draft --title "$TAG (draft, pending review)" --notes-file release-notes.md ./*.tar.gz SHA256SUMS

@@ -15,10 +15,12 @@ slot.
 The release workflow is not yet qualified. After review and a successful CI,
 update the workspace version and add `## [X.Y.Z]` to the changelog in a
 reviewed commit on main. An explicitly approved `vX.Y.Z` tag on that commit
-triggers a build; a manual dispatch must select the existing tag. The workflow
-verifies that the commit is on main and the tag matches the Cargo version,
-runs quality gates, builds Linux x86_64, smoke-tests `--help`, creates a
-checksum, and creates a draft. It never publishes the draft. If a release for
+triggers the workflow; a manual dispatch takes the existing tag as its `tag`
+input. The workflow verifies that the tag is a stable semver tag on main, that it
+matches the Cargo version, and that `## [X.Y.Z] - DATE` exists in the changelog.
+It runs the quality gates, then `scripts/package-linux.sh` builds Linux x86_64,
+smoke-tests `--help`, packages the archive, writes `SHA256SUMS`, and creates a
+draft (never latest). The CI `package` job runs the same script without publishing. It never publishes the draft. If a release for
 the tag already exists, inspect it manually; the workflow will not overwrite
 assets. A failed partial draft also requires manual inspection and remediation.
 

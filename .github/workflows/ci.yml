@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  # Only branch pushes: tag pushes belong to the release workflow.
   push:
     branches: ['**']
   pull_request:
@@ -9,6 +10,7 @@ on:
 permissions:
   contents: read
 
+# One run per branch or PR; a newer push cancels the older run.
 concurrency:
   group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
@@ -17,7 +19,7 @@ jobs:
   quality:
     name: Quality and tests
     runs-on: instabox-medium
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -38,9 +40,31 @@ jobs:
         run: cargo check --locked -p sheeps-chat-proof --no-default-features
       - name: Test chat proof rendering
         run: cargo test --locked -p sheeps-chat-proof --features render
-      - name: Check installer
+      - name: Check installer and packaging script
         run: |
-          shellcheck -s sh install.sh tests/install.sh
+          set -eu
+          command -v shellcheck > /dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
+          shellcheck -s sh install.sh tests/install.sh scripts/package-linux.sh
           sh tests/install.sh
       - name: Lint workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  package:
+    name: Package Linux x86_64 (no publish)
+    needs: quality
+    runs-on: instabox-medium
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Build, smoke test and package
+        run: |
+          set -eu
+          version=$(awk '/^\[workspace.package\]/{p=1; next} /^\[/{p=0} p && /^version = /{gsub(/"/, "", $3); print $3}' Cargo.toml)
+          test -n "$version"
+          scripts/package-linux.sh "v$version" dist
+          cd dist
+          sha256sum -c SHA256SUMS
+          tar -tzf "sheeps-v$version-x86_64-unknown-linux-gnu.tar.gz"
