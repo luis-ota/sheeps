@@ -1,4 +1,8 @@
-//! Explicit production composition of the public-web tool families.
+//! Fail-closed composition prototype for the public-web tool families.
+//!
+//! Production construction is disabled until worker confinement and the
+//! canonical Store accounting adapter can be verified. Unit tests exercise
+//! only a local fixture and do not establish either property.
 //!
 //! This module does **not** wire anything into the `sheeps` binary. It turns
 //! the conventions documented in `docs/architecture/web-research.md` into
@@ -17,8 +21,11 @@
 //! - credentials are loaded once into [`WebToolsSecrets`] and never rendered
 //!   into logs, audit events, or the database;
 //! - the effective run's [`WebGrant`] feeds the proxy's [`OriginAllowlist`]
-//!   through [`GrantBoundProxy::from_grant`], so a redirect or discovered link
-//!   cannot turn a narrow grant into arbitrary public egress.
+//!   through [`GrantBoundProxy::from_allowlist`], so a redirect or discovered
+//!   link cannot turn a narrow grant into arbitrary public egress;
+//! - Exa is reached only through the same proxy, and only when the run may call
+//!   `search.*`; its origin is then the single provider entry in the allowlist.
+//!   Firecrawl Local is reached only on its loopback endpoint.
 
 use std::fmt;
 use std::path::Path;
@@ -33,6 +40,7 @@ use sheeps_core::time::Timestamp;
 use crate::artifact::LocalArtifactStore;
 use crate::audit::{AuditEvent, AuditLedger, AuditSink, SqliteAuditLedger};
 use crate::authorization::{ContentTaint, Principal, SearchRegion, WebGrant};
+use crate::budget::{BudgetLedger, QuotaLedger};
 use crate::egress::{Dialer, EgressProxy, OriginAllowlist, TcpDialer};
 use crate::error::{ToolError, ToolResult};
 use crate::gateway::{WebToolsGateway, WebToolsLimits};
@@ -170,16 +178,16 @@ pub struct GrantBoundProxy {
 }
 
 impl GrantBoundProxy {
-    /// Bind a fresh proxy to one run's grant. An empty grant, an invalid
-    /// origin, or an uncanonical host refuses construction.
-    fn from_grant(
-        grant: &WebGrant,
+    /// Bind a fresh proxy to one run's already validated allowlist. The
+    /// allowlist itself refuses empty sets and invalid origins, so this step
+    /// cannot widen it.
+    fn from_allowlist(
+        allowlist: OriginAllowlist,
         cell_digest: ContentHash,
         execution_digest: ContentHash,
         resolver: Arc<dyn AddressResolver>,
         dialer: Arc<dyn Dialer>,
-    ) -> ToolResult<Self> {
-        let allowlist = OriginAllowlist::from_grant(grant)?;
+    ) -> Self {
         let proxy = Arc::new(EgressProxy::new(
             cell_digest,
             execution_digest,
@@ -187,7 +195,7 @@ impl GrantBoundProxy {
             dialer,
             allowlist.clone(),
         ));
-        Ok(Self { proxy, allowlist })
+        Self { proxy, allowlist }
     }
 
     /// Exact canonical origins this proxy may tunnel to.
@@ -229,29 +237,38 @@ impl WebToolsComposition {
     /// Fail-closed constructor. Every production dependency comes from the
     /// builder; there is no implicit in-memory store or accepting verifier.
     pub fn new(builder: CompositionBuilder) -> ToolResult<Self> {
+        // A proxy health response and this process's namespace do not prove
+        // that the Firecrawl worker is confined. In addition, the current
+        // budget/quota stores are test prototypes, not the canonical Store.
+        // Unit tests exercise the local fixture; production cannot opt in.
+        if !cfg!(test) {
+            return Err(ToolError::EgressCellUnverified);
+        }
         let deps = builder.seal()?;
         // The proof names the live cell the gateway will verify on every web
         // dispatch. It must be the same cell the proxy advertises.
         if deps.proof.cell_digest != deps.cell_digest {
             return Err(ToolError::EgressCellUnverified);
         }
-        let allowlist = OriginAllowlist::from_grant(&deps.grant)?;
+        let allowlist = egress_allowlist(&deps.grant, &deps.principal, deps.exa_region)?;
         let execution_digest = execution_binding_digest(&deps.principal);
         if deps.proof.allowlist_digest != allowlist.digest()
             || deps.proof.execution_digest != execution_digest
         {
             return Err(ToolError::EgressCellUnverified);
         }
-        let exa = ExaClient::new(deps.exa_region, deps.secrets.exa_key)?;
+        // Both provider clients are built from the proof's proxy or loopback
+        // endpoint. No constructor in this path opens a direct public route.
+        let exa = ExaClient::via_egress_proxy(deps.exa_region, deps.secrets.exa_key, &deps.proof)?;
         let firecrawl =
             FirecrawlClient::new(deps.firecrawl_endpoint, deps.secrets.firecrawl_token)?;
-        let grant_proxy = GrantBoundProxy::from_grant(
-            &deps.grant,
+        let grant_proxy = GrantBoundProxy::from_allowlist(
+            allowlist,
             deps.cell_digest,
             execution_digest,
             Arc::clone(&deps.resolver),
             Arc::new(TcpDialer),
-        )?;
+        );
         let gateway = WebToolsGateway::new(
             exa,
             firecrawl,
@@ -263,6 +280,8 @@ impl WebToolsComposition {
             deps.notifier,
             deps.egress,
             deps.proof.clone(),
+            deps.budgets,
+            deps.quotas,
         )
         .with_policy_version(deps.policy_version)
         .with_limits(deps.limits);
@@ -392,6 +411,8 @@ pub struct CompositionBuilder {
     firecrawl_endpoint: Option<String>,
     policy_version: Option<u64>,
     limits: Option<WebToolsLimits>,
+    budgets: Option<BudgetLedger>,
+    quotas: Option<QuotaLedger>,
 }
 
 impl CompositionBuilder {
@@ -502,6 +523,20 @@ impl CompositionBuilder {
         self
     }
 
+    /// Inject the run budget ledger. It must be opened durably with
+    /// [`BudgetLedger::open`]; an in-memory ledger is refused at construction.
+    pub fn budgets(mut self, budgets: BudgetLedger) -> Self {
+        self.budgets = Some(budgets);
+        self
+    }
+
+    /// Inject the quota ledger. It must be opened durably with
+    /// [`QuotaLedger::open`]; an in-memory ledger is refused at construction.
+    pub fn quotas(mut self, quotas: QuotaLedger) -> Self {
+        self.quotas = Some(quotas);
+        self
+    }
+
     fn seal(self) -> ToolResult<Sealed> {
         let clock = self
             .clock
@@ -521,7 +556,7 @@ impl CompositionBuilder {
         let notifier = self.notifier.ok_or(ToolError::Notification)?;
         let egress: Arc<dyn EgressVerifier> = match self.egress {
             Some(egress) => egress,
-            None => Arc::new(crate::egress::ProxyEgressVerifier),
+            None => Arc::new(crate::egress::ProxyEgressVerifier::default()),
         };
         let proof = self.proof.ok_or(ToolError::EgressCellUnverified)?;
         let grant = self.grant.ok_or(ToolError::EgressDenied)?;
@@ -536,7 +571,21 @@ impl CompositionBuilder {
         let firecrawl_endpoint = self
             .firecrawl_endpoint
             .ok_or(ToolError::InvalidRequest("composition.firecrawl_endpoint"))?;
+        let budgets = self
+            .budgets
+            .ok_or(ToolError::InvalidRequest("composition.budgets"))?;
+        if !budgets.is_durable() {
+            return Err(ToolError::Budget("store"));
+        }
+        let quotas = self
+            .quotas
+            .ok_or(ToolError::InvalidRequest("composition.quotas"))?;
+        if !quotas.is_durable() {
+            return Err(ToolError::Quota("store"));
+        }
         Ok(Sealed {
+            budgets,
+            quotas,
             clock,
             secrets,
             ledger,
@@ -555,6 +604,22 @@ impl CompositionBuilder {
             limits: self.limits.unwrap_or_default(),
         })
     }
+}
+
+/// Origins the cell's proxy may tunnel to for one run: the effective web grant,
+/// plus the regional Exa origin when the run may call `search.*`. Exa requests
+/// share this proxy, so its origin must be listed or the tunnel is refused. A
+/// run with no search tools gets no Exa entry.
+fn egress_allowlist(
+    grant: &WebGrant,
+    principal: &Principal,
+    region: SearchRegion,
+) -> ToolResult<OriginAllowlist> {
+    let mut origins: Vec<String> = grant.origins.iter().cloned().collect();
+    if !principal.search.tools.is_empty() {
+        origins.push(region.endpoint().to_owned());
+    }
+    OriginAllowlist::new(origins)
 }
 
 fn same_web_grant(left: &WebGrant, right: &WebGrant) -> bool {
@@ -690,6 +755,8 @@ struct Sealed {
     firecrawl_endpoint: String,
     policy_version: u64,
     limits: WebToolsLimits,
+    budgets: BudgetLedger,
+    quotas: QuotaLedger,
 }
 
 #[cfg(test)]

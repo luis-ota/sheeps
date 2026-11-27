@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::authorization::SearchRegion;
 use crate::error::{ToolError, ToolResult};
 use crate::http::{HttpRequest, HttpTransport, ReqwestTransport};
+use crate::ports::EgressProof;
 
 /// Retry policy for logical search calls.
 #[derive(Debug, Clone, Copy)]
@@ -222,12 +223,18 @@ impl ExaClient {
         self.region
     }
 
-    /// Build a production client for the fixed regional endpoint.
-    pub fn new(region: SearchRegion, key: SecretString) -> ToolResult<Self> {
+    /// Build a production client for the fixed regional endpoint. Every request
+    /// goes through the proof's egress proxy, which must list the regional
+    /// origin; there is no direct transport.
+    pub fn via_egress_proxy(
+        region: SearchRegion,
+        key: SecretString,
+        proof: &EgressProof,
+    ) -> ToolResult<Self> {
         Self::with_transport(
             region,
             key,
-            Arc::new(ReqwestTransport::new()?),
+            Arc::new(ReqwestTransport::via_egress_proxy(proof)?),
             RetryPolicy::default(),
         )
     }
@@ -443,7 +450,7 @@ mod tests {
     #[test]
     fn test_endpoint_is_loopback_only_with_an_explicit_port() {
         let transport: Arc<dyn crate::http::HttpTransport> =
-            Arc::new(crate::http::ReqwestTransport::new().unwrap());
+            Arc::new(crate::http::ReqwestTransport::loopback_engine().unwrap());
         let key = SecretString::from("test-key");
         assert!(
             ExaClient::with_endpoint(

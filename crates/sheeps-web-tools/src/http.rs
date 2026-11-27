@@ -9,6 +9,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::{Client, Method, Url};
 
 use crate::error::{ToolError, ToolResult};
+use crate::ports::EgressProof;
 
 /// Maximum response body accepted from either provider.
 pub const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
@@ -131,15 +132,41 @@ pub trait HttpTransport: Send + Sync {
 }
 
 /// Production HTTP transport with rustls, no cookies, and no redirects.
+///
+/// There is no general-purpose constructor. A transport either tunnels every
+/// public-web connection through the cell's [`EgressProxy`](crate::egress::EgressProxy)
+/// or talks only to the loopback Firecrawl Local engine.
 pub struct ReqwestTransport {
     client: Client,
 }
 
 impl ReqwestTransport {
-    /// Build the production client. Redirects are disabled so provider keys are
-    /// never forwarded to a different origin.
-    pub fn new() -> ToolResult<Self> {
+    /// Transport that sends every request through the proof's loopback egress
+    /// proxy. Reqwest then issues `CONNECT` for each HTTPS origin, so the proxy
+    /// performs the only DNS lookup and pins the dialed addresses. Redirects are
+    /// disabled so provider keys are never forwarded to a different origin.
+    ///
+    /// Explicit proxies disable reqwest's automatic system-proxy lookup, so the
+    /// environment cannot add a route around the cell proxy.
+    pub fn via_egress_proxy(proof: &EgressProof) -> ToolResult<Self> {
+        let proxy = reqwest::Proxy::all(proof.proxy.as_str())
+            .map_err(|_| ToolError::EgressCellUnverified)?;
         let client = Client::builder()
+            .proxy(proxy)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("sheeps-web-tools/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| ToolError::Http)?;
+        Ok(Self { client })
+    }
+
+    /// Transport for the loopback Firecrawl Local engine only. It ignores every
+    /// proxy setting. Callers must validate the endpoint as loopback first; the
+    /// engine's own public egress is confined by the cell netns and its proxy
+    /// configuration, which this client does not control.
+    pub fn loopback_engine() -> ToolResult<Self> {
+        let client = Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("sheeps-web-tools/", env!("CARGO_PKG_VERSION")))
             .build()

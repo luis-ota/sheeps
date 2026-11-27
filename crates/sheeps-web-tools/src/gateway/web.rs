@@ -18,6 +18,7 @@ use crate::protocol::{
     ToolOutcome, ToolRequest, WebBatchOutcome, WebCrawlHandleArgs, WebCrawlStartArgs, WebLink,
     WebLinksOutcome, WebReadOutcome,
 };
+use crate::search::dlp::screen_egress;
 use crate::web::adapter::JobStatus;
 use crate::web::sanitize::{sanitize_text, truncate_utf8};
 use crate::web::url::{PublicUrl, origin_port, validate_final_url, validate_link, validate_public};
@@ -74,6 +75,27 @@ impl WebKind {
     }
 }
 
+/// Screen every string this dispatch sends to Firecrawl Local with the same
+/// DLP as search egress. URLs are screened whole, so credentials or personal
+/// data in a query string or a path are refused. Crawl include and exclude
+/// patterns are screened too.
+fn screen_web_egress(kind: &WebKind) -> ToolResult<()> {
+    for url in kind.urls() {
+        screen_egress(&url.text)?;
+    }
+    if let WebKind::CrawlStart {
+        include_paths,
+        exclude_paths,
+        ..
+    } = kind
+    {
+        for pattern in include_paths.iter().chain(exclude_paths) {
+            screen_egress(pattern)?;
+        }
+    }
+    Ok(())
+}
+
 impl WebToolsGateway {
     pub(super) async fn invoke_web(
         &mut self,
@@ -110,6 +132,9 @@ impl WebToolsGateway {
             &self.limits,
         )
         .await?;
+        // Screen before any approval, pending intent, or dispatch: a credential
+        // or personal datum in a URL is egress exactly like a search query.
+        screen_web_egress(&prepared.kind)?;
         if !prepared.class.fits(principal.web.max_class) {
             return Err(ToolError::Scope);
         }
