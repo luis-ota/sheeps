@@ -166,7 +166,7 @@ pub(crate) fn intact(connection: &Connection) -> ServerResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::open_store;
+    use crate::testing::open_store;
 
     fn entry<'a>(detail: &'a serde_json::Value) -> AuditEntry<'a> {
         AuditEntry {

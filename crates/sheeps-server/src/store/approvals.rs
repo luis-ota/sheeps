@@ -523,7 +523,7 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
 mod tests {
     use super::*;
     use crate::store::queue::NewWorkItem;
-    use crate::test_support::open_store;
+    use crate::testing::open_store;
 
     fn blocked_item(store: &mut ServerStore, key: &str) -> String {
         let outcome = queue::enqueue(
