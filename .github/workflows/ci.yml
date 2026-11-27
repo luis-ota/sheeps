@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -35,5 +35,9 @@ jobs:
         run: cargo check --locked -p sheeps-chat-proof --no-default-features
       - name: Test chat proof rendering
         run: cargo test --locked -p sheeps-chat-proof --features render
+      - name: Check installer
+        run: |
+          shellcheck -s sh install.sh tests/install.sh
+          sh tests/install.sh
       - name: Lint workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12

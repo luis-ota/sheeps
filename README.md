@@ -161,6 +161,31 @@ gh repo clone luis-ota/sheeps
 cd sheeps
 ```
 
+## Binary installation (not available yet)
+
+The repository is private and no release has been qualified or published.
+Anonymous downloads and the commands below will not work until the repository
+is made public and a compatible release is published. The installer currently
+targets Linux x86_64 only; no platform has been qualified yet. It requires
+`curl`, `jq`, `tar`, and `sha256sum`, and installs to `~/.local/bin` without
+sudo (`SHEEPS_INSTALL_DIR` overrides the destination).
+
+After publication, download and inspect the installer before running it:
+
+```sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh
+less install.sh
+sh install.sh             # latest stable release
+sh install.sh v1.2.3      # example of an explicit published version
+```
+
+The future convenience form is `curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh`.
+Piping executes code without inspection. The installer checks the archive
+against the release's `SHA256SUMS` before extraction; checksums served alongside
+the archive detect corruption but do not independently authenticate a release.
+For manual verification, download the versioned archive and `SHA256SUMS` from
+the release page, then run `sha256sum -c SHA256SUMS` in their directory.
+
 ## 🔎 Evidência e incertezas
 
 A pesquisa usa páginas oficiais, documentação e repositórios públicos consultados em **24/11/2026**. Afirmações sobre concorrentes são auto-relatos de seus fabricantes, salvo indicação contrária. Inferências e recomendações estão identificadas. Preços, recursos beta e limites de uso precisam ser revalidados antes de decisões comerciais ou de segurança.
