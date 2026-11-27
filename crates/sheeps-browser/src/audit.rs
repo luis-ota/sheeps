@@ -8,7 +8,9 @@ use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
 
 use crate::class::{ApprovalClass, BrowserTool};
-use crate::error::{BrowserError, BrowserResult};
+#[cfg(test)]
+use crate::error::BrowserError;
+use crate::error::BrowserResult;
 use crate::profile::ProfileId;
 use crate::session::TabHandle;
 
@@ -88,10 +90,13 @@ pub trait AuditSink: Send {
     }
 }
 
-/// Audit sink used only in tests and diagnostics; never in production.
+/// Audit sink that refuses every record. Compiled only for tests: production
+/// code cannot name it, so the composition root cannot fall back to it.
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopAudit;
 
+#[cfg(test)]
 impl AuditSink for NoopAudit {
     fn record(&mut self, _event: AuditEvent) -> BrowserResult<()> {
         Err(BrowserError::Internal("durable_audit_required"))

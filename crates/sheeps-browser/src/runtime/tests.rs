@@ -217,9 +217,9 @@ fn grant_port_checks_origin_and_profile_without_origin() {
 }
 
 #[test]
-fn file_grant_repository_survives_reopen_and_revocation() {
+fn store_grant_repository_survives_reopen_and_revocation() {
     let root = std::env::temp_dir().join(format!("sheeps-browser-grants-{}", ulid::Ulid::new()));
-    let path = root.join("grants.json");
+    let path = root.join("store.sqlite");
     let bot = BotId::from_ulid(ulid::Ulid::new());
     let run = RunId::from_ulid(ulid::Ulid::new());
     let profile = ProfileId::for_run(run);
@@ -238,23 +238,26 @@ fn file_grant_repository_survives_reopen_and_revocation() {
         approval_id: "approval-durable".into(),
     };
     {
-        let repository = FileGrantRepository::open(path.clone()).unwrap();
+        let repository = StoreGrantRepository::new(Arc::new(Mutex::new(
+            sheeps_store::Store::open(path.clone()).unwrap(),
+        )));
         repository.put(grant.clone()).unwrap();
     }
     {
-        let reopened = FileGrantRepository::open(path.clone()).unwrap();
-        assert_eq!(
-            reopened.load_grant(bot, run, &profile).unwrap(),
-            Some(grant)
-        );
+        let reopened = StoreGrantRepository::new(Arc::new(Mutex::new(
+            sheeps_store::Store::open(path.clone()).unwrap(),
+        )));
+        assert_eq!(reopened.load(bot, run, &profile).unwrap(), Some(grant));
         assert!(
             reopened
                 .revoke(bot, run, &profile, Timestamp::from_millis(50))
                 .unwrap()
         );
     }
-    let third = FileGrantRepository::open(path.clone()).unwrap();
-    let loaded = third.load_grant(bot, run, &profile).unwrap().unwrap();
+    let third = StoreGrantRepository::new(Arc::new(Mutex::new(
+        sheeps_store::Store::open(path.clone()).unwrap(),
+    )));
+    let loaded = third.load(bot, run, &profile).unwrap().unwrap();
     assert_eq!(loaded.revoked_at, Some(Timestamp::from_millis(50)));
     let port = GrantSessionPort::new(Arc::new(third));
     let principal =
@@ -270,6 +273,7 @@ fn file_grant_repository_survives_reopen_and_revocation() {
         ),
         Err(BrowserError::SessionGrantRequired)
     );
+    drop(port);
     let _ = std::fs::remove_dir_all(root);
 }
 

@@ -981,8 +981,10 @@ impl ToolGateway for BrowserGateway {
     ) -> BrowserResult<ToolOutcome> {
         let tool = request.tool();
         if !self.pending_reconciled {
-            self.pending_reconciled = true;
+            // Set the flag only after reconciliation succeeds: a failed sweep
+            // must be retried on the next call, not silently skipped.
             self.reconcile_durable_pending()?;
+            self.pending_reconciled = true;
         }
         self.trace = Trace::default();
         self.trace.handle = request.handle().cloned();

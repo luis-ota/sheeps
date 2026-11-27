@@ -5,7 +5,7 @@
 //! copies, ID translation, and legacy table removal share the migration
 //! transaction.
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
 /// ULID canônico de 26 caracteres, gerado no próprio SQLite.
@@ -57,15 +57,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let legacy_audit = table_exists(tx, "automation_audit")?;
 
     if legacy_audit {
-        let (expected_count, expected_head): (i64, String) = tx.query_row(
-            "SELECT event_count, head_hash FROM legacy_audit_anchor WHERE singleton = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let actual = validate_legacy_audit(tx)?;
-        if actual != (expected_count, expected_head) {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
+        check_or_capture_legacy_audit_anchor(tx)?;
     }
 
     tx.execute_batch(
@@ -308,11 +300,16 @@ fn copy_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 pub(super) fn validate_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<(i64, String)> {
-    let mut statement = tx.prepare(
+    validate_audit_chain(
+        tx,
         "SELECT seq, event_id, occurred_at_ms, workspace_id, actor, action, decision,
                 object_kind, object_id, reason_code, detail_json, prev_hash, hash
          FROM automation_audit ORDER BY seq",
-    )?;
+    )
+}
+
+fn validate_audit_chain(tx: &Transaction<'_>, sql: &str) -> rusqlite::Result<(i64, String)> {
+    let mut statement = tx.prepare(sql)?;
     let mut rows = statement.query([])?;
     let mut expected_seq = 1_i64;
     let mut previous = "0".repeat(64);
@@ -347,18 +344,58 @@ pub(super) fn validate_legacy_audit(tx: &Transaction<'_>) -> rusqlite::Result<(i
     Ok((expected_seq - 1, previous))
 }
 
-/// Capture a trusted hash-chain head in a separate append-only table during
-/// migration 0010, before 0011 mutates or removes any legacy audit rows.
-pub(super) fn capture_legacy_audit_anchor(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    if !table_exists(tx, "automation_audit")? {
-        return Ok(());
-    }
+/// Runs inside migration 0011, before any legacy audit row is converted or
+/// dropped. With no anchor yet (a v10 database from the 9b2e6b4 layout) the
+/// validated head is recorded. This new anchor cannot prove that the chain was
+/// complete before migration. An existing anchor (a v10 database from the
+/// later layout that captured it in 0010) must still match the chain.
+fn check_or_capture_legacy_audit_anchor(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let (event_count, head_hash) = validate_legacy_audit(tx)?;
-    tx.execute(
-        "INSERT INTO legacy_audit_anchor(singleton, event_count, head_hash)
-         VALUES (1, ?1, ?2)",
-        params![event_count, head_hash],
+    let anchor: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT event_count, head_hash FROM legacy_audit_anchor WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match anchor {
+        Some(expected) if expected != (event_count, head_hash.clone()) => {
+            Err(rusqlite::Error::InvalidQuery)
+        }
+        Some(_) => Ok(()),
+        None => {
+            tx.execute(
+                "INSERT INTO legacy_audit_anchor(singleton, event_count, head_hash)
+                 VALUES (1, ?1, ?2)",
+                params![event_count, head_hash],
+            )?;
+            Ok(())
+        }
+    }
+}
+
+/// Migration 0012 hook: after 0011 converted the legacy chain, the converted
+/// `audit_events` rows must still match the anchor recorded before conversion.
+/// A converter bug that drops or alters legacy rows aborts the upgrade.
+pub(super) fn verify_legacy_audit_anchor(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let anchor: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT event_count, head_hash FROM legacy_audit_anchor WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let converted = validate_audit_chain(
+        tx,
+        "SELECT legacy_seq, legacy_id, occurred_at_ms, legacy_workspace_id, actor,
+                action, legacy_decision, resource_type, legacy_object_id,
+                legacy_reason_code, legacy_detail_json, legacy_prev_hash, legacy_hash
+         FROM audit_events WHERE legacy_seq IS NOT NULL ORDER BY legacy_seq",
     )?;
+    let expected = anchor.unwrap_or((0, "0".repeat(64)));
+    if expected != converted {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
     Ok(())
 }
 

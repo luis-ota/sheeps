@@ -41,7 +41,9 @@ impl NotificationSink for NoopNotifications {
 /// bound to the cell identity so a stale or foreign cell cannot satisfy it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EgressProof {
-    /// Dedicated network namespace the web cell must run in.
+    /// Name of the dedicated network namespace the web cell must run in. The
+    /// production verifier resolves it under its netns root and compares the
+    /// namespace identity with the calling process's own namespace.
     pub netns: String,
     /// Loopback-only proxy endpoint the cell must use for egress.
     pub proxy: String,
@@ -54,7 +56,8 @@ pub struct EgressProof {
 }
 
 impl EgressProof {
-    /// Build a proof. The cell digest must be a 32-byte SHA-256 hex string.
+    /// Build a proof. The netns must be a plain name; the proxy must be a
+    /// loopback `http://` authority with an explicit port.
     pub fn new(
         netns: impl Into<String>,
         proxy: impl Into<String>,
@@ -62,7 +65,7 @@ impl EgressProof {
     ) -> ToolResult<Self> {
         let netns = netns.into();
         let proxy = proxy.into();
-        if netns.is_empty() || netns.len() > 128 || netns.chars().any(char::is_control) {
+        if !valid_netns_name(&netns) {
             return Err(ToolError::EgressCellUnverified);
         }
         // The proxy must be an explicit loopback authority; anything else is
@@ -109,6 +112,18 @@ impl EgressProof {
             .text("execution", &self.execution_digest.to_string());
         canonical.finish()
     }
+}
+
+/// Whether `name` is a plain network-namespace name. The verifier joins it onto
+/// the netns root, so separators, parent references, and dot-prefixed names are
+/// refused.
+pub(crate) fn valid_netns_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
 /// Fail closed unless the addresses that will be connected to are exactly the

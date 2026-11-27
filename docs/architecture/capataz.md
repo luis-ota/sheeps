@@ -1,6 +1,6 @@
 # Capataz architecture
 
-**Status:** architecture proposal, not approved, no implementation.
+**Status:** architecture proposal, not approved. **Partly implemented in the `sheeps` binary:** the first-run onboarding (`sheeps onboarding`, `crates/sheeps/src/onboarding`) and the chat action policy, which only a capataz-generated policy may enable. The mediated administration catalog of this document (teams, channels, sheep and configuration, grants, purge) is **not** implemented.
 **Date:** 2026-11-25.
 **Scope:** a trusted sheep (`capataz`) that can manage other sheep, teams, channels, and configuration across workspaces. It edits content only through mediated, typed tools. It never touches the host directly.
 **Basis:** [target architecture](target.md), [engineering foundation](../engineering/foundation.md), [TUI direction](../product/tui-direction.md), [MVP](../product/mvp.md), [onboarding and the capataz](../product/onboarding-capataz.md).

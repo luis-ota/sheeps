@@ -1,6 +1,6 @@
 # Browser architecture
 
-**Status:** architecture proposal, not approved, no implementation.
+**Status:** architecture proposal, not approved. **Implementation:** `crates/sheeps-browser` holds the gateway and runtime slice (F0/F1 partial; open gaps in its `GAPS.md`). **Not wired:** the `sheeps` binary never constructs a `BrowserGateway`, so no sheep can use `browser.*` today. Real Browse use stays blocked until profile isolation is proven.
 **Date:** 2026-11-25.
 **Scope:** Browse as the pastor's real browser and the single browser backend for every sheep, always mediated by the `ToolGateway`; the `browser.*` catalog, login handoff, persistent and ephemeral profiles, explicit session grants with revocation, isolation, audit, the credential boundary, headful execution under Xvfb, egress, security, permission classes `a0`–`a3`, pinned versions, and tests.
 **Basis:** [target architecture](target.md), [capataz architecture](capataz.md), [Sheeps Server](automation-server.md), [engineering foundation](../engineering/foundation.md), [MVP](../product/mvp.md), [automation](../product/automation.md).

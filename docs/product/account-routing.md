@@ -1,6 +1,6 @@
 # Account routing and durable capacity waiting
 
-Status: product proposal, not implemented or approved for release. Date: 2026-11-25.
+Status: product proposal, not approved for release. **Partly implemented:** the registry and durable scheduler slice exists (see the implementation note); the release milestones below are not complete. Date: 2026-11-25.
 
 > Implementation slice: [`account-routing-implementation.md`](../architecture/account-routing-implementation.md) records the CLI and durable scheduler available on `feat/sheeps-accounts`. Full release remains gated by the milestones below.
 

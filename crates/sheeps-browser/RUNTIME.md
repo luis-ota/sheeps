@@ -43,11 +43,11 @@ approval is attached only by the trusted coordinator via `invoke_typed`.
   `record` returns `Result` and a failure fails the call closed.
 - `ProfileFiles`: required by `composition_ready`; per-run `0700` directories,
   erased at run end.
-- `SessionGrantRepository`: coordinator-owned, revocable session grants.
-  `FileGrantRepository` is the durable file-backed implementation; the
-  in-memory repository is test-only. `composition_ready` requires the durable
-  port and no `BrowserSessionPort` is accepted from the composition root.
-  `NoSessionGrants` fails closed.
+- `StoreGrantRepository`: coordinator-owned revocable grants in the canonical
+  SQLite store's settings table, using the same mutex-protected `Store` writer.
+  No separate JSON grant file exists. Production `composition_ready` accepts
+  this concrete repository and builds the grant-checking port itself. The
+  in-memory repository and `NoSessionGrants` are test-only.
 - `SessionGrant`: explicit `(grant_id, bot, run, profile, origins, verbs,
   expiry, revocation, approval_id)` record. A handoff also requires
   `BrowserGrant::allow_authenticated_sessions`.
@@ -70,8 +70,8 @@ id appears in a request, outcome, or audit event.
 ## What the composition root must still do
 
 1. Construct `BrowserRuntime::composition_ready` with production ports,
-   including a `FileGrantRepository` over the coordinator's private path; never
-   use `NoSessionGrants`, `NoopAudit`, or the fake adapter in production.
+   including a `StoreGrantRepository` sharing the coordinator's `Store`;
+   `NoopAudit`, `NoSessionGrants`, and the in-memory repository are test-only.
 2. Register profile bindings and offered profiles through `gateway_mut`, and
    put granted origins, tools, class ceiling, and the authenticated-session
    decision on the coordinator's `BrowserGrant`.

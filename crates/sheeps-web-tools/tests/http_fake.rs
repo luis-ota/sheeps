@@ -17,6 +17,7 @@ use sheeps_web_tools::audit::{
 use sheeps_web_tools::authorization::{
     Confirmation, ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
 };
+use sheeps_web_tools::budget::{BudgetLedger, QuotaLedger};
 use sheeps_web_tools::class::{ApprovalClass, SearchTool, WebTool};
 use sheeps_web_tools::error::{ToolError, ToolResult};
 use sheeps_web_tools::gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
@@ -27,6 +28,13 @@ use sheeps_web_tools::web::{AddressResolver, FirecrawlClient};
 use ulid::Ulid;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[test]
+fn production_composition_fails_closed_without_worker_and_store_proofs() {
+    let result =
+        sheeps_web_tools::WebToolsComposition::new(sheeps_web_tools::CompositionBuilder::new());
+    assert_eq!(result.unwrap_err(), ToolError::EgressCellUnverified);
+}
 
 const NOW: u64 = 1_700_000_000_000;
 
@@ -259,7 +267,7 @@ fn exa(server: &MockServer, region: SearchRegion) -> ExaClient {
         region,
         server.uri(),
         SecretString::from("fake-exa-key"),
-        Arc::new(sheeps_web_tools::ReqwestTransport::new().unwrap()),
+        Arc::new(sheeps_web_tools::ReqwestTransport::loopback_engine().unwrap()),
         RetryPolicy {
             status_attempts: 3,
             transport_attempts: 1,
@@ -273,7 +281,7 @@ fn firecrawl(server: &MockServer) -> FirecrawlClient {
     FirecrawlClient::with_transport(
         server.uri(),
         SecretString::from("fake-local-token"),
-        Arc::new(sheeps_web_tools::ReqwestTransport::new().unwrap()),
+        Arc::new(sheeps_web_tools::ReqwestTransport::loopback_engine().unwrap()),
         Duration::from_secs(2),
     )
     .unwrap()
@@ -298,6 +306,8 @@ fn build_gateway_with(
         notifier,
         verifier,
         egress_proof(),
+        BudgetLedger::default(),
+        QuotaLedger::default(),
     )
     .with_limits(WebToolsLimits {
         batch_poll_attempts: 3,
@@ -559,6 +569,8 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
+        BudgetLedger::default(),
+        QuotaLedger::default(),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     invoke(
@@ -809,6 +821,46 @@ async fn web_credentials_private_dns_and_cloud_fallback_fail_before_content_leak
         .code(),
         "E_CLOUD_FALLBACK"
     );
+}
+
+#[tokio::test]
+async fn web_urls_are_screened_as_egress_before_any_dispatch() {
+    let server = MockServer::start().await;
+    let audit = Arc::new(Audit::default());
+    let mut gateway = build_gateway(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        Arc::clone(&audit),
+        Arc::new(PublicResolver),
+    );
+    let principal = principal(SearchGrant::empty(), web_grant());
+    // A credential in the query string is refused before the engine sees it.
+    assert_eq!(
+        invoke(
+            &mut gateway,
+            &principal,
+            "web.read",
+            json!({"url": "https://example.com/?token=sk-abcdefghijklmnop"}),
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "E_SECRET_IN_EGRESS"
+    );
+    // Personal data in the path is refused the same way.
+    assert_eq!(
+        invoke(
+            &mut gateway,
+            &principal,
+            "web.read",
+            json!({"url": "https://example.com/users/person@example.com"}),
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "E_PII_IN_EGRESS"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1381,6 +1433,8 @@ async fn cache_hit_keeps_original_retrieval_time_and_avoided_estimate() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
+        BudgetLedger::default(),
+        QuotaLedger::default(),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     let first = invoke(

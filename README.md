@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/license-Apache--2.0-92A491?style=for-the-badge" alt="License: Apache-2.0">
 </p>
 
-> **Current phase:** research and workspace scaffold. The `feat/sheeps-accounts` branch adds a functional Codex/OpenAI account registry, deterministic admission, and durable capacity-wait scheduler; the remaining product milestones are still proposals.
+> **Current phase:** research plus a working local slice. The `sheeps` binary ships the TUI, onboarding, durable memory, chat M0–M3 and the Codex/OpenAI account registry, deterministic admission and durable capacity-wait scheduler (`feat/sheeps-accounts`). **The browser, web-tools and server crates (`sheeps-browser`, `sheeps-web-tools`, `sheeps-server`) are not wired to the binary**: no `browser.*`, `web.*`, `search.*` or HTTP edge is reachable from `sheeps` today. The remaining product milestones are still proposals.
 
 ---
 
@@ -147,7 +147,7 @@ slice does not claim cross-account native session portability.
 
 ## 🚧 Fora de escopo nesta fase
 
-- implementação do runtime, CLI, TUI ou servidor;
+- servidor público, hospedagem de modelos ou nuvem gerenciada (o `sheeps-server` existe como crate, mas não é ligado ao binário);
 - treinamento ou hospedagem de modelos;
 - clone de workspace de chat;
 - marketplace genérico de bots;
@@ -160,6 +160,33 @@ slice does not claim cross-account native session portability.
 gh repo clone luis-ota/sheeps
 cd sheeps
 ```
+
+## Binary installation
+
+The installer fetches a **published, non-draft, stable** GitHub release. It
+works only when the repository is public and such a release exists; otherwise
+it exits with `no published release found`. Current target: Linux x86_64.
+Requirements: `curl`, `jq`, `tar`, `sha256sum`. The default destination is
+`~/.local/bin` (no sudo); set `SHEEPS_INSTALL_DIR` to choose another directory.
+
+Inspect the installer before running it:
+
+```sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh
+less install.sh
+sh install.sh             # latest stable release
+sh install.sh v1.2.3      # an explicit published version
+```
+
+Piping straight into a shell also works, but runs code you have not read:
+`curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh`.
+
+The installer downloads the archive and `SHA256SUMS`, verifies the archive's
+checksum, and only then extracts and installs the binary atomically. A checksum
+detects corruption and mismatched files; it does not independently authenticate
+the publisher. For manual verification, download the versioned archive and
+`SHA256SUMS` from the release page and run `sha256sum -c SHA256SUMS` where they
+are.
 
 ## 🔎 Evidência e incertezas
 

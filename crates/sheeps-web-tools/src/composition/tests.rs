@@ -98,6 +98,17 @@ fn full_builder(dir: &Path) -> CompositionBuilder {
         .cell_digest(cell())
         .exa_region(SearchRegion::Us)
         .firecrawl_endpoint("http://127.0.0.1:3002")
+        .budgets(BudgetLedger::open(dir.join("budget.sqlite3")).unwrap())
+        .quotas(QuotaLedger::open(dir.join("quota.sqlite3")).unwrap())
+}
+
+/// Netns root in which the `web-cell` name used by these tests is this
+/// process's own network namespace, so the production verifier's namespace
+/// check passes for the live test process only.
+fn test_netns_root() -> tempfile::TempDir {
+    let root = private_tempdir();
+    std::os::unix::fs::symlink("/proc/self/ns/net", root.path().join("web-cell")).unwrap();
+    root
 }
 
 #[derive(Default)]
@@ -134,7 +145,10 @@ struct ObservedProxyVerifier(Arc<DispatchSpies>);
 impl EgressVerifier for ObservedProxyVerifier {
     async fn verify(&self, proof: &EgressProof) -> ToolResult<()> {
         self.0.verifier.fetch_add(1, Ordering::SeqCst);
-        ProxyEgressVerifier.verify(proof).await
+        let netns = test_netns_root();
+        ProxyEgressVerifier::with_netns_root(netns.path())
+            .verify(proof)
+            .await
     }
 
     async fn verify_connect(&self, expected: &[IpAddr], observed: &[IpAddr]) -> ToolResult<()> {
@@ -330,6 +344,30 @@ fn each_missing_dependency_and_volatile_store_fails_closed() {
     assert_eq!(
         WebToolsComposition::new(b).unwrap_err(),
         ToolError::InvalidRequest("composition.firecrawl_endpoint")
+    );
+    let mut b = full_builder(dir);
+    b.budgets = None;
+    assert_eq!(
+        WebToolsComposition::new(b).unwrap_err(),
+        ToolError::InvalidRequest("composition.budgets")
+    );
+    let mut b = full_builder(dir);
+    b.budgets = Some(BudgetLedger::default());
+    assert_eq!(
+        WebToolsComposition::new(b).unwrap_err(),
+        ToolError::Budget("store")
+    );
+    let mut b = full_builder(dir);
+    b.quotas = None;
+    assert_eq!(
+        WebToolsComposition::new(b).unwrap_err(),
+        ToolError::InvalidRequest("composition.quotas")
+    );
+    let mut b = full_builder(dir);
+    b.quotas = Some(QuotaLedger::default());
+    assert_eq!(
+        WebToolsComposition::new(b).unwrap_err(),
+        ToolError::Quota("store")
     );
 }
 
@@ -676,8 +714,12 @@ async fn live_execution_digest_mismatch_is_rejected_independently() {
     let proof = EgressProof::new("web-cell", endpoint, cell())
         .unwrap()
         .with_binding(allowlist.digest(), execution_binding_digest(&principal));
+    let netns = test_netns_root();
     assert_eq!(
-        ProxyEgressVerifier.verify(&proof).await.unwrap_err(),
+        ProxyEgressVerifier::with_netns_root(netns.path())
+            .verify(&proof)
+            .await
+            .unwrap_err(),
         ToolError::EgressCellUnverified
     );
     assert_eq!(spies.resolver.load(Ordering::SeqCst), 0);

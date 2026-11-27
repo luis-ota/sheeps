@@ -6,6 +6,7 @@
 //! acontecem fora da transação e são confirmados por recibos duráveis.
 
 pub mod account_model;
+pub mod accounting;
 pub mod backup;
 pub mod chat_model;
 pub mod connection;

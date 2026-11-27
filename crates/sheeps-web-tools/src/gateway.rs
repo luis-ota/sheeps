@@ -131,7 +131,9 @@ pub struct WebToolsGateway {
 
 impl WebToolsGateway {
     /// Construct a gateway. Every production dependency is injected explicitly,
-    /// including the single transactional audit/pending ledger.
+    /// including the single transactional audit/pending ledger and the budget
+    /// and quota ledgers. Production passes durable ledgers opened with
+    /// `BudgetLedger::open` and `QuotaLedger::open`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         exa: ExaClient,
@@ -144,6 +146,8 @@ impl WebToolsGateway {
         notifier: Arc<dyn NotificationSink>,
         egress: Arc<dyn EgressVerifier>,
         egress_proof: EgressProof,
+        budgets: BudgetLedger,
+        quotas: QuotaLedger,
     ) -> Self {
         Self {
             exa,
@@ -158,8 +162,8 @@ impl WebToolsGateway {
             egress,
             egress_proof,
             approvals: ApprovalLedger::default(),
-            budgets: BudgetLedger::default(),
-            quotas: QuotaLedger::default(),
+            budgets,
+            quotas,
             jobs: JobRegistry::default(),
             idempotency: BTreeMap::new(),
             policy_version: 1,
