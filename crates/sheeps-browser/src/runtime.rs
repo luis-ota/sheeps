@@ -38,7 +38,7 @@ use crate::session::{HandleGenerator, TabHandle};
 
 mod grants;
 
-pub use grants::FileGrantRepository;
+pub use grants::StoreGrantRepository;
 
 /// One model-facing call: a canonical tool name and a JSON argument object.
 ///
@@ -232,14 +232,15 @@ impl BrowserSessionPort for GrantSessionPort {
     }
 }
 
-/// Exact scope key of one stored grant.
+/// Exact scope key of one stored grant (test-only in-memory repository).
+#[cfg(test)]
 type GrantKey = (BotId, RunId, ProfileId);
 
 /// In-memory grant repository for offline tests only; never a production port.
 ///
 /// Records live behind an `Arc`, so every `GrantSessionPort` built from the
 /// same repository sees revocations and expiry immediately. Production uses
-/// [`FileGrantRepository`] instead.
+/// [`StoreGrantRepository`] instead.
 #[cfg(test)]
 #[derive(Debug, Default, Clone)]
 pub struct MemoryGrantRepository {
@@ -293,10 +294,13 @@ impl SessionGrantRepository for MemoryGrantRepository {
     }
 }
 
-/// Fail-closed port for composition tests and for placements with no grants.
+/// Fail-closed port for tests only. Production composition has no way to name
+/// it, and `composition_ready` never accepts a caller-supplied session port.
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoSessionGrants;
 
+#[cfg(test)]
 impl BrowserSessionPort for NoSessionGrants {
     fn authorize(
         &self,
@@ -331,16 +335,20 @@ pub struct BrowserRuntime {
 }
 
 impl BrowserRuntime {
-    /// Wrap an already-constructed gateway and the injected session port.
-    pub fn new(gateway: BrowserGateway, sessions: Box<dyn BrowserSessionPort>) -> Self {
+    /// Wrap an already-constructed gateway and a session port. Crate-private:
+    /// the composition root goes through `composition_ready`, which builds the
+    /// grant-checking port itself and cannot accept a caller-chosen one.
+    pub(crate) fn new(gateway: BrowserGateway, sessions: Box<dyn BrowserSessionPort>) -> Self {
         Self { gateway, sessions }
     }
 
     /// Build a composition-ready runtime with every port injected explicitly.
     ///
     /// The durable audit sink and the per-run profile directory are required
-    /// here; a caller that omits them cannot construct a runtime. This does
-    /// **not** wire the runtime into the binary (see `RUNTIME.md`).
+    /// here; a caller that omits them cannot construct a runtime. The grant
+    /// port is always `GrantSessionPort` over the injected repository: no
+    /// session port can be supplied from outside. This does **not** wire the
+    /// runtime into the binary (see `RUNTIME.md`).
     #[allow(clippy::too_many_arguments)]
     pub fn composition_ready(
         adapter: Box<dyn BrowseAdapter>,
@@ -350,7 +358,7 @@ impl BrowserRuntime {
         durable_audit: Box<dyn crate::audit::AuditSink>,
         approval_key: ApprovalKey,
         profile_files: ProfileFiles,
-        grants: Arc<dyn SessionGrantRepository>,
+        grants: Arc<StoreGrantRepository>,
     ) -> Self {
         let gateway = BrowserGateway::new(
             adapter,

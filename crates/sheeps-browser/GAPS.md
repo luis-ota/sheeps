@@ -63,6 +63,29 @@ below are open.
   exclusive browser process and storage directory. The fake explicitly opts in
   for offline tests. The current Browse MCP/CLI adapters provide no such proof,
   so no real session can be opened through them.
+  - *What is missing, exactly:* a real adapter must (a) pass the per-run `0700`
+    directory from `ProfileFiles` to Browse, (b) run a dedicated browser process
+    for that directory, (c) read back the directory or process identity Browse
+    actually used, and only then return `true` from
+    `profile_isolation_proven`. This branch has not verified whether the Browse
+    CLI/MCP wire offers (a)–(c); that needs the Browse binary and is not done
+    here. The binary, Exa and Firecrawl were not touched. Until then the
+    fail-closed refusal is the implemented control: no real session opens.
+- **F11 (mitigated) — grants use the canonical SQLite store.**
+  `StoreGrantRepository` shares the coordinator's `Store` writer and stores
+  scoped records in its existing settings table; no parallel JSON file or
+  migration is used. Production composition accepts this concrete repository.
+  Dedicated typed grant tables and migration remain future coordination work;
+  settings mutations must be restricted to trusted coordinator code.
+- **F12 (fixed) — test-only sinks and ports are not nameable in production.**
+  `NoopAudit` and `NoSessionGrants` are `cfg(test)`. `BrowserRuntime::new` is
+  crate-private, so the only production constructor is `composition_ready`,
+  which builds `GrantSessionPort` itself and accepts no caller-supplied
+  `BrowserSessionPort`.
+- **F13 (fixed) — grant file and pending reconciliation fail closed.**
+  The JSON grant repository was removed, eliminating its ignored permission
+  operations. The gateway marks its durable pending intents reconciled only after the
+  sweep succeeds; a failed sweep is retried on the next call.
 
 ## What the composition root must still do
 
@@ -73,8 +96,9 @@ absent and must be done before any sheep can call `browser.*`:
 1. Build `BrowserRuntime::composition_ready` with a real `BrowseAdapter`,
    `ArtifactStore`, `HandleGenerator`, durable `AuditSink` backed by the
    workspace hash chain, an `ApprovalKey` from the key store, `ProfileFiles`,
-   and a `FileGrantRepository` over the pastor's durable grant store. Never use
-   `NoSessionGrants`, `NoopAudit`, or the in-memory fake outside tests.
+   and a `StoreGrantRepository` sharing the coordinator's canonical `Store`. `NoopAudit`,
+   `NoSessionGrants`, and the in-memory fake are `cfg(test)` and cannot be
+   named in production.
 2. Register the gateway's profile bindings and offered profiles through the
    trusted side (`gateway_mut`), and put the run's granted origins and
    `authenticated_sessions` decision on the coordinator-side `BrowserGrant`.
@@ -84,7 +108,7 @@ absent and must be done before any sheep can call `browser.*`:
 4. Route human gates and `a3` step-up through the coordinator's approval UI;
    a model argument can never carry an `ApprovalProof` (`parse_call` rejects
    the field).
-5. Revoke grants in the durable `FileGrantRepository` at run end before calling
+5. Revoke grants in the canonical store at run end before calling
    `BrowserRuntime::end_run`; the port observes revocation on the next call.
 6. Enforce egress on the browser cell (proxy/netns), pin the Browse/Chromium
    versions, keep `OPENCODE_BROWSER_TOOLS=plain`, and keep the relay token and

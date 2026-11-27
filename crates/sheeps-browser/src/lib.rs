@@ -71,7 +71,7 @@ pub use artifact::{
     ArtifactLimits, ArtifactMetadata, ArtifactReceipt, ArtifactSink, ArtifactSource, ArtifactStore,
     LocalArtifacts, SealedUpload,
 };
-pub use audit::{AuditDecision, AuditEvent, AuditSink, NoopAudit};
+pub use audit::{AuditDecision, AuditEvent, AuditSink};
 pub use authorization::{
     ApprovalProof, ApprovalRequest, ApprovalSummary, BrowserGrant, ContentTaint, Principal,
 };
@@ -96,8 +96,8 @@ pub use protocol::{
     TabsCloseRequest, ToolOutcome, UploadRequest, WaitOutcome, WaitRequest,
 };
 pub use runtime::{
-    BrowserRuntime, BrowserSessionPort, FileGrantRepository, GrantSessionPort, NoSessionGrants,
-    SessionGrant, SessionGrantRepository, SessionVerb, ToolCall, parse_call,
+    BrowserRuntime, BrowserSessionPort, GrantSessionPort, SessionGrant, SessionGrantRepository,
+    SessionVerb, StoreGrantRepository, ToolCall, parse_call,
 };
 pub use session::{
     BrowseTab, BrowserSession, HandleGenerator, SequenceHandleGenerator, SessionDraft,

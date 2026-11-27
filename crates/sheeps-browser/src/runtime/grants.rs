@@ -1,23 +1,16 @@
-//! Durable, coordinator-owned session-grant storage.
-//!
-//! The repository is a file-backed port: every mutation is written to a
-//! temporary file, flushed, renamed over the canonical file, and the parent
-//! directory is flushed. A crash after rename leaves either the old or the new
-//! complete record, never a truncated one. The path is supplied by the
-//! coordinator and never comes from a model argument.
+//! Session grants stored in the canonical SQLite store's settings table.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
+use sheeps_store::{SetSetting, Store};
 
 use super::{
-    BrowserError, BrowserResult, GrantKey, ProfileId, SessionGrant, SessionGrantRepository,
-    SessionVerb, TabHandle,
+    BrowserError, BrowserResult, ProfileId, SessionGrant, SessionGrantRepository, SessionVerb,
+    TabHandle,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,19 +25,6 @@ struct StoredGrant {
     expires_at: u64,
     revoked_at: Option<u64>,
     approval_id: String,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct StoredGrants {
-    grants: BTreeMap<String, StoredGrant>,
-}
-
-fn key_of(bot: BotId, run: RunId, profile: &ProfileId) -> GrantKey {
-    (bot, run, profile.clone())
-}
-
-fn key_text(key: &GrantKey) -> String {
-    format!("{}:{}:{}", key.0.as_ulid(), key.1.as_ulid(), key.2.as_str())
 }
 
 fn encode(grant: &SessionGrant) -> StoredGrant {
@@ -106,93 +86,47 @@ fn decode(raw: StoredGrant) -> BrowserResult<SessionGrant> {
     })
 }
 
-/// A durable session-grant repository backed by one JSON file.
-///
-/// Construct one per coordinator, pointed at its private grant directory. The
-/// clone shares only the path, so rebuilding the repository observes revocations
-/// written by a previous instance.
-#[derive(Debug, Clone)]
-pub struct FileGrantRepository {
-    path: PathBuf,
+/// Repository sharing the coordinator's canonical single-writer store.
+/// All operations hold its mutex; no parallel grant file is used.
+pub struct StoreGrantRepository {
+    store: Arc<Mutex<Store>>,
 }
 
-impl FileGrantRepository {
-    /// Open (or create) the grant file at `path`.
-    pub fn open(path: impl Into<PathBuf>) -> BrowserResult<Self> {
-        let path = path.into();
-        let parent = path
-            .parent()
-            .ok_or(BrowserError::InvalidRequest("grant.path"))?;
-        fs::create_dir_all(parent).map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-        if !path.exists() {
-            Self::write_all(&path, &StoredGrants::default())?;
-        }
-        Ok(Self { path })
+impl StoreGrantRepository {
+    /// Use the same store instance as the coordinator.
+    pub fn new(store: Arc<Mutex<Store>>) -> Self {
+        Self { store }
     }
 
-    /// Path of the durable grant file (diagnostics only).
-    pub fn path(&self) -> &Path {
-        &self.path
+    fn key(bot: BotId, run: RunId, profile: &ProfileId) -> String {
+        format!(
+            "browser.grant.{}.{}.{}",
+            bot.as_ulid(),
+            run.as_ulid(),
+            profile.as_str()
+        )
     }
 
-    fn read_all(&self) -> BrowserResult<StoredGrants> {
-        let mut bytes = Vec::new();
-        File::open(&self.path)
-            .map_err(|_| BrowserError::Unavailable("grant_storage"))?
-            .read_to_end(&mut bytes)
+    /// Store or replace a grant in the canonical database.
+    pub fn put(&self, grant: SessionGrant) -> BrowserResult<()> {
+        let mut store = self
+            .store
+            .lock()
             .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-        serde_json::from_slice(&bytes).map_err(|_| BrowserError::Unavailable("grant_storage"))
-    }
-
-    fn write_all(path: &Path, records: &StoredGrants) -> BrowserResult<()> {
-        let bytes =
-            serde_json::to_vec(records).map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-        let temp = path.with_extension("tmp");
-        {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&temp)
-                .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-            }
-            file.write_all(&bytes)
-                .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-            file.sync_all()
-                .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-        }
-        fs::rename(&temp, path).map_err(|_| BrowserError::Unavailable("grant_storage"))?;
-        #[cfg(unix)]
-        {
-            if let Some(parent) = path.parent() {
-                if let Ok(dir) = File::open(parent) {
-                    let _ = dir.sync_all();
-                }
-            }
-        }
+        let key = Self::key(grant.bot_id, grant.run_id, &grant.profile_id);
+        let value = serde_json::to_value(encode(&grant))
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
+        store
+            .set_setting(SetSetting {
+                key,
+                value,
+                updated_at_ms: 0,
+            })
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
         Ok(())
     }
 
-    /// Store or replace one grant, bound to its exact scope.
-    pub fn put(&self, grant: SessionGrant) -> BrowserResult<()> {
-        let mut records = self.read_all()?;
-        records.grants.insert(
-            key_text(&key_of(grant.bot_id, grant.run_id, &grant.profile_id)),
-            encode(&grant),
-        );
-        Self::write_all(&self.path, &records)
-    }
-
-    /// Revoke a grant. The change is durable before this returns.
+    /// Revoke the current grant atomically with respect to other repository operations.
     pub fn revoke(
         &self,
         bot: BotId,
@@ -200,36 +134,60 @@ impl FileGrantRepository {
         profile: &ProfileId,
         at: Timestamp,
     ) -> BrowserResult<bool> {
-        let mut records = self.read_all()?;
-        let key = key_text(&key_of(bot, run, profile));
-        let Some(grant) = records.grants.get_mut(&key) else {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
+        let key = Self::key(bot, run, profile);
+        let Some(record) = store
+            .get_setting(&key)
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?
+        else {
             return Ok(false);
         };
-        grant.revoked_at = Some(at.as_millis());
-        Self::write_all(&self.path, &records)?;
+        let mut raw: StoredGrant = serde_json::from_value(record.value)
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
+        let decoded = decode(raw.clone())?;
+        if decoded.bot_id != bot || decoded.run_id != run || decoded.profile_id != *profile {
+            return Err(BrowserError::Unavailable("grant_storage"));
+        }
+        raw.revoked_at = Some(at.as_millis());
+        let value =
+            serde_json::to_value(raw).map_err(|_| BrowserError::Unavailable("grant_storage"))?;
+        store
+            .set_setting(SetSetting {
+                key,
+                value,
+                updated_at_ms: record.updated_at_ms,
+            })
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
         Ok(true)
-    }
-
-    /// Read the current grant, including revocation, from disk.
-    pub fn load_grant(
-        &self,
-        bot: BotId,
-        run: RunId,
-        profile: &ProfileId,
-    ) -> BrowserResult<Option<SessionGrant>> {
-        let records = self.read_all()?;
-        let key = key_text(&key_of(bot, run, profile));
-        records.grants.get(&key).cloned().map(decode).transpose()
     }
 }
 
-impl SessionGrantRepository for FileGrantRepository {
+impl SessionGrantRepository for StoreGrantRepository {
     fn load(
         &self,
         bot: BotId,
         run: RunId,
         profile: &ProfileId,
     ) -> BrowserResult<Option<SessionGrant>> {
-        self.load_grant(bot, run, profile)
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
+        let Some(record) = store
+            .get_setting(&Self::key(bot, run, profile))
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?
+        else {
+            return Ok(None);
+        };
+        let raw = serde_json::from_value(record.value)
+            .map_err(|_| BrowserError::Unavailable("grant_storage"))?;
+        let grant = decode(raw)?;
+        if grant.bot_id != bot || grant.run_id != run || grant.profile_id != *profile {
+            return Err(BrowserError::Unavailable("grant_storage"));
+        }
+        Ok(Some(grant))
     }
 }
