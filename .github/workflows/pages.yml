@@ -1,0 +1,49 @@
+name: Project page
+
+on:
+  push:
+    branches: [main]
+  public:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'public' || github.event_name == 'workflow_dispatch')
+    runs-on: instabox-medium
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check static site files
+        run: |
+          test -s site/index.html
+          test -s site/style.css
+          test -s site/sheeps-banner.svg
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'public' || github.event_name == 'workflow_dispatch')
+    needs: upload
+    runs-on: instabox-medium
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
