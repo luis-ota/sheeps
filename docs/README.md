@@ -1,6 +1,6 @@
 # sheeps documentation
 
-This directory holds the **architecture, research and proposals** for the project. Each document declares its own status: proposal, partially implemented or implemented. What actually runs is in the `sheeps` binary and the crates in `crates/`; the binary-wiring status is in the table at the end of this file.
+This directory holds the **structure, research and proposals** for the project. Each document declares its own status: proposal, partially implemented or implemented. What actually runs is in the `sheeps` binary and the crates in `crates/`; the binary-wiring status is in the table at the end of this file.
 
 ## Index
 

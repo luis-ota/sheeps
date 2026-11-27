@@ -24,7 +24,7 @@ Questions 1–13 remain pending; 14–27 are proposals incorporated on 25/11/202
 | 8 | Coordinator | On-demand process; native service | On demand in the MVP; service later | Smaller install surface; 24/7 can wait for the next phase | Measure recovery after reboot and laptop sleep |
 | 9 | Updating `hc` | Separate dependency; signed bundle | Separate dependency initially | Preserves Core updates and licenses; a bundle requires more supply-chain work | Measure onboarding drop-off caused by a missing `hc` |
 | 10 | License | Apache-2.0; MIT; other | Apache-2.0, if open source is intended | Aligns with the Core and favors the ecosystem; legal/product decision | Define governance, brand and eventual commercialization |
-| 11 | macOS/Windows CI | InstaBox only; native exception | Small exception for releases | InstaBox runners are Linux; no native smoke test without an exception | Explicit approval, since it involves zero-cost infrastructure |
+| 11 | macOS/Windows CI | InstaBox only; native exception | Small exception for releases | InstaBox runners are Linux; no native smoke test without an exception | Explicit approval, since it affects the zero-cost policy and infrastructure |
 | 12 | Monetization | Local open source; team/cloud plans | Charge for governance/operations, not AI | Avoids reselling tokens and competing only on price | Validate willingness to pay after beta |
 | 13 | Sheep representation | Always the 8x3 face; mini sprite + face in details; 2-line compact face | Mini sprite in the sidebar + 8x3 face in details | Professional lists favor compact rows, but the supplied face is part of the identity | Compare legibility and density at 80x24 and 120x32 |
 | 14 | Privileged role | capataz as a new entity; sheep with an official template | **normal sheep with the `capataz` template** | Reuses registry, run, fence, trail and gate; avoids a second domain model | Validate in onboarding and toolset; see [onboarding](product/onboarding-capataz.md) |
@@ -40,7 +40,7 @@ Questions 1–13 remain pending; 14–27 are proposals incorporated on 25/11/202
 | 24 | `sheep.stop` | `a1`; `a2` conditional | **`a2` if there is an unpublished artifact** | Lost work is a real decision | Test with a pending artifact |
 | 25 | Capataz in a separate Core/session | yes; share | **yes** | `stop` on a tree must not reach the capataz | Isolation spike |
 | 26 | Standing grant for `tell`/`pause` | 24 h; no | **yes**, with count and TTL | Reduces approval fatigue for reversible actions | Measure approvals per day |
-| 27 | Capataz release | big bang; phases | **F0–F3**, with security/test gate | Broad mutations require a green attack suite and 0 unaudited operations | Review the gate between phases; see [architecture](architecture/capataz.md#13-fases-f0-f3-e-liberacao) |
+| 27 | Capataz release | big bang; phases | **F0–F3**, with security/test gate | Broad mutations require a green attack suite and 0 unaudited operations | Review the gate between phases; see [architecture](architecture/capataz.md#14-phases-f0-f3-and-release) |
 
 ## Before writing product code
 

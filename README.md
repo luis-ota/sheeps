@@ -88,7 +88,7 @@ No item is approved as final scope.
 
 `capataz` is not a new kind of entity. It is a normal sheep, created from the official `capataz` template, with a fixed slot in the TUI, administration tools and its own conversation. It runs low-risk actions and **proposes** the rest: it never approves a gate, never widens its own fence and never deletes data on its own. The default name is `bento`, and all visible system text and all user, bot or channel names are lowercase.
 
-The recommended delivery is incremental: **F0** shadow (read-only and plans), **F1** lifecycle, **F2** configuration and channels, **F3** grants and double confirmation. Broad mutations (`purge`, removing a pasture, granting a grant, creating a sheep with an `act` fence) are released only after the security gate and tests.
+The recommended delivery is incremental: **F0** shadow (read-only and plans), **F1** lifecycle, **F2** configuration and channels, **F3** grants and double confirmation. Broad mutations (`purge`, removing a pasture, issuing a grant, creating a sheep with an `act` fence) are released only after the security gate and tests.
 
 - [Onboarding and capataz](docs/product/onboarding-capataz.md)
 - [capataz architecture](docs/architecture/capataz.md)

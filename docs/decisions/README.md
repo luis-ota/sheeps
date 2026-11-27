@@ -35,16 +35,16 @@ A recommendation becomes `Accepted` only after validation and explicit approval 
 | 011 | Normal CI on `instabox-medium` | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
 | 012 | Native exception for macOS/Windows signing/smoke | Proposed — requires approval | [Engineering foundation](../engineering/foundation.md#15-pipelines-and-commands) |
 | 013 | Ratatui + Crossterm for the interactive TUI | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
-| 014 | `steward` role, privilege through scoped capabilities | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
-| 015 | `ToolGateway` outside the sandbox; model without `HerdrClient` | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
-| 016 | Intent ticket + plan frozen by hash | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
-| 017 | Append-only chained audit, atomic with the outbox | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
-| 018 | Classes `a0`–`a3`; `a3` with local step-up, never via a channel | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
-| 019 | Capataz in a dedicated sandbox/Core | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
-| 020 | Idempotent `operations` with `unknown` state and reconciliation | Proposed | [capataz architecture](../architecture/capataz.md#15-adrs-propostos) |
+| 014 | `steward` role, privilege through scoped capabilities | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 015 | `ToolGateway` outside the sandbox; model without `HerdrClient` | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 016 | Intent ticket + plan frozen by hash | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 017 | Append-only chained audit, atomic with the outbox | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 018 | Classes `a0`–`a3`; `a3` with local step-up, never via a channel | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 019 | Capataz in a dedicated sandbox/Core | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 020 | Idempotent `operations` with `unknown` state and reconciliation | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
 | 021 | Capataz as a sheep from the official template, not a new entity | Proposed | [Onboarding and capataz](../product/onboarding-capataz.md#2-what-bento-is-and-is-not) |
 | 022 | Visible text and display names in lowercase; `bento` as default | Accepted — user requirement | [Onboarding and capataz](../product/onboarding-capataz.md#11-lowercase-rule) |
-| 023 | Capataz release in phases F0–F3; broad mutations only after security/tests | Proposed | [capataz architecture](../architecture/capataz.md#13-fases-f0-f3-e-liberacao) |
+| 023 | Capataz release in phases F0–F3; broad mutations only after security/tests | Proposed | [capataz architecture](../architecture/capataz.md#14-phases-f0-f3-and-release) |
 
 ## Product decisions not yet turned into ADRs
 

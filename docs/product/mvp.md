@@ -1,4 +1,4 @@
-# Product, experience and MVP of sheeps
+# sheeps product, experience and MVP
 
 **Status:** research proposal, not approved.  
 **Date:** 24/11/2026  
@@ -15,7 +15,7 @@
 | **MausBot** | Desktop app that turns agent CLIs into chats. Bots have their own model, instructions, folder, apps, computer and routines. Local harness on `127.0.0.1`; data in `~/.openmausbot`. Templates open as an editable draft before creation. The documentation says bots start in **Full access** and that approvals depend on the engine's own system; MausBot adds no confirmation layer of its own. [Home](https://mausbot.com/), [bots and threads](https://docs.openmausbot.com/docs/features/bots-and-tasks), [approvals](https://docs.openmausbot.com/docs/features/approvals-and-inspector), [security](https://docs.openmausbot.com/docs/security). |
 | **Grok Bot** | Focus on "AI teammates" with their own cloud computer, app use, routines, Slack, Microsoft Teams and meetings. Marketplace by function: sales, engineering, marketing, operations etc. Sensitive actions can go through Auto Review. Public plans of US$ 30/100/200 per month. [Product](https://x.ai/bot), [marketplace](https://x.ai/bot/marketplace), [1.0 launch, 11/11/2026](https://x.ai/news/grok-bot-1-0). |
 | **Herdr / herdr-core** | Persistent terminal runtime. `hc` starts programs and agents, and allows delegating, waiting, reading, driving and attaching; terminals survive the client closing. SSH machines join the same list. Templates are Markdown with a command and instructions. OpenRPC API and events are available. App, TUI and core are Apache 2.0. **The core is not a sandbox nor a permission broker:** programs run with the user's access, there is no separate authentication per client, and the state is not encrypted by the core. [Core](https://herdr.dev/core/), [README](https://github.com/herdrdev/herdr-core), [security](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md). |
-| **Herdr states** | The TUI documentation recognizes `working`, `blocked`, `done`, `idle` and `unknown`. `done` and `idle` are not yet marked as seen; different clients may show different badges. `blocked` means a recognized question or approval UI. The documentation warns that `idle` does not automatically authorize an action. [Agents](https://herdr.dev/tui/docs/agents/), [automation](https://herdr.dev/tui/docs/agent-automation/). |
+| **Herdr states** | The TUI documentation recognizes `working`, `blocked`, `done`, `idle` and `unknown`. `done` is `idle` not yet marked as seen; different clients may show different badges. `blocked` means a recognized question or approval UI. The documentation warns that `idle` does not automatically authorize an action. [Agents](https://herdr.dev/tui/docs/agents/), [automation](https://herdr.dev/tui/docs/agent-automation/). |
 
 **Factual conclusion:** the four competitors prioritize chat, desktop or cloud. Herdr already delivers the terminal-first piece — a persistent, multi-machine and delegable runtime — but on its own it does not deliver a product with roles, approvals, a catalog and work journeys.
 
@@ -363,7 +363,7 @@ Goal: **first useful result within 5 minutes**, without a cloud account.
 - managed cloud;
 - open marketplace;
 - Windows as a supported platform;
-- an own sandbox;
+- a sandbox of our own;
 - autonomy for production.
 
 ### MVP acceptance criteria

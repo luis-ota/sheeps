@@ -2,7 +2,7 @@
 
 **Status:** measured and within targets (p99).  
 **Measurement date:** 25/11/2026.  
-**Measured commit:** `797f540` (`perf(tui): remove subprocess from startup and trim the hot path`).  
+**Measured commit:** `797f540` (commit subject, original in Portuguese, kept verbatim: `perf(tui): remover subprocesso do startup e enxugar caminho quente`; English translation, not the original: "perf(tui): remove subprocess from startup and trim the hot path").  
 **Command:** `sheeps bench --samples 1200`.
 
 This document records the TUI latency targets, the benchmark result and the
