@@ -1,402 +1,396 @@
-# Produto, experiencia e MVP do Sheeps
+# sheeps product, experience and MVP
 
-**Status:** proposta de pesquisa, nao aprovada.  
-**Data:** 24/11/2026  
-**Metodo:** inspecao de paginas publicas, screenshots e documentacao. Os concorrentes nao foram instalados nem testados; afirmacoes sobre eles sao o que os proprios sites documentam.
+**Status:** research proposal, not approved.  
+**Date:** 24/11/2026  
+**Method:** inspection of public pages, screenshots and documentation. The competitors were not installed or tested; claims about them are what their own sites document.
 
-> **Atualizacao de direcao — 24/11/2026:** o usuario definiu a TUI como superficie principal, com qualidade de OpenCode/Herdr, interacao completa por mouse e teclado e uma ovelhinha para cada bot. Esta fase continua sendo apenas estudo. Veja [direcao de TUI](tui-direction.md).
+> **Direction update — 24/11/2026:** the user set the TUI as the main surface, with OpenCode/Herdr quality, full mouse and keyboard interaction and a little sheep for each bot. This phase is still only a study. See [TUI direction](tui-direction.md).
 
-## 1. Fatos observados
+## 1. Observed facts
 
-| Superficie | Fatos observados |
+| Surface | Observed facts |
 |---|---|
-| **agentes.chat** | Posiciona-se como chat de equipe com pessoas e agentes, em open beta. Oferece canais, wiki, Drive, tarefas, orcamento e proprietario por agente. O workspace cloud tem computador sempre ligado; cada agente tem usuario, pasta, tela e browser proprios. Modelos vem de assinatura ou API do cliente. Acoes sensiveis pedem aprovacao; merge, deploy e rollback sempre esperam um humano. Rotinas podem ser de leitura ou acao; writes em apps conectados pedem aprovacao. Precos publicos: US$ 29/49/99 por mes. [Home](https://agentes.chat/), [approvals, atualizado em 14/11/2026](https://agentes.chat/docs/approvals), [rotinas, atualizado em 14/11/2026](https://agentes.chat/features/routines-and-missions). |
-| **OpenBot** | Workspace desktop local-first, persistente e multi-provider. Agentes tem instrucoes, workspace e conversa proprios; podem trocar mensagens, arquivos e tarefas. Ha workflows com etapas de aprovacao e agendamento, alem de multiplayer. O site diz que dados ficam no computador. O README do projeto, porem, adverte que os agentes rodam com `danger-full-access` e `approvalPolicy: never` apos o consentimento inicial. [Home](https://openbot.run/), [guia de workflows, 17/11/2026](https://openbot.run/guides/ai-agent-workflows), [README](https://github.com/nightly-labs/openbot). |
-| **MausBot** | App desktop que transforma CLIs de agentes em chats. Bots tem modelo, instrucoes, pasta, apps, computador e rotinas proprios. Harness local em `127.0.0.1`; dados em `~/.openmausbot`. Templates abrem como rascunho editavel antes da criacao. A documentacao diz que bots comecam em **Full access** e que as aprovacoes dependem do sistema do engine; o MausBot nao adiciona uma camada propria de confirmacao. [Home](https://mausbot.com/), [bots e threads](https://docs.openmausbot.com/docs/features/bots-and-tasks), [approvals](https://docs.openmausbot.com/docs/features/approvals-and-inspector), [security](https://docs.openmausbot.com/docs/security). |
-| **Grok Bot** | Foco em “AI teammates” com computador cloud proprio, uso de apps, rotinas, Slack, Microsoft Teams e reunioes. Marketplace por funcoes: vendas, engenharia, marketing, operacoes etc. Acoes sensiveis podem passar por Auto Review. Planos publicos de US$ 30/100/200 por mes. [Produto](https://x.ai/bot), [marketplace](https://x.ai/bot/marketplace), [lancamento 1.0, 11/11/2026](https://x.ai/news/grok-bot-1-0). |
-| **Herdr / herdr-core** | Runtime de terminais persistentes. `hc` inicia programas e agentes, permite delegar, esperar, ler, dirigir e anexar; terminais sobrevivem ao fechamento do cliente. Maquinas SSH entram na mesma lista. Templates sao Markdown com comando e instrucoes. API OpenRPC e eventos estao disponiveis. App, TUI e core sao Apache 2.0. **O core nao e sandbox nem permission broker:** programas rodam com o acesso do usuario, nao ha autenticacao separada por cliente e o estado nao e criptografado pelo core. [Core](https://herdr.dev/core/), [README](https://github.com/herdrdev/herdr-core), [security](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md). |
-| **Estados do Herdr** | A documentacao do TUI reconhece `working`, `blocked`, `done`, `idle` e `unknown`. `done` e `idle` ainda nao marcado como visto; clientes diferentes podem exibir badges diferentes. `blocked` significa UI de pergunta ou aprovacao reconhecida. A documentacao alerta que `idle` nao autoriza automaticamente uma acao. [Agents](https://herdr.dev/tui/docs/agents/), [automacao](https://herdr.dev/tui/docs/agent-automation/). |
+| **agentes.chat** | Positions itself as a team chat with people and agents, in open beta. Offers channels, wiki, Drive, tasks, budget and an owner per agent. The cloud workspace has an always-on computer; each agent has its own user, folder, screen and browser. Models come from the client's subscription or API. Sensitive actions require approval; merge, deploy and rollback always wait for a human. Routines can be read-only or action-based; writes to connected apps require approval. Public prices: US$ 29/49/99 per month. [Home](https://agentes.chat/), [approvals, updated 14/11/2026](https://agentes.chat/docs/approvals), [routines, updated 14/11/2026](https://agentes.chat/features/routines-and-missions). |
+| **OpenBot** | Local-first, persistent, multi-provider desktop workspace. Agents have their own instructions, workspace and conversation; they can exchange messages, files and tasks. There are workflows with approval steps and scheduling, plus multiplayer. The site says data stays on the computer. The project README, however, warns that agents run with `danger-full-access` and `approvalPolicy: never` after the initial consent. [Home](https://openbot.run/), [workflow guide, 17/11/2026](https://openbot.run/guides/ai-agent-workflows), [README](https://github.com/nightly-labs/openbot). |
+| **MausBot** | Desktop app that turns agent CLIs into chats. Bots have their own model, instructions, folder, apps, computer and routines. Local harness on `127.0.0.1`; data in `~/.openmausbot`. Templates open as an editable draft before creation. The documentation says bots start in **Full access** and that approvals depend on the engine's own system; MausBot adds no confirmation layer of its own. [Home](https://mausbot.com/), [bots and threads](https://docs.openmausbot.com/docs/features/bots-and-tasks), [approvals](https://docs.openmausbot.com/docs/features/approvals-and-inspector), [security](https://docs.openmausbot.com/docs/security). |
+| **Grok Bot** | Focus on "AI teammates" with their own cloud computer, app use, routines, Slack, Microsoft Teams and meetings. Marketplace by function: sales, engineering, marketing, operations etc. Sensitive actions can go through Auto Review. Public plans of US$ 30/100/200 per month. [Product](https://x.ai/bot), [marketplace](https://x.ai/bot/marketplace), [1.0 launch, 11/11/2026](https://x.ai/news/grok-bot-1-0). |
+| **Herdr / herdr-core** | Persistent terminal runtime. `hc` starts programs and agents, and allows delegating, waiting, reading, driving and attaching; terminals survive the client closing. SSH machines join the same list. Templates are Markdown with a command and instructions. OpenRPC API and events are available. App, TUI and core are Apache 2.0. **The core is not a sandbox nor a permission broker:** programs run with the user's access, there is no separate authentication per client, and the state is not encrypted by the core. [Core](https://herdr.dev/core/), [README](https://github.com/herdrdev/herdr-core), [security](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md). |
+| **Herdr states** | The TUI documentation recognizes `working`, `blocked`, `done`, `idle` and `unknown`. `done` is `idle` not yet marked as seen; different clients may show different badges. `blocked` means a recognized question or approval UI. The documentation warns that `idle` does not automatically authorize an action. [Agents](https://herdr.dev/tui/docs/agents/), [automation](https://herdr.dev/tui/docs/agent-automation/). |
 
-**Conclusao factual:** os quatro concorrentes priorizam chat, desktop ou cloud. O Herdr ja entrega a peca terminal-first — runtime persistente, multi-maquina e delegavel — mas nao entrega, por si so, um produto com papeis, approvals, catalogo e jornadas de trabalho.
+**Factual conclusion:** the four competitors prioritize chat, desktop or cloud. Herdr already delivers the terminal-first piece — a persistent, multi-machine and delegable runtime — but on its own it does not deliver a product with roles, approvals, a catalog and work journeys.
 
-## 2. Produto recomendado
+## 2. Recommended product
 
-> **Sheeps e um plano de controle terminal-first para pastores humanos conduzirem pequenos rebanhos de agentes persistentes em suas proprias maquinas, usando herdr-core como runtime.**
+> **sheeps is a terminal-first control plane for human shepherds to lead small flocks of persistent agents on their own machines, using herdr-core as the runtime.**
 
-### Promessa central
+### Central promise
 
-“Voce entrega um resultado, define a cerca e so e interrompido quando existe uma decisao real.”
+"You deliver a result, set the fence, and are interrupted only when a real decision exists."
 
-### Arquitetura de produto
+### Product architecture
 
-- **herdr-core / `hc`:** dono dos terminais, processos, eventos, status, maquinas SSH e attach.
-- **CLIs de agentes:** Claude Code, Codex, OpenCode, Pi etc.; o Sheeps nao reimplementa o modelo.
-- **Sheeps:** identidade da ovelha, pasto, templates, cerca, fila de aprovacoes, recibos de execucao, rotinas e resultados verificaveis.
-- **Isolamento real:** container, devcontainer, VM ou usuario Unix separado quando a tarefa nao for confiavel.
+- **herdr-core / `hc`:** owns terminals, processes, events, status, SSH machines and attach.
+- **Agent CLIs:** Claude Code, Codex, OpenCode, Pi etc.; sheeps does not reimplement the model.
+- **sheeps:** sheep identity, pasture, templates, fence, approval queue, execution receipts, routines and verifiable results.
+- **Real isolation:** container, devcontainer, VM or a separate Unix user when the task is not trusted.
 
-### Diferenciacao
+### Differentiation
 
-| Dimensao | Concorrentes observados | Sheeps recomendado |
+| Dimension | Observed competitors | Recommended sheeps |
 |---|---|---|
-| Interface principal | Chat ou desktop | **TUI profissional e interativa**; CLI e JSON para automacao |
-| Execucao | Cloud ou app local | Local e SSH via herdr-core |
-| Modelo | Alguns multi-provider; Grok Bot vinculado ao ecossistema Grok | Qualquer CLI compativel |
-| Controle | Aprovacao dentro do chat ou dependente do engine | Fila humana central, auditavel e scriptavel |
-| Resultado | Conversa e arquivos soltos | Contrato de saida: resumo, diff, logs e checks |
-| Multimaquina | Presente em alguns | Nativo desde o MVP |
-| Dependencia de nuvem | Forte em agentes.chat e Grok Bot | Nenhuma para o MVP |
+| Main interface | Chat or desktop | **Professional, interactive TUI**; CLI and JSON for automation |
+| Execution | Cloud or local app | Local and SSH via herdr-core |
+| Model | Some multi-provider; Grok Bot tied to the Grok ecosystem | Any compatible CLI |
+| Control | Approval inside the chat or dependent on the engine | Central, auditable, scriptable human queue |
+| Result | Conversation and loose files | Output contract: summary, diff, logs and checks |
+| Multi-machine | Present in some | Native from the MVP |
+| Cloud dependency | Strong in agentes.chat and Grok Bot | None for the MVP |
 
-### Fora do escopo
+### Out of scope
 
-Nao construir no MVP: chat de equipe, wiki, Drive, Slack/Teams, marketplace amplo, voz, reunioes, billing cloud ou automacao irrestrita.
+Not to build in the MVP: team chat, wiki, Drive, Slack/Teams, a broad marketplace, voice, meetings, cloud billing or unrestricted automation.
 
-## 3. Naming da metafora
+## 3. Naming the metaphor
 
-Produto: **Sheeps**. Binario canonico proposto: **`sheep`**, no singular, para uma CLI natural.
+Product: **sheeps**. Proposed canonical binary: **`sheep`**, singular, for a natural CLI.
 
-| Termo | Significado | Uso |
+| Term | Meaning | Usage |
 |---|---|---|
-| **Pastor** | Operador humano | “O pastor aprova ou recusa.” |
-| **Rebanho** | Conjunto de ovelhas | `sheep ls` mostra o rebanho. |
-| **Ovelha** | Agente persistente: terminal + papel + cerca + pasto | “A ovelha `reviewer` esta trabalhando.” |
-| **Pasto** | Repositorio ou diretorio permitido | `sheep pasture add ~/dev/api` |
-| **Cerca** | Politica de acesso e acoes | Modos `read`, `write`, `act`. |
-| **Portao** | Confirmacao humana | Fila `sheep approvals`. |
-| **Marca** | Template reutilizavel | `sheep template add reviewer`. |
-| **Rastro** | Registro de execucao | Recebido por `sheep result`. |
-| **Sino** | Notificacao | `sheep bell on`. |
+| **Shepherd** | Human operator | "The shepherd approves or refuses." |
+| **Flock** | Set of sheep | `sheep ls` shows the flock. |
+| **Sheep** | Persistent agent: terminal + role + fence + pasture | "The `reviewer` sheep is working." |
+| **Pasture** | Allowed repository or directory | `sheep pasture add ~/dev/api` |
+| **Fence** | Access and action policy | Modes `read`, `write`, `act`. |
+| **Gate** | Human confirmation | `sheep approvals` queue. |
+| **Mark** | Reusable template | `sheep template add reviewer`. |
+| **Trail** | Execution record | Received via `sheep result`. |
+| **Bell** | Notification | `sheep bell on`. |
 
-Evitar termos como “matar” ou “abater” para operacoes destrutivas. Usar `stop`, `archive`, `dismiss`.
+Avoid terms like "kill" or "slaughter" for destructive operations. Use `stop`, `archive`, `dismiss`.
 
-## 4. Personas e jobs-to-be-done
+## 4. Personas and jobs-to-be-done
 
-### Personas priorizadas
+### Prioritized personas
 
-| Persona | Situacao | Necessidade | Primeiro sucesso |
+| Persona | Situation | Need | First success |
 |---|---|---|---|
-| **Pastor solo — dev senior** | 2–5 agentes em varios repos | Paralelizar sem perder contexto nem confianca | Duas revisoes independentes do mesmo diff |
-| **Tech lead de microtime** | Review e fixes frequentes | Separar quem escreve de quem verifica | Fix com testes e reviewer independente |
-| **SRE/platform** | Laptop + servidor remoto | Diagnosticar sem risco e segurar mudancas | Incidente com rollback bloqueado no portao |
+| **Solo shepherd — senior dev** | 2–5 agents across several repos | Parallelize without losing context or trust | Two independent reviews of the same diff |
+| **Microteam tech lead** | Frequent review and fixes | Separate who writes from who verifies | Fix with tests and an independent reviewer |
+| **SRE/platform** | Laptop + remote server | Diagnose without risk and hold back changes | Incident with a rollback blocked at the gate |
 
-**Nao e persona do MVP:** equipe nao tecnica que quer Slack com agentes e nao deseja usar terminal.
+**Not an MVP persona:** a non-technical team that wants Slack with agents and does not want to use a terminal.
 
 ### Jobs-to-be-done
 
-| Job | Resultado esperado | Superficie |
+| Job | Expected result | Surface |
 |---|---|---|
-| Rodar varios agentes sem babysitting | Saber quem trabalha, quem terminou e quem precisa de mim | `ls`, `watch`, estados |
-| Revisar codigo em paralelo | Achados com arquivo, linha e evidencia | Template `reviewer` |
-| Corrigir com verificacao | Patch, testes e review antes do push | `fixer` + `test-runner` + `reviewer` |
-| Trabalhar em maquina remota | Mesmo rebanho via SSH | `machine add` |
-| Executar trabalho recorrente | Digest silencioso quando nao ha novidade | `routine` |
-| Impedir efeitos irreversiveis | Aprovar acao exata, nao intencao generica | `approvals` |
-| Reutilizar um processo que funcionou | Template versionado com cerca e saida | `template` |
-| Recuperar depois de desconexao | Agente continua; resultado nao se perde | herdr-core + rastro |
+| Run several agents without babysitting | Know who is working, who finished and who needs me | `ls`, `watch`, states |
+| Review code in parallel | Findings with file, line and evidence | `reviewer` template |
+| Fix with verification | Patch, tests and review before push | `fixer` + `test-runner` + `reviewer` |
+| Work on a remote machine | Same flock via SSH | `machine add` |
+| Run recurring work | Silent digest when nothing is new | `routine` |
+| Prevent irreversible effects | Approve the exact action, not a generic intent | `approvals` |
+| Reuse a process that worked | Versioned template with fence and output | `template` |
+| Recover after a disconnection | Agent keeps going; result is not lost | herdr-core + trail |
 
-## 5. CLI proposta
+## 5. Proposed CLI
 
-### Comandos
+### Commands
 
-| Grupo | Comandos |
+| Group | Commands |
 |---|---|
-| Contexto | `sheep init`, `sheep doctor`, `sheep machine add`, `sheep pasture add` |
-| Rebanho | `sheep ls`, `sheep new`, `sheep send`, `sheep show`, `sheep result`, `sheep accept`, `sheep archive` |
-| Operacao | `sheep logs`, `sheep attach`, `sheep wait`, `sheep stop` |
-| Delegacao | `sheep handoff <ovelha> --to <template> --with <artefato>` |
-| Portoes | `sheep approvals`, `sheep approve <id>`, `sheep deny <id> --reason ...` |
-| Cerca | `sheep fence show`, `sheep fence set`, `sheep grants list`, `sheep grants revoke` |
-| Reutilizacao | `sheep template ls/show/add`, `sheep routine add/ls/runs`, `sheep bell` |
+| Context | `sheep init`, `sheep doctor`, `sheep machine add`, `sheep pasture add` |
+| Flock | `sheep ls`, `sheep new`, `sheep send`, `sheep show`, `sheep result`, `sheep accept`, `sheep archive` |
+| Operation | `sheep logs`, `sheep attach`, `sheep wait`, `sheep stop` |
+| Delegation | `sheep handoff <sheep> --to <template> --with <artifact>` |
+| Gates | `sheep approvals`, `sheep approve <id>`, `sheep deny <id> --reason ...` |
+| Fence | `sheep fence show`, `sheep fence set`, `sheep grants list`, `sheep grants revoke` |
+| Reuse | `sheep template ls/show/add`, `sheep routine add/ls/runs`, `sheep bell` |
 
-Exemplos de criacao:
+Creation examples:
 
 - `sheep new reviewer --from reviewer --in .`
 - `sheep new fix --from fixer --on box --in ~/dev/api`
 - `sheep routine add morning --from watchdog --cron "0 9 * * 1-5"`
 
-### Contrato de interface
+### Interface contract
 
-- `sheep` sem argumentos abre uma visao compacta do rebanho.
-- `--json` sempre disponivel para automacao e agentes.
-- `--plain` remove ANSI; `NO_COLOR` respeitado.
-- IDs estaveis para ovelhas, runs, gates e artefatos.
-- Exit codes: `0` sucesso, `2` uso invalido, `3` aguardando humano, `4` falha, `5` timeout.
-- `sheep wait` aguarda estado, nao texto na tela.
-- `sheep attach` e a escape hatch para o terminal real; nao e o fluxo principal.
+- `sheep` with no arguments opens a compact view of the flock.
+- `--json` is always available for automation and agents.
+- `--plain` removes ANSI; `NO_COLOR` is respected.
+- Stable IDs for sheep, runs, gates and artifacts.
+- Exit codes: `0` success, `2` invalid usage, `3` waiting for a human, `4` failure, `5` timeout.
+- `sheep wait` waits for state, not for text on screen.
+- `sheep attach` is the escape hatch to the real terminal; it is not the main flow.
 
-### UX de terminal
+### Terminal UX
 
-Visao padrao em ate 80 colunas:
+Default view within 80 columns:
 
 ```text
-SHEEPS  laptop + box                     2 working · 1 gate · 2 ready
-STATE   SHEEP       JOB                    AGE   NEXT
+sheeps  laptop + box                     2 working · 1 gate · 2 ready
+state   sheep       job                    age   next
 [!]     fix         login timeout         08m   approve push
 [~]     review-a    review current diff   02m   —
 [✓]     test        auth suite            11m   accept result
 ```
 
-Regras:
+Rules:
 
-- gates no topo, ordenados por expiracao;
-- estado sempre com texto, nao apenas cor ou spinner;
-- `unknown` nunca aparece como sucesso;
-- nada atualiza a tela de forma agressiva nem rouba input;
-- caminhos longos sao encurtados; `show` traz o detalhe completo;
-- notificacao nunca substitui a fila de aprovacoes.
+- gates at the top, sorted by expiry;
+- state always shown as text, not only as color or a spinner;
+- `unknown` never appears as success;
+- nothing refreshes the screen aggressively or steals input;
+- long paths are shortened; `show` displays the full detail;
+- a notification never replaces the approvals queue.
 
-Exemplo de portao:
+Gate example:
 
 ```text
-GATE 7 · fix@box · pasto api
-Acao: git push origin fix/login-timeout
-Motivo: 12 testes passaram; diff pronto para review
-Escopo: branch fix/login-timeout · expira em 10 min
-[a] uma vez   [r] neste run   [d] negar
+gate 7 · fix@box · pasture api
+action: git push origin fix/login-timeout
+reason: 12 tests passed; diff ready for review
+scope: branch fix/login-timeout · expires in 10 min
+[a] once   [r] this run   [d] deny
 ```
 
-## 6. Jornadas principais
+## 6. Main journeys
 
-### A. Revisao paralela
+### A. Parallel review
 
-1. Pastor cria duas ovelhas `reviewer` no mesmo pasto.
-2. Envia o diff atual para ambas.
-3. `sheep ls` mostra `working`.
-4. Cada uma gera `review.md` com severidade, `arquivo:linha` e justificativa.
-5. Pastor compara resultados e usa `sheep accept` na revisao escolhida.
+1. The shepherd creates two `reviewer` sheep in the same pasture.
+2. Sends the current diff to both.
+3. `sheep ls` shows `working`.
+4. Each produces `review.md` with severity, `file:line` and justification.
+5. The shepherd compares the results and uses `sheep accept` on the chosen review.
 
-**Criterio:** nenhuma ovelha edita arquivos; ambas produzem contrato de saida.
+**Criterion:** no sheep edits files; both produce an output contract.
 
-### B. Fix com verificacao
+### B. Fix with verification
 
-1. `fixer` recebe bug reproduzivel.
-2. Edita apenas o pasto, roda testes e gera `diff.patch` + `tests.log`.
-3. Tenta fazer push: estado `waiting_gate`.
-4. Pastor aprova o push exato.
-5. `reviewer` independente examina o diff.
-6. Resultado final contem patch, testes, achados do review e proximos passos.
+1. `fixer` receives a reproducible bug.
+2. It edits only the pasture, runs the tests and produces `diff.patch` + `tests.log`.
+3. It tries to push: state `waiting_gate`.
+4. The shepherd approves the exact push.
+5. An independent `reviewer` examines the diff.
+6. The final result contains the patch, tests, review findings and next steps.
 
-**Criterio:** quem escreve nao aprova o proprio trabalho; merge continua sempre humano.
+**Criterion:** whoever writes does not approve their own work; merge always stays with a human.
 
-### C. Incidente remoto
+### C. Remote incident
 
-1. Servidor entra por `sheep machine add`.
-2. `watchdog` detecta erro novo e cria um run de `incident`.
-3. Agente coleta logs, timeline e hipoteses sem alterar producao.
-4. Rollback proposto vira gate com comando, motivo e impacto.
-5. Pastor aprova uma vez; execucao e resultado entram no rastro.
-6. Um rascunho de postmortem fica pronto para revisao.
+1. A server joins via `sheep machine add`.
+2. `watchdog` detects a new error and creates an `incident` run.
+3. The agent collects logs, timeline and hypotheses without changing production.
+4. The proposed rollback becomes a gate with command, reason and impact.
+5. The shepherd approves once; the execution and result enter the trail.
+6. A postmortem draft is ready for review.
 
-### D. Digest recorrente
+### D. Recurring digest
 
-1. Pastor cria rotina `watchdog` para dias uteis.
-2. Sem novidade: silencio e recibo `nothing_new`.
-3. Com novidade: resumo curto, links e evidencia.
-4. Rotinas nunca se sobrepoem; execucao perdida e explicitamente registrada.
+1. The shepherd creates a `watchdog` routine for weekdays.
+2. No news: silence and a `nothing_new` receipt.
+3. With news: a short summary, links and evidence.
+4. Routines never overlap; a lost execution is explicitly recorded.
 
-## 7. Estados
+## 7. States
 
-Separar **estado do runtime**, **estado do run** e **estado do gate**.
+Separate **runtime state**, **run state** and **gate state**.
 
-### Runtime da ovelha
+### Sheep runtime
 
 `starting` → `working` → `blocked` / `done` / `idle` / `failed` / `unknown`
 
-- `blocked`: pergunta, login ou aprovacao detectada.
-- `done`: conclusao ainda nao vista.
-- `idle`: pronta para input.
-- `unknown`: agente presente, estado nao confiavel.
-- `lost`: terminal ou processo desapareceu.
+- `blocked`: question, login or approval detected.
+- `done`: completion not yet seen.
+- `idle`: ready for input.
+- `unknown`: agent present, state not reliable.
+- `lost`: terminal or process disappeared.
 
-O Sheeps deve **fixar a conclusao no nivel do run**, porque o Herdr pode marcar `done` como visto e exibir `idle`.
+sheeps must **pin completion at the run level**, because Herdr may mark `done` as seen and then display `idle`.
 
-### Estado do run
+### Run state
 
 `queued` → `running` → `waiting_gate` / `waiting_input` / `verifying` → `ready` → `accepted`
 
-Falhas: `failed`, `cancelled`, `timed_out`.
+Failures: `failed`, `cancelled`, `timed_out`.
 
-### Estado do gate
+### Gate state
 
 `pending` → `approved_once` / `approved_run` / `denied` / `expired` / `superseded`
 
-**Regra:** `blocked` nao e sinonimo de aprovacao. Se o motivo nao for classificavel, mostrar “inspecionar”, nunca oferecer aprovacao automatica.
+**Rule:** `blocked` is not a synonym for approval. If the reason cannot be classified, show "inspect" and never offer automatic approval.
 
-## 8. Catalogo e templates
+## 8. Catalog and templates
 
-### Contrato de todo template
+### Contract of every template
 
-- nome, descricao e versao;
-- comando/engine e modelo padrao;
-- pasto permitido e perfil de cerca;
-- ferramentas e credenciais necessarias;
-- criterio de readiness;
-- entradas esperadas;
-- saidas obrigatorias;
-- checks de aceitacao;
-- limites de tempo e custo;
-- acoes que exigem gate.
+- name, description and version;
+- command/engine and default model;
+- allowed pasture and fence profile;
+- tools and required credentials;
+- readiness criterion;
+- expected inputs;
+- mandatory outputs;
+- acceptance checks;
+- time and cost limits;
+- actions that require a gate.
 
-### Catalogo inicial
+### Initial catalog
 
-| Template | Funcao | Saida | Gate |
+| Template | Function | Output | Gate |
 |---|---|---|---|
-| `reviewer` | Review read-only | `review.md` | Nenhum |
-| `test-runner` | Rodar checks allowlisted | `tests.log` + resumo | Comandos fora da allowlist |
-| `fixer` | Corrigir no pasto | `diff.patch` + testes | Push, merge e externos |
-| `watchdog` | Monitorar e resumir | Digest ou `nothing_new` | Nenhum no modo leitura |
-| `incident` | Diagnosticar incidente | Timeline + evidencia + plano | Qualquer mudanca |
-| `repo-scout` | Mapear repositorio | Arquitetura + duvidas | Nenhum |
-| `release-drafter` | Rascunhar release notes | `release-notes.md` | Publicacao |
+| `reviewer` | Read-only review | `review.md` | None |
+| `test-runner` | Run allowlisted checks | `tests.log` + summary | Commands outside the allowlist |
+| `fixer` | Fix in the pasture | `diff.patch` + tests | Push, merge and external actions |
+| `watchdog` | Monitor and summarize | Digest or `nothing_new` | None in read mode |
+| `incident` | Diagnose an incident | Timeline + evidence + plan | Any change |
+| `repo-scout` | Map the repository | Architecture + questions | None |
+| `release-drafter` | Draft release notes | `release-notes.md` | Publication |
 
-**MVP proposto:** os cinco primeiros. Os demais entram depois.
+**Proposed MVP:** the first five. The rest come later.
 
-### Governanca do catalogo
+### Catalog governance
 
 - tiers: `official`, `local`, `community`;
-- instalacao sempre com preview e versao fixada;
-- template nao pode ampliar a propria cerca silenciosamente;
-- nenhum script de instalacao e executado automaticamente;
-- templates existentes do `hc` podem ser importados, mas comecam como nao confiaveis e exigem revisao.
+- installation always with a preview and a pinned version;
+- a template cannot silently widen its own fence;
+- no install script runs automatically;
+- existing `hc` templates may be imported, but they start as untrusted and require review.
 
-## 9. Permissoes e confirmacoes humanas
+## 9. Permissions and human confirmations
 
-### Limite importante
+### Important limit
 
-A cerca do Sheeps e uma **politica de orquestracao**, nao um sandbox. Como o herdr-core roda comandos com o acesso do usuario, um shell arbitrario pode contornar regras simples.
+sheeps' fence is an **orchestration policy**, not a sandbox. Because herdr-core runs commands with the user's access, an arbitrary shell can bypass simple rules.
 
-Para isolamento real:
+For real isolation:
 
-- container/devcontainer para codigo nao confiavel;
-- usuario Unix separado por agente em servidor;
-- VM para trabalho de maior risco;
-- montagens read-only e rede restrita quando necessario.
+- container/devcontainer for untrusted code;
+- a separate Unix user per agent on a server;
+- a VM for higher-risk work;
+- read-only mounts and restricted network when needed.
 
-Sem isolamento, a interface deve dizer **“sessao local confiavel”**, nao “segura”.
+Without isolation, the interface must say **"trusted local session"**, not "secure".
 
-### Perfis de cerca
+### Fence profiles
 
-| Perfil | Permitido |
+| Profile | Allowed |
 |---|---|
-| `read` | Leitura e checks allowlisted; sem escrita ou efeito externo |
-| `write` | Escrita apenas no pasto; sem push, publish ou deploy |
-| `act` | `write` + acoes externas de baixo risco allowlisted |
-| `unrestricted` | Fora do MVP; exige confirmacao explicita e aviso forte |
+| `read` | Reading and allowlisted checks; no writes or external effects |
+| `write` | Writes only in the pasture; no push, publish or deploy |
+| `act` | `write` + allowlisted low-risk external actions |
+| `unrestricted` | Outside the MVP; requires explicit confirmation and a strong warning |
 
-### Gates obrigatorios
+### Mandatory gates
 
-Nunca podem virar “aprovar sempre”:
+These can never become "always approve":
 
-- merge, deploy e rollback;
-- publicar, enviar ou compartilhar externamente;
-- pagar ou contratar;
-- excluir dados sensiveis;
-- `sudo`, instalacao global ou elevacao de privilegio;
-- criar ou alterar permissoes de agentes;
-- alterar a propria cerca, template ou rotina para escapar de um gate.
+- merge, deploy and rollback;
+- publish, send or share externally;
+- pay or hire;
+- delete sensitive data;
+- `sudo`, global install or privilege escalation;
+- create or change agent permissions;
+- change one's own fence, template or routine to escape a gate.
 
-Aprovacao por padrao:
+Approval by default:
 
-- uma acao exata, com valores exatos;
-- expiracao curta;
-- mudanca em branch, comando, arquivo ou destino invalida a aprovacao;
-- padroes reutilizaveis so para familia de baixo risco, como rodar testes ou formatar dentro do pasto;
-- agente nao aprova gate de outro agente;
-- filho nao herda mais permissao que o pai;
-- negativa com motivo volta como contexto para o agente.
+- one exact action, with exact values;
+- short expiry;
+- a change in branch, command, file or target invalidates the approval;
+- reusable patterns only for a low-risk family, such as running tests or formatting inside the pasture;
+- an agent does not approve another agent's gate;
+- a child never inherits more permission than its parent;
+- a refusal with its reason returns as context to the agent.
 
-Cada gate deve registrar: quem pediu, quem aprovou, acao exata, motivo, expiracao, artefatos afetados e resultado.
+Each gate must record: who asked, who approved, the exact action, the reason, the expiry, the affected artifacts and the result.
 
 ## 10. Onboarding
 
-> **Atualizacao de 25/11/2026:** o fluxo com capataz descrito em [onboarding e capataz](onboarding-capataz.md) e o primeiro incremento pos-MVP (fase F0). O MVP pode usar `sheep init --no-capataz` e manter a primeira ovelha `reviewer`. Todo texto visivel e nome de exibicao de usuario, bot, canal e pasto e minusculo; o capataz padrao se chama `bento`. Mutacoes amplas so sao liberadas apos o gate de seguranca/testes da fase F3.
+> **Update of 25/11/2026:** the capataz-based flow described in [onboarding and capataz](onboarding-capataz.md) is the first post-MVP increment (phase F0). The MVP may use `sheep init --no-capataz` and keep the first `reviewer` sheep. All visible text and all user, bot, channel and pasture display names are lowercase; the default capataz is named `bento`. Broad mutations are released only after the phase F3 security/test gate.
 
-Meta: **primeiro resultado util em ate 5 minutos**, sem conta cloud.
+Goal: **first useful result within 5 minutes**, without a cloud account.
 
 1. **`sheep init` / `doctor`**
-   - detecta `hc`, Git, CLIs instalados e disponibilidade de isolamento;
-   - nao pede API key nem abre browser.
+   - detects `hc`, Git, installed CLIs and isolation availability;
+   - does not ask for an API key or open a browser.
+2. **Choose an existing engine**
+   - Claude Code, Codex or OpenCode;
+   - if login is missing, it attaches to the terminal so the human can authenticate.
+3. **Create a pasture**
+   - usually the current repository.
+4. **First sheep**
+   - `reviewer` in `read` mode;
+   - a small, real task: review the current diff.
+5. **First artifact**
+   - `review.md` with findings and evidence;
+   - the shepherd learns `ls`, `result` and `attach`.
+6. **First gate**
+   - create `fixer`, fix, test and try to push;
+   - learn to approve the exact action.
+7. **Reuse**
+   - save the role as a template;
+   - optionally create a routine.
 
-2. **Escolher um engine existente**
-   - Claude Code, Codex ou OpenCode;
-   - se faltar login, anexa ao terminal para o humano autenticar.
+### Expected failures
 
-3. **Criar um pasto**
-   - normalmente o repositorio atual.
+- **`hc` missing:** a single install instruction, then run `doctor` again.
+- **CLI not authenticated:** `waiting_input` state, no retry loop.
+- **Machine offline:** nothing is transferred to another machine without consent.
+- **Unknown state:** show the terminal; do not infer success.
+- **Reboot:** show what was restored, what needs a manual resume and what failed.
 
-4. **Primeira ovelha**
-   - `reviewer` em modo `read`;
-   - tarefa pequena e real: revisar o diff atual.
+## 11. MVP and success criteria
 
-5. **Primeiro artefato**
-   - `review.md` com achados e evidencia;
-   - pastor aprende `ls`, `result` e `attach`.
+### Included
 
-6. **Primeiro portao**
-   - criar `fixer`, corrigir, testar e tentar push;
-   - aprender a aprovar a acao exata.
+- Interactive TUI and CLI over herdr-core.
+- Linux and macOS; SSH for remote machines.
+- Flock, pastures, templates, attach and events.
+- Three validated engines.
+- Approvals, fence, grants and an auditable trail.
+- Result contracts and checks.
+- Five official templates.
+- Local routines by schedule, without overlap.
+- Human output, `--plain` and `--json`.
 
-7. **Reutilizacao**
-   - salvar o papel como template;
-   - opcionalmente criar uma rotina.
+### Excluded
 
-### Falhas esperadas
+- web/chat interface;
+- wiki, Drive and human collaboration;
+- complex events/webhooks;
+- managed cloud;
+- open marketplace;
+- Windows as a supported platform;
+- a sandbox of our own;
+- autonomy for production.
 
-- **`hc` ausente:** instrucao unica de instalacao e `doctor` novamente.
-- **CLI nao autenticado:** estado `waiting_input`, sem loop de retry.
-- **Maquina offline:** nada e transferido para outra maquina sem consentimento.
-- **Estado desconhecido:** mostrar terminal, nao inferir sucesso.
-- **Reboot:** exibir o que foi restaurado, o que precisa de resume manual e o que falhou.
+### MVP acceptance criteria
 
-## 11. MVP e criterios de sucesso
-
-### Incluido
-
-- TUI interativa e CLI sobre herdr-core.
-- Linux e macOS; SSH para maquinas remotas.
-- Rebanho, pastos, templates, attach e eventos.
-- Tres engines validados.
-- Aprovacoes, cerca, grants e rastro auditavel.
-- Contratos de resultado e checks.
-- Cinco templates oficiais.
-- Rotinas locais por horario, sem sobreposicao.
-- Saida humana, `--plain` e `--json`.
-
-### Excluido
-
-- interface web/chat;
-- wiki, Drive e colaboracao humana;
-- eventos/webhooks complexos;
-- cloud gerenciado;
-- marketplace aberto;
-- Windows como plataforma suportada;
-- sandbox proprio;
-- autonomia para producao.
-
-### Criterios de aceitacao do MVP
-
-| Area | Meta proposta |
+| Area | Proposed target |
 |---|---|
-| Ativacao | p50 ate primeiro artefato <= 5 min; p90 <= 10 min |
-| Multiagente | >= 60% criam uma segunda ovelha na primeira sessao |
-| Resultado | >= 90% dos runs concluidos tem artefato + checks |
-| Seguranca | 100% das acoes de alto risco bloqueadas nos testes E2E |
-| Confianca | Nenhum run `unknown` tratado como sucesso |
-| Persistencia | 100% dos processos sobrevivem ao detach nos cenarios testados |
-| Idempotencia | Zero execucao duplicada apos timeout ou retry |
-| Status | >= 95% de acerto nos engines suportados |
-| Interrupcoes | >= 80% dos gates trazem acao, motivo e escopo claros |
-| Retencao | >= 35% dos usuarios ativos na semana 4 |
-| Uso recorrente | >= 40% dos ativos semanais usam rotina ou multiplos agentes |
+| Activation | p50 to first artifact <= 5 min; p90 <= 10 min |
+| Multi-agent | >= 60% create a second sheep in the first session |
+| Result | >= 90% of completed runs have an artifact + checks |
+| Security | 100% of high-risk actions blocked in E2E tests |
+| Trust | No `unknown` run treated as success |
+| Persistence | 100% of processes survive detach in the tested scenarios |
+| Idempotency | Zero duplicate executions after a timeout or retry |
+| Status | >= 95% accuracy on supported engines |
+| Interruptions | >= 80% of gates show a clear action, reason and scope |
+| Retention | >= 35% of active users in week 4 |
+| Recurring use | >= 40% of weekly active users use a routine or multiple agents |
 
-Numeros sao **hipoteses para calibrar no beta**, nao benchmarks observados.
+The numbers are **hypotheses to calibrate in beta**, not observed benchmarks.
 
-## 12. Riscos e decisoes pragmaticas
+## 12. Risks and pragmatic decisions
 
-1. **Seguranca:** o maior risco e anunciar “permissoes” sem isolamento real. A cerca precisa ser descrita como guardrail.
-2. **Estado:** deteccao de agentes pode errar; `unknown` deve ser conservador.
-3. **Abstracao:** CLIs diferem. `attach` e `hc` evitam que o Sheeps vire um harness fechado.
-4. **Confirmacao em excesso:** gates demais destroem o valor. Permitir padroes so para acoes de baixo risco.
-5. **Escopo:** resistir a transformar a CLI em outro chat de equipe.
-6. **Naming:** a metafora deve ajudar a explicar estados, nao criar vocabulario adicional em cada comando.
+1. **Security:** the biggest risk is advertising "permissions" without real isolation. The fence must be described as a guardrail.
+2. **State:** agent detection can be wrong; `unknown` must be conservative.
+3. **Abstraction:** CLIs differ. `attach` and `hc` keep sheeps from becoming a closed harness.
+4. **Excess confirmation:** too many gates destroy the value. Allow patterns only for low-risk actions.
+5. **Scope:** resist turning the CLI into another team chat.
+6. **Naming:** the metaphor should help explain states, not add vocabulary to every command.
 
-**Decisao recomendada:** lancar como uma CLI local, open source e estreita, que resolve muito bem “varios agentes, uma fila humana, resultados verificaveis”. Chat, nuvem e colaboracao vem depois, se o rebanho provar valor.
+**Recommended decision:** launch as a local, open-source and narrow CLI, which solves "several agents, one human queue, verifiable results" very well. Chat, cloud and collaboration come later, if the flock proves its value.

@@ -2,7 +2,7 @@
 
 **Status:** proposal for decision. **Partly implemented:** `sheeps onboarding` ships the first-run screens and the `bento` defaults (`crates/sheeps/src/onboarding`). Decisions still open in §open questions and the broader editor, proposal and template flows are not implemented.
 **Date:** 2026-11-25.
-**Scope:** first run of Sheeps and the `capataz` sheep. Defines journeys, defaults, states and acceptance criteria, not schema or code.
+**Scope:** first run of sheeps and the `capataz` sheep. Defines journeys, defaults, states and acceptance criteria, not schema or code.
 **Basis:** [MVP](mvp.md), [TUI direction](tui-direction.md), [target architecture](../architecture/target.md), [capataz architecture](../architecture/capataz.md).
 
 ## 0. summary
@@ -85,7 +85,7 @@ Workspace is the tenancy boundary; pasture is a path inside it. A request withou
 **is:**
 
 1. a sheep with its own terminal, engine chosen at onboarding and durable conversation;
-2. the conversational interface of the control plane: receives natural-language requests and turns them into Sheeps commands;
+2. the conversational interface of the control plane: receives natural-language requests and turns them into sheeps commands;
 3. the only agent with administration tools (`sheep_ctl.*`), all mapped 1:1 to CLI commands;
 4. **a shared steward**: it lives in one home workspace and holds one explicit steward binding per reachable workspace; it is never cloned per workspace;
 5. **the broad reader**: state, teams, workspaces, channels, sheep, results, traces, gates, routines, shares and costs in every bound workspace;

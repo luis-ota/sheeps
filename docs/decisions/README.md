@@ -1,63 +1,63 @@
-# Decisoes arquiteturais
+# Architecture decisions
 
-Este diretorio guarda ADRs — Architecture Decision Records. Nesta fase, as decisoes abaixo sao **propostas**, exceto os requisitos explicitos do usuario de 25/11/2026 (texto visivel em minusculas e nome padrao `bento`), que ja contam como direcao definida.
+This directory holds ADRs (Architecture Decision Records). In this phase, the decisions below are **proposed**, except the user's explicit requirements of 25/11/2026 (lowercase visible text and the default name `bento`), which already count as the defined direction.
 
-## Processo
+## Process
 
-Cada ADR deve conter:
+Each ADR must contain:
 
-1. titulo e ID estavel;
-2. status: `Proposed`, `Accepted`, `Superseded` ou `Rejected`;
-3. data e autores responsaveis;
-4. contexto e restricoes;
-5. alternativas consideradas;
-6. decisao e justificativa;
-7. consequencias positivas, negativas e riscos;
-8. condicao de revisao;
-9. referencias e experimentos que sustentam a escolha.
+1. title and stable ID;
+2. status: `Proposed`, `Accepted`, `Superseded` or `Rejected`;
+3. date and responsible authors;
+4. context and constraints;
+5. alternatives considered;
+6. decision and rationale;
+7. positive and negative consequences and risks;
+8. review condition;
+9. references and experiments that support the choice.
 
-Uma recomendacao vira `Accepted` somente depois de validacao e aprovacao explicita do responsavel pelo projeto.
+A recommendation becomes `Accepted` only after validation and explicit approval by the project owner.
 
-## Indice proposto
+## Proposed index
 
-| ADR | Tema | Status | Documento de origem |
+| ADR | Topic | Status | Source document |
 |---|---|---|---|
-| 001 | Integrar com `herdr-core`/`hc` | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 002 | Rust para CLI e coordenador | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 003 | RPC no caminho quente; CLI para attach | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 004 | SQLite WAL como estado proprio | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 005 | Um coordenador single-writer por rebanho | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 006 | TOML estrito + JSON Schema | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 007 | Plugins por subprocesso JSONL | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 008 | Segredos por referencia no keyring | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 009 | Release assinado; core como dependencia separada | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 010 | Compatibilidade por geracao e matriz testada | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 011 | CI normal em `instabox-medium` | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 012 | Excecao nativa para assinatura/smoke macOS/Windows | Proposed — requer aprovacao | [Fundacao de engenharia](../engineering/foundation.md#15-pipelines-e-comandos) |
-| 013 | Ratatui + Crossterm para a TUI interativa | Proposed | [Fundacao de engenharia](../engineering/foundation.md#14-adrs-iniciais-propostos) |
-| 014 | Papel `steward`, privilegio por capabilities escopadas | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 015 | `ToolGateway` fora do sandbox; modelo sem `HerdrClient` | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 016 | Intent ticket + plano congelado por hash | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 017 | Auditoria append-only encadeada, atomica com outbox | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 018 | Classes `a0`–`a3`, `a3` com step-up local, nunca por canal | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 019 | Capataz em sandbox/Core dedicado | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 020 | `operations` idempotentes com estado `unknown` e reconciliacao | Proposed | [Arquitetura do capataz](../architecture/capataz.md#15-adrs-propostos) |
-| 021 | Capataz como ovelha de template oficial, nao entidade nova | Proposed | [Onboarding e capataz](../product/onboarding-capataz.md#2-o-que-o-capataz-e-e-o-que-nao-e) |
-| 022 | Texto visivel e nomes de exibicao em minusculas; `bento` como padrao | Accepted — requisito do usuario | [Onboarding e capataz](../product/onboarding-capataz.md#11-regra-de-minusculas) |
-| 023 | Liberacao do capataz em fases F0–F3; mutacoes amplas so apos seguranca/testes | Proposed | [Arquitetura do capataz](../architecture/capataz.md#13-fases-f0-f3-e-liberacao) |
+| 001 | Integrate with `herdr-core`/`hc` | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 002 | Rust for the CLI and coordinator | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 003 | RPC on the hot path; CLI for attach | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 004 | SQLite WAL as its own state | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 005 | One single-writer coordinator per flock | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 006 | Strict TOML + JSON Schema | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 007 | JSONL subprocess plugins | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 008 | Secrets by reference in the keyring | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 009 | Signed release; core as separate dependency | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 010 | Compatibility by generation and tested matrix | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 011 | Normal CI on `instabox-medium` | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 012 | Native exception for macOS/Windows signing/smoke | Proposed — requires approval | [Engineering foundation](../engineering/foundation.md#15-pipelines-and-commands) |
+| 013 | Ratatui + Crossterm for the interactive TUI | Proposed | [Engineering foundation](../engineering/foundation.md#14-initial-proposed-adrs) |
+| 014 | `steward` role, privilege through scoped capabilities | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 015 | `ToolGateway` outside the sandbox; model without `HerdrClient` | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 016 | Intent ticket + plan frozen by hash | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 017 | Append-only chained audit, atomic with the outbox | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 018 | Classes `a0`–`a3`; `a3` with local step-up, never via a channel | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 019 | Capataz in a dedicated sandbox/Core | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 020 | Idempotent `operations` with `unknown` state and reconciliation | Proposed | [capataz architecture](../architecture/capataz.md#16-proposed-adrs) |
+| 021 | Capataz as a sheep from the official template, not a new entity | Proposed | [Onboarding and capataz](../product/onboarding-capataz.md#2-what-bento-is-and-is-not) |
+| 022 | Visible text and display names in lowercase; `bento` as default | Accepted — user requirement | [Onboarding and capataz](../product/onboarding-capataz.md#11-lowercase-rule) |
+| 023 | Capataz release in phases F0–F3; broad mutations only after security/tests | Proposed | [capataz architecture](../architecture/capataz.md#14-phases-f0-f3-and-release) |
 
-## Decisoes de produto ainda nao transformadas em ADR
+## Product decisions not yet turned into ADRs
 
-- nome do binario: `sheep` ou `sheeps`;
-- TUI primaria: definida pelo usuario; falta detalhar padroes e viabilidade;
-- escopo de providers no MVP;
-- plataformas suportadas no primeiro release;
-- perfil padrao de isolamento;
-- licenca do projeto;
-- `workspace` como entidade separada (recomendacao: nao; usar `pasto`);
-- canal no MVP, com o recorte local de 5 canais;
-- quarentena de 7 dias no `purge`;
-- capataz em aba propria versus drawer;
-- segundo humano no `a3` em instalacao solo.
+- binary name: `sheep` or `sheeps`;
+- primary TUI: set by the user; patterns and feasibility still to detail;
+- provider scope in the MVP;
+- platforms supported in the first release;
+- default isolation profile;
+- project license;
+- `workspace` as a separate entity (recommendation: no; use `pasture`);
+- channels in the MVP, with the local slice of 5 channels;
+- 7-day quarantine on `purge`;
+- capataz in its own tab versus a drawer;
+- a second human for `a3` in a solo install.
 
-Veja [questoes em aberto](../open-questions.md).
+See [open questions](../open-questions.md).

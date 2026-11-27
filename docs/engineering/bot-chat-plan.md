@@ -13,7 +13,7 @@ The plan is only valid under these constraints. If one changes, the affected mil
 
 | # | constraint | consequence |
 |---|---|---|
-| C1 | SQLite is the authoritative store; `herdr-core` is a PTY runtime, not a database | every fact shown in the chat is read from Sheeps, never rebuilt from terminal bytes |
+| C1 | SQLite is the authoritative store; `herdr-core` is a PTY runtime, not a database | every fact shown in the chat is read from sheeps, never rebuilt from terminal bytes |
 | C2 | the TUI talks to the coordinator, never to `hc` directly | the adapter is the only component allowed to call the core |
 | C3 | one writer per flock (`sheeps serve`) | chat mutations are commands to the coordinator, not direct writes from the TUI |
 | C4 | a message is durable before it is dispatched | no fire-and-forget `terminal.send` |
@@ -342,7 +342,7 @@ Rules:
 
 ### 4.4 delivery envelope
 
-The adapter builds the bytes written to the PTY. Sheeps never concatenates a magic header into the human's text, because that pollutes the prompt and can break the bot.
+The adapter builds the bytes written to the PTY. sheeps never concatenates a magic header into the human's text, because that pollutes the prompt and can break the bot.
 
 ```json
 {
@@ -368,7 +368,7 @@ The envelope is internal. No adapter may require the human to type markers, and 
 |---|---|---|
 | socket/pipe closed | `transport` | session `disconnected`; queue holds; reconnect action |
 | terminal not found | `terminal_lost` | binding invalid; turn `unknown`; reconnect creates generation+1 |
-| `blocked` status not related to a Sheeps gate | `waiting_human` | session `gate` only if a Sheeps approval exists; otherwise `waiting for you in the terminal` with attach |
+| `blocked` status not related to a sheeps gate | `waiting_human` | session `gate` only if a sheeps approval exists; otherwise `waiting for you in the terminal` with attach |
 | `missed` / `events_lost` | `event_gap` | resnapshot, mark affected turns `unknown`, audit |
 | protocol generation mismatch | `incompatible` | chat refuses to dispatch; doctor explains |
 | method missing | `capability_missing` | degrade per manifest; never guess an alternative |
@@ -403,8 +403,8 @@ actions = ["exec", "push"]  # structured actions the adapter can request
 
 Semantics:
 
-- `approvals = "sheeps"`: the adapter routes risky actions to Sheeps and waits for a decision;
-- `approvals = "bot"`: the CLI handles its own prompts; Sheeps surfaces them as `waiting for you in the terminal` and never claims to have approved anything;
+- `approvals = "sheeps"`: the adapter routes risky actions to sheeps and waits for a decision;
+- `approvals = "bot"`: the CLI handles its own prompts; sheeps surfaces them as `waiting for you in the terminal` and never claims to have approved anything;
 - `approvals = "none"`: no gating is possible for that adapter; the session is labeled `ungated` and high-risk actions are refused by policy, not silently allowed;
 - `tokens`, `cost` and `context` false means the corresponding UI field renders `—` with the reason; the coordinator does not estimate;
 - `steer = true` requires `steer_protocol`; without it the manifest is invalid and steering stays off;
@@ -427,7 +427,7 @@ Semantics:
 | `steer` | steering is offered with its protocol documented | `enter` while working always queues |
 | `artifacts` | review tabs appear when the artifact exists | tab absent, never empty placeholder |
 | `actions` | gates can exist for those actions | no gate is produced; policy refuses or the action never happens |
-| `approvals = bot` | attach action for terminal prompts | Sheeps gate only for mediated actions |
+| `approvals = bot` | attach action for terminal prompts | sheeps gate only for mediated actions |
 
 ## 6. durable delivery queue
 
@@ -536,7 +536,7 @@ This is at-most-once dispatch, at-least-once intent. That is the only honest mod
 
 ### 7.1 the honest limit
 
-`herdr-core` runs the bot with the user's permissions. Nothing in Sheeps can intercept an arbitrary command typed inside a PTY. A gate therefore protects **structured actions** that the adapter asks Sheeps to perform, plus the policy decisions Sheeps itself makes (spawn, write, push trigger, export with secrets).
+`herdr-core` runs the bot with the user's permissions. Nothing in sheeps can intercept an arbitrary command typed inside a PTY. A gate therefore protects **structured actions** that the adapter asks sheeps to perform, plus the policy decisions sheeps itself makes (spawn, write, push trigger, export with secrets).
 
 What this means concretely:
 

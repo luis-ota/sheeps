@@ -1,4 +1,4 @@
-# TUI direction: Sheeps
+# TUI direction: sheeps
 
 **Status:** product requirement and interaction study; no implementation.
 **Date:** 2026-11-25.
@@ -14,7 +14,7 @@ The TUI is the main proposed surface. The CLI stays as a complementary layer for
 
 - **OpenCode:** visual language of a tool for developers, fast navigation, focus on context and commands.
 - **Herdr:** multi-agent, workspace and machine view, attach to the real terminal and state-driven operation.
-- **Sheeps:** adds sheep, fence, pasture, gate and trace identity to agent control.
+- **sheeps:** adds sheep, fence, pasture, gate and trace identity to agent control.
 
 The study must look at screenshots and official documentation, without assuming permission to copy assets, brands or code.
 
@@ -252,7 +252,7 @@ Yes, it is feasible to color each cell of the blocks that form the sheep. The TU
 - Ratatui 0.30.2 offers ANSI colors, `Color::Indexed(u8)` for 256 colors and `Color::Rgb(u8, u8, u8)` for truecolor.
 - `Style` allows setting `fg`, `bg` and modifiers per span, line or cell.
 - Crossterm 0.29 offers the same color families for the terminal backend.
-- The Ratatui documentation warns that not every terminal supports truecolor and that the Crossterm backend does not reliably downgrade automatically. Sheeps must therefore map color tokens to the supported level.
+- The Ratatui documentation warns that not every terminal supports truecolor and that the Crossterm backend does not reliably downgrade automatically. sheeps must therefore map color tokens to the supported level.
 
 ### proposed palette
 

@@ -1,6 +1,6 @@
 # Automation, webhooks and hosted tools
 
-**Status:** product proposal, not approved. Post-MVP. **Implementation:** the runtime slice is in `crates/sheeps-server` (see [Sheeps Server](../architecture/automation-server.md)) and it is **not wired** to the `sheeps` binary. The automation surface, triggers, hooks and hosted tools described here are not exposed by any command today.
+**Status:** product proposal, not approved. Post-MVP. **Implementation:** the runtime slice is in `crates/sheeps-server` (see [sheeps Server](../architecture/automation-server.md)) and it is **not wired** to the `sheeps` binary. The automation surface, triggers, hooks and hosted tools described here are not exposed by any command today.
 **Date:** 2026-11-25.
 **Scope:** the automation experience: triggers, webhooks, payloads, filters, actions, approvals, retries, logs, tests, external callers, and the tools/MCP surface hosted by the sheeps server. It defines behavior and contracts, not database schema, final wire format or code.
 **Basis:** [MVP](mvp.md), [TUI direction](tui-direction.md), [onboarding and the capataz](onboarding-capataz.md), [target architecture](../architecture/target.md), [capataz architecture](../architecture/capataz.md), [engineering foundation](../engineering/foundation.md).
@@ -8,7 +8,7 @@
 
 > **Position in the roadmap.** The MVP deliberately excludes complex webhooks and unrestricted automation. This document describes the next layer, after the MVP gate, without changing MVP scope. A minimal `signed hook -> one read run` slice may be the first deliverable; everything else stays behind the same approval classes used by the rest of the product.
 
-> **Vocabulary.** `pastor` is the human owner; `sheep` is a persistent bot; `workspace` is the ownership and audit boundary; `pasture` is a repository path inside a workspace; `fence` is the permission profile (`read`, `write`, `act`); `gate` is a human approval; `capataz` is the privileged sheep (display name `bento`). Every visible string and display name is lowercase; protocol identifiers and JSON keys keep their canonical spelling.
+> **Vocabulary.** `pastor` (shepherd) is the human owner; `sheep` is a persistent bot; `workspace` is the ownership and audit boundary; `pasture` is a repository path inside a workspace; `fence` is the permission profile (`read`, `write`, `act`); `gate` is a human approval; `capataz` is the privileged sheep (display name `bento`). Every visible string and display name is lowercase; protocol identifiers and JSON keys keep their canonical spelling.
 
 ## 0. summary
 
@@ -256,7 +256,7 @@ Every accepted delivery becomes an immutable event with this shape. Senders may 
 | full payload access | `--full` on logs, audited once per call; never included in notifications |
 | prompt excerpt | at most 16 KiB of `data`, wrapped as untrusted, with full-payload hash |
 
-A sender that needs to transfer a file sends a URL or an artifact id, not an embedded binary. Sheeps does not fetch arbitrary URLs from a payload; a connector tool with an allowlist may do it under a grant.
+A sender that needs to transfer a file sends a URL or an artifact id, not an embedded binary. sheeps does not fetch arbitrary URLs from a payload; a connector tool with an allowlist may do it under a grant.
 
 ### 6.3 template variables
 
@@ -717,7 +717,7 @@ Rules:
     SHEEPS_TOKEN: ${{ secrets.SHEEPS_CI_TOKEN }}
 ```
 
-The server must be reachable from the runner: a self-hosted runner on the same host, a private network, or the user's own tunnel. A GitHub-hosted runner cannot reach a laptop loopback. Do not put a pastor token in CI; issue a dedicated token with a workspace, a sheep allowlist, `run:create`, a TTL and a rate limit.
+The server must be reachable from the runner: a self-hosted runner on the same host, a private network, or the user's own tunnel. A GitHub-hosted runner cannot reach a laptop loopback. Do not put a shepherd token in CI; issue a dedicated token with a workspace, a sheep allowlist, `run:create`, a TTL and a rate limit.
 
 ### 14.3 external agent example
 
@@ -1133,7 +1133,7 @@ An objective is a durable goal for a team. It shapes prompts, wake decisions, pr
 | `budget` | daily or total envelope, inside the workspace cap | `$20/day` |
 | `priority` | default priority for runs under it | `high` |
 | `channels` | where results and questions go | `#incidents` |
-| `owner` | the pastor in v1; a sheep may propose | `pastor` |
+| `owner` | the shepherd in v1; a sheep may propose | `pastor` |
 
 Lifecycle: `draft -> active -> paused -> done` or `abandoned`. The capataz may draft, a sheep may propose `done`, but only a human activates or accepts completion. At most one active objective per team and three per workspace in this design.
 
@@ -1672,7 +1672,7 @@ Invariants worth testing as a suite:
 
 ### 20.1 pull request review
 
-1. the pastor creates `review-on-push` for `reviewer`, fence `read`, filter on `main`.
+1. the shepherd creates `review-on-push` for `reviewer`, fence `read`, filter on `main`.
 2. GitHub sends a signed push; the server verifies and returns `202` in 18 ms.
 3. the filter passes; one run starts; the sheep produces `review.md`.
 4. a `notify` action posts `#reviews` with the delivery id and the artifact link.
@@ -1706,7 +1706,7 @@ Invariants worth testing as a suite:
 1. a CI job calls `sheep send fixer --wait --json` with a run idempotency key.
 2. the fixer edits the pasture, runs tests and tries to push.
 3. the push gate blocks the job with exit `3` and `gate_id`.
-4. the pastor approves the exact push; the job resumes with exit `0` and a `diff.patch`.
+4. the shepherd approves the exact push; the job resumes with exit `0` and a `diff.patch`.
 5. a denied gate returns exit `4` with the reason as context.
 
 ## 21. open questions
