@@ -2369,6 +2369,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sheeps-core",
+ "sheeps-store",
  "sheeps-tools-contracts",
  "thiserror 2.0.21",
  "ulid",
