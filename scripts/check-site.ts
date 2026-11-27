@@ -1,0 +1,24 @@
+import { strict as assert } from "node:assert";
+
+const html = await Bun.file("site/index.html").text();
+const css = await Bun.file("site/style.css").text();
+const svg = await Bun.file("site/sheeps-banner.svg").text();
+const workflow = await Bun.file(".github/workflows/pages.yml").text();
+const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+for (const [, target] of html.matchAll(/href="#([^"]+)"/g)) assert(ids.has(target), `missing anchor: ${target}`);
+for (const path of ["site/style.css", "site/sheeps-banner.svg"]) assert(await Bun.file(path).exists(), `missing ${path}`);
+const visibleText = html.replace(/<code>[\s\S]*?<\/code>/g, "").replace(/<[^>]*>/g, "");
+assert(!/[A-Z]/.test(visibleText), "visible text must be lowercase");
+for (const [, value] of html.matchAll(/aria-label="([^"]+)"/g)) assert(!/[A-Z]/.test(value), `uppercase accessible label: ${value}`);
+assert(html.includes('<pre class="accessory flower">   ▄▀▄</pre>'));
+assert.equal((html.match(/class="face"/g) ?? []).length, 4);
+assert(css.includes("html{scroll-behavior:auto}"));
+assert(css.includes("@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}"));
+assert(svg.includes('x="7" y="2" width="1"'));
+assert(svg.includes('x="2" y="1" width="1"'));
+assert(svg.includes('x="5" y="1" width="1"'));
+assert(!svg.includes("herdr executa"));
+assert.equal((workflow.match(/github\.event\.repository\.private == false/g) ?? []).length, 2);
+assert.equal((workflow.match(/\.private == false and \.visibility == "public"/g) ?? []).length, 3);
+assert(workflow.includes("persist-credentials: false"));
+console.log("site static checks passed");

@@ -1,6 +1,6 @@
 # Project page
 
-A dependency-free static site. Serve this directory locally with any static file server; no build or external assets are required. The banner is copied from `docs/assets/sheeps-banner.svg`. The terminal faces follow `docs/assets/sheep-faces.sh` and `crates/sheeps/src/tui/sheep.rs`. The activity scene is illustrative, not a screenshot.
+A dependency-free static site. Serve the `site/` directory locally with any static file server; no build or external assets are required. The banner is copied from `docs/assets/sheeps-banner.svg`. The terminal faces follow `docs/assets/sheep-faces.sh` and `crates/sheeps/src/tui/sheep.rs`. The activity scene is illustrative, not a screenshot.
 
 ## Publication at launch
 
@@ -14,3 +14,5 @@ After approval and once the repository is public:
 4. The page uses relative local asset paths for the `/sheeps/` base. Update the absolute Open Graph image URL if the repository owner or name changes.
 
 The integration owner should add a link to the project page from the root README only after coordinating with the release branch. Recheck feature status and the source quickstart when merging; add an installer command only when the release workflow actually publishes and verifies one.
+
+The workflow checks current repository visibility through the read-only GitHub API before checkout, before upload, and before deployment. An API error or a response other than public stops the job. These checks cannot eliminate the time-of-check/time-of-use window: do not change visibility while a Pages run is in progress. The event guard skips the deployment job and environment for events recorded while private; an event recorded as public can enter the environment before the deploy step rechecks current visibility.
