@@ -1,3 +1,4 @@
+// Each integration test binary includes this module and uses only part of it.
 #![allow(dead_code)]
 
 use std::path::PathBuf;

@@ -4,6 +4,9 @@
 //! path. Without `hc`, the session opens `disconnected` with a reason and the
 //! queue holds — nothing is invented.
 
+// Staged chat surface: some coordinator, gate, key and view items have no
+// caller yet (milestones M4+ in the bot chat plan). Remove this allow once they
+// are wired, so dead code is reported again.
 #![allow(dead_code)]
 
 mod coordinator;

@@ -1,6 +1,6 @@
 # Sheeps Server
 
-**Status:** architecture proposal, not approved, no implementation.
+**Status:** architecture proposal, not approved. **Implementation:** `crates/sheeps-server` holds the edge slice (signed hooks, deliveries, queue and claims, schedules, wakes, gates) on the canonical store. **Not wired:** the `sheeps` binary does not depend on `sheeps-server`, so there is no running server, HTTP listener, or automation from the CLI. Tool/MCP hosting and the rest of the scope in this document are not implemented.
 **Date:** 2026-11-25.
 **Scope:** the optional, always-on server edge of Sheeps and the autonomy runtime that keeps sheep working without a human at the keyboard. It covers HTTP, SSE, webhooks, external agent calls, tool and MCP hosting, automations, scheduling, polling, wake-up, heartbeats, workspace queues and claims, deadlines, retries, overlap prevention, runtime states, team coordination, incremental consumption, shutdown, recovery, and tests.
 **Basis:** [target architecture](target.md), [capataz architecture](capataz.md), [engineering foundation](../engineering/foundation.md), [herdr-core study](../research/herdr-core.md), [MVP](../product/mvp.md), [automation, webhooks, and hosted tools](../product/automation.md). Where this document and the product contract disagree on wire format, the product contract wins.

@@ -4,39 +4,61 @@
 //! nunca deve ser editado: uma correção exige uma migration nova.
 
 mod automation_canonical;
+#[cfg(test)]
+#[path = "../tests/fixtures/converter_66007cc.rs"]
+mod converter_66007cc;
+#[cfg(test)]
+#[path = "../tests/fixtures/converter_9b2e6b4.rs"]
+mod converter_9b2e6b4;
 
 use rusqlite_migration::{M, Migrations};
 
-/// Número de migrations suportadas por este binário.
-pub const SCHEMA_VERSION: i64 = 11;
+/// Número de migrations suportadas por este binário (0001 a 0012).
+pub const SCHEMA_VERSION: i64 = 12;
 
-/// Lista de migrations do banco de um rebanho.
+/// Single source of the migration list: the SQL of each file, in order.
+const MIGRATION_FILES: &[&str] = &[
+    include_str!("migrations/0001_core.sql"),
+    include_str!("migrations/0002_controls.sql"),
+    include_str!("migrations/0003_memory.sql"),
+    include_str!("migrations/0004_chat.sql"),
+    include_str!("migrations/0005_chat_security.sql"),
+    include_str!("migrations/0006_accounts.sql"),
+    include_str!("migrations/0007_account_reconciliation.sql"),
+    include_str!("migrations/0008_gate_display.sql"),
+    include_str!("migrations/0009_automation_canonical.sql"),
+    include_str!("migrations/0010_automation_edge.sql"),
+    include_str!("migrations/0011_automation_canonical.sql"),
+    include_str!("migrations/0012_legacy_audit_anchor.sql"),
+];
+
+/// Lista de migrations do banco de um rebanho, até [`SCHEMA_VERSION`].
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![
-        M::up(include_str!("migrations/0001_core.sql")),
-        M::up(include_str!("migrations/0002_controls.sql")),
-        M::up(include_str!("migrations/0003_memory.sql")),
-        M::up(include_str!("migrations/0004_chat.sql")),
-        M::up(include_str!("migrations/0005_chat_security.sql")),
-        M::up(include_str!("migrations/0006_accounts.sql")),
-        M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-        M::up(include_str!("migrations/0008_gate_display.sql")),
-        M::up(include_str!("migrations/0009_automation_canonical.sql")),
-        M::up_with_hook(
-            include_str!("migrations/0010_automation_edge.sql"),
-            |tx: &rusqlite::Transaction<'_>| {
-                automation_canonical::capture_legacy_audit_anchor(tx)?;
-                Ok(())
-            },
-        ),
-        M::up_with_hook(
-            include_str!("migrations/0011_automation_canonical.sql"),
-            |tx: &rusqlite::Transaction<'_>| {
-                automation_canonical::migrate(tx)?;
-                Ok(())
-            },
-        ),
-    ])
+    migrations_through(SCHEMA_VERSION as usize)
+}
+
+/// Migrations from 0001 up to and including `version`. Used by tests to build
+/// databases at an intermediate schema, so the list is never copied.
+pub fn migrations_through(version: usize) -> Migrations<'static> {
+    assert!(
+        version <= SCHEMA_VERSION as usize,
+        "migration {version} does not exist"
+    );
+    Migrations::new((1..=version).map(step).collect())
+}
+
+fn step(version: usize) -> M<'static> {
+    match version {
+        11 => M::up_with_hook(MIGRATION_FILES[10], |tx: &rusqlite::Transaction<'_>| {
+            automation_canonical::migrate(tx)?;
+            Ok(())
+        }),
+        12 => M::up_with_hook(MIGRATION_FILES[11], |tx: &rusqlite::Transaction<'_>| {
+            automation_canonical::verify_legacy_audit_anchor(tx)?;
+            Ok(())
+        }),
+        _ => M::up(MIGRATION_FILES[version - 1]),
+    }
 }
 
 #[cfg(test)]
@@ -196,147 +218,365 @@ mod tests {
         }
     }
 
-    #[test]
-    fn migration_0011_rejects_truncated_audit_and_rolls_back() {
-        for deletion in ["tail", "all"] {
-            let mut connection = Connection::open_in_memory().unwrap();
-            Migrations::new(vec![
-                M::up(include_str!("migrations/0001_core.sql")),
-                M::up(include_str!("migrations/0002_controls.sql")),
-                M::up(include_str!("migrations/0003_memory.sql")),
-                M::up(include_str!("migrations/0004_chat.sql")),
-                M::up(include_str!("migrations/0005_chat_security.sql")),
-                M::up(include_str!("migrations/0006_accounts.sql")),
-                M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-                M::up(include_str!("migrations/0008_gate_display.sql")),
-            ])
-            .to_latest(&mut connection)
-            .unwrap();
+    /// Builds a v10 database in the 9b2e6b4 layout (no anchor table yet) with
+    /// a legacy `automation_audit` hash chain of `rows` entries. Returns the
+    /// chain head that 0011 is expected to anchor.
+    fn seed_v10_legacy_audit(connection: &mut Connection, rows: i64) -> String {
+        migrations_through(10).to_latest(connection).unwrap();
+        seed_legacy_audit(connection, rows)
+    }
+
+    fn seed_legacy_audit(connection: &Connection, rows: i64) -> String {
+        connection.execute_batch(LEGACY_V8_SQL).unwrap();
+        let mut previous = "0".repeat(64);
+        for seq in 1..=rows {
+            let event_id = format!("legacy-event-{seq}");
+            let detail = "{}";
+            let canonical = format!(
+                "{previous}\n{event_id}\n{seq}\nws\nactor\naction\nobserved\nkind\nobject-{seq}\n\n{detail}"
+            );
+            let hash = Sha256::digest(canonical.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
             connection
-                .execute_batch(
-                    "CREATE TABLE automation_audit (
-                        seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE,
-                        occurred_at_ms INTEGER, workspace_id TEXT, actor TEXT, action TEXT,
-                        decision TEXT, object_kind TEXT, object_id TEXT, reason_code TEXT,
-                        detail_json TEXT, prev_hash TEXT, hash TEXT
-                    );",
+                .execute(
+                    "INSERT INTO automation_audit VALUES (?1, ?2, ?1, 'ws', 'actor',
+                     'action', 'observed', 'kind', ?3, NULL, ?4, ?5, ?6)",
+                    params![
+                        seq,
+                        event_id,
+                        format!("object-{seq}"),
+                        detail,
+                        previous,
+                        hash
+                    ],
                 )
                 .unwrap();
-            let mut previous = "0".repeat(64);
-            for seq in 1..=3_i64 {
-                let event_id = format!("anchor-event-{seq}");
-                let detail = "{}";
-                let canonical = format!(
-                    "{previous}\n{event_id}\n{seq}\nws\nactor\naction\nobserved\nkind\nobject-{seq}\n\n{detail}"
-                );
-                let hash = Sha256::digest(canonical.as_bytes())
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
-                connection
-                    .execute(
-                        "INSERT INTO automation_audit VALUES (?1, ?2, ?1, 'ws', 'actor',
-                         'action', 'observed', 'kind', ?3, NULL, ?4, ?5, ?6)",
-                        params![
-                            seq,
-                            event_id,
-                            format!("object-{seq}"),
-                            detail,
-                            previous,
-                            hash
-                        ],
-                    )
-                    .unwrap();
-                previous = hash;
-            }
-            Migrations::new(vec![
-                M::up(include_str!("migrations/0001_core.sql")),
-                M::up(include_str!("migrations/0002_controls.sql")),
-                M::up(include_str!("migrations/0003_memory.sql")),
-                M::up(include_str!("migrations/0004_chat.sql")),
-                M::up(include_str!("migrations/0005_chat_security.sql")),
-                M::up(include_str!("migrations/0006_accounts.sql")),
-                M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-                M::up(include_str!("migrations/0008_gate_display.sql")),
-                M::up(include_str!("migrations/0009_automation_canonical.sql")),
-                M::up_with_hook(
-                    include_str!("migrations/0010_automation_edge.sql"),
-                    |tx: &rusqlite::Transaction<'_>| {
-                        automation_canonical::capture_legacy_audit_anchor(tx)?;
-                        Ok(())
-                    },
-                ),
-            ])
-            .to_latest(&mut connection)
+            previous = hash;
+        }
+        previous
+    }
+
+    /// Upgrading a v10 database from the 9b2e6b4 layout records the anchor in
+    /// 0011, converts the chain, and 0012 verifies the converted rows.
+    #[test]
+    fn legacy_v10_upgrades_to_v12_with_verified_anchor() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let head = seed_v10_legacy_audit(&mut connection, 3);
+
+        migrations().to_latest(&mut connection).unwrap();
+
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT COUNT(*) FROM pragma_user_version WHERE user_version = 12"
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT event_count FROM legacy_audit_anchor WHERE singleton = 1"
+            ),
+            3
+        );
+        assert_eq!(
+            text(
+                &connection,
+                "SELECT head_hash FROM legacy_audit_anchor WHERE singleton = 1"
+            ),
+            head
+        );
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT COUNT(*) FROM audit_events WHERE legacy_seq IS NOT NULL"
+            ),
+            3
+        );
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'automation_audit'"
+            ),
+            0,
+            "legacy audit table is removed in the same upgrade"
+        );
+    }
+
+    fn insert_legacy_approval(connection: &Connection) {
+        connection
+            .execute(
+                "INSERT INTO automation_approvals
+             (approval_id, workspace_id, work_item_id, requester, action_digest,
+              summary, sequence, state, requested_at_ms, expires_at_ms)
+             VALUES ('object-1', 'ws', 'wi-1', 'human', ?1, 'review', 1, 'pending', 1, 10)",
+                ["a".repeat(64)],
+            )
             .unwrap();
-            match deletion {
-                "tail" => {
-                    connection
-                        .execute("DELETE FROM automation_audit WHERE seq = 3", [])
-                        .unwrap();
-                }
-                "all" => {
-                    connection
-                        .execute("DELETE FROM automation_audit", [])
-                        .unwrap();
-                }
-                _ => unreachable!(),
+    }
+
+    fn insert_edge_work_item(connection: &Connection) {
+        connection
+            .execute_batch(
+                "INSERT INTO work_items(work_item_id, workspace_id, automation_id, kind,
+                priority, dedupe_key, state, available_at_ms, payload_json,
+                approval_id, created_at_ms, updated_at_ms)
+             VALUES ('wi-1', 'ws', 'auto', 'invoke', 1, 'key', 'blocked', 1,
+                     '{}', 'object-1', 1, 1);",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn populated_v8_crosses_0009_and_0010_before_conversion() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v8.sqlite3");
+        let mut connection = Connection::open(&path).unwrap();
+        migrations_through(8).to_latest(&mut connection).unwrap();
+        let head = seed_legacy_audit(&connection, 2);
+        insert_legacy_approval(&connection);
+        migrations_through(10).to_latest(&mut connection).unwrap();
+        insert_edge_work_item(&connection);
+        migrations().to_latest(&mut connection).unwrap();
+        assert_eq!(
+            text(&connection, "SELECT head_hash FROM legacy_audit_anchor"),
+            head
+        );
+        let approval = text(
+            &connection,
+            "SELECT approval_id FROM approvals WHERE legacy_id = 'object-1'",
+        );
+        assert_eq!(
+            text(
+                &connection,
+                "SELECT approval_id FROM work_items WHERE work_item_id = 'wi-1'"
+            ),
+            approval
+        );
+        assert_eq!(
+            text(
+                &connection,
+                "SELECT resource_id FROM audit_events WHERE legacy_id = 'legacy-event-1'"
+            ),
+            approval
+        );
+        drop(connection);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            count(
+                store.connection(),
+                "SELECT COUNT(*) FROM audit_events WHERE legacy_seq IS NOT NULL"
+            ),
+            2
+        );
+    }
+
+    #[test]
+    fn populated_published_v11_layouts_upgrade_and_reopen() {
+        for original in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("v11.sqlite3");
+            let mut connection = Connection::open(&path).unwrap();
+            migrations_through(8).to_latest(&mut connection).unwrap();
+            let head = seed_legacy_audit(&connection, 2);
+            insert_legacy_approval(&connection);
+            migrations_through(9).to_latest(&mut connection).unwrap();
+            let sql10 = if original {
+                include_str!("../tests/fixtures/0010_published_original.sql")
+            } else {
+                include_str!("../tests/fixtures/0010_published_current.sql")
+            };
+            connection.execute_batch(sql10).unwrap();
+            insert_edge_work_item(&connection);
+            if !original {
+                let tx = connection.unchecked_transaction().unwrap();
+                converter_66007cc::capture_legacy_audit_anchor(&tx).unwrap();
+                tx.commit().unwrap();
             }
-            assert!(migrations().to_latest(&mut connection).is_err());
-            assert_eq!(
-                connection
-                    .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-                    .unwrap(),
-                10
+            let sql11 = if original {
+                include_str!("../tests/fixtures/0011_published_original.sql")
+            } else {
+                include_str!("../tests/fixtures/0011_published_current.sql")
+            };
+            connection.execute_batch(sql11).unwrap();
+            {
+                let tx = connection.unchecked_transaction().unwrap();
+                if original {
+                    converter_9b2e6b4::migrate(&tx).unwrap();
+                } else {
+                    converter_66007cc::migrate(&tx).unwrap();
+                }
+                tx.commit().unwrap();
+            }
+            connection.pragma_update(None, "user_version", 11).unwrap();
+            let approval = text(
+                &connection,
+                "SELECT approval_id FROM approvals WHERE legacy_id = 'object-1'",
+            );
+            let event = text(
+                &connection,
+                "SELECT event_id FROM audit_events WHERE legacy_id = 'legacy-event-1'",
             );
             assert_eq!(
-                count(
-                    &connection,
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='automation_audit'"
-                ),
-                1,
-                "legacy table remains after failed {deletion} migration"
+                text(&connection, "SELECT head_hash FROM legacy_audit_anchor"),
+                head
             );
             assert_eq!(
                 count(&connection, "SELECT event_count FROM legacy_audit_anchor"),
-                3
+                2
+            );
+            connection
+                .execute_batch("DROP TRIGGER legacy_audit_anchor_no_update;")
+                .unwrap();
+            connection
+                .execute(
+                    "UPDATE legacy_audit_anchor SET head_hash = ?1",
+                    ["f".repeat(64)],
+                )
+                .unwrap();
+            assert!(migrations().to_latest(&mut connection).is_err());
+            assert_eq!(
+                count(&connection, "SELECT user_version FROM pragma_user_version"),
+                11
+            );
+            assert_eq!(
+                text(
+                    &connection,
+                    "SELECT event_id FROM audit_events WHERE legacy_id = 'legacy-event-1'"
+                ),
+                event
+            );
+            connection
+                .execute("UPDATE legacy_audit_anchor SET head_hash = ?1", [&head])
+                .unwrap();
+            connection
+                .execute_batch(include_str!("migrations/0012_legacy_audit_anchor.sql"))
+                .unwrap();
+            migrations().to_latest(&mut connection).unwrap();
+            assert_eq!(
+                text(
+                    &connection,
+                    "SELECT approval_id FROM work_items WHERE work_item_id = 'wi-1'"
+                ),
+                approval
+            );
+            assert_eq!(
+                text(
+                    &connection,
+                    "SELECT resource_id FROM audit_events WHERE legacy_id = 'legacy-event-1'"
+                ),
+                approval
+            );
+            assert_eq!(
+                text(
+                    &connection,
+                    "SELECT event_id FROM audit_events WHERE legacy_id = 'legacy-event-1'"
+                ),
+                event
+            );
+            assert_eq!(
+                text(
+                    &connection,
+                    "SELECT legacy_detail_json FROM audit_events WHERE legacy_id = 'legacy-event-1'"
+                ),
+                "{}"
+            );
+            assert_eq!(
+                text(&connection, "SELECT head_hash FROM legacy_audit_anchor"),
+                head
+            );
+            drop(connection);
+            let store = Store::open(&path).unwrap();
+            assert_eq!(
+                count(
+                    store.connection(),
+                    "SELECT user_version FROM pragma_user_version"
+                ),
+                12
+            );
+            assert_eq!(
+                count(
+                    store.connection(),
+                    "SELECT COUNT(*) FROM audit_events WHERE legacy_seq IS NOT NULL"
+                ),
+                2
             );
         }
     }
 
-    /// A real base v8 upgrades through v11: aggregates and IDs are translated
+    #[test]
+    fn published_v10_anchor_mismatch_rolls_back_upgrade() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        seed_v10_legacy_audit(&mut connection, 2);
+        connection
+            .execute_batch(include_str!("migrations/0012_legacy_audit_anchor.sql"))
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO legacy_audit_anchor VALUES (1, 3, ?1)",
+                ["0".repeat(64)],
+            )
+            .unwrap();
+        assert!(migrations().to_latest(&mut connection).is_err());
+        assert_eq!(
+            count(&connection, "SELECT user_version FROM pragma_user_version"),
+            10
+        );
+        assert_eq!(
+            count(&connection, "SELECT COUNT(*) FROM automation_audit"),
+            2
+        );
+        assert_eq!(
+            count(
+                &connection,
+                "SELECT COUNT(*) FROM pragma_table_info('audit_events') WHERE name = 'legacy_seq'"
+            ),
+            0
+        );
+    }
+
+    /// 0012 aborts when the converted legacy rows no longer match the anchor
+    /// recorded by 0011, and the failed step leaves the database at v11.
+    #[test]
+    fn migration_0012_rejects_converted_audit_that_does_not_match_anchor() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        seed_v10_legacy_audit(&mut connection, 3);
+        migrations_through(11).to_latest(&mut connection).unwrap();
+        connection
+            .execute_batch("DROP TRIGGER audit_events_no_update;")
+            .unwrap();
+        let tampered = "f".repeat(64);
+        connection
+            .execute(
+                "UPDATE audit_events SET legacy_hash = ?1 WHERE legacy_seq = 3",
+                [&tampered],
+            )
+            .unwrap();
+
+        assert!(migrations().to_latest(&mut connection).is_err());
+        assert_eq!(
+            connection
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            11
+        );
+        assert_eq!(
+            count(&connection, "SELECT COUNT(*) FROM legacy_audit_anchor"),
+            1
+        );
+    }
+
+    /// A real base v8 upgrades through v12: aggregates and IDs are translated
     /// legacy tables are removed in the same transaction.
     #[test]
     fn legacy_v8_edge_migrates_to_canonical_tables() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("state.sqlite3");
         let mut connection = Connection::open(&path).unwrap();
-        Migrations::new(vec![
-            M::up(include_str!("migrations/0001_core.sql")),
-            M::up(include_str!("migrations/0002_controls.sql")),
-            M::up(include_str!("migrations/0003_memory.sql")),
-            M::up(include_str!("migrations/0004_chat.sql")),
-            M::up(include_str!("migrations/0005_chat_security.sql")),
-            M::up(include_str!("migrations/0006_accounts.sql")),
-            M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-            M::up(include_str!("migrations/0008_gate_display.sql")),
-        ])
-        .to_latest(&mut connection)
-        .unwrap();
-        Migrations::new(vec![
-            M::up(include_str!("migrations/0001_core.sql")),
-            M::up(include_str!("migrations/0002_controls.sql")),
-            M::up(include_str!("migrations/0003_memory.sql")),
-            M::up(include_str!("migrations/0004_chat.sql")),
-            M::up(include_str!("migrations/0005_chat_security.sql")),
-            M::up(include_str!("migrations/0006_accounts.sql")),
-            M::up(include_str!("migrations/0007_account_reconciliation.sql")),
-            M::up(include_str!("migrations/0008_gate_display.sql")),
-            M::up(include_str!("migrations/0009_automation_canonical.sql")),
-            M::up(include_str!("migrations/0010_automation_edge.sql")),
-        ])
-        .to_latest(&mut connection)
-        .unwrap();
+        migrations_through(8).to_latest(&mut connection).unwrap();
+        migrations_through(10).to_latest(&mut connection).unwrap();
         connection.execute_batch(LEGACY_V8_SQL).unwrap();
         let bot = ulid();
         let run = ulid();
@@ -466,16 +706,11 @@ mod tests {
                 ],
             )
             .unwrap();
-        {
-            let tx = connection.unchecked_transaction().unwrap();
-            automation_canonical::capture_legacy_audit_anchor(&tx).unwrap();
-            tx.commit().unwrap();
-        }
         migrations().to_latest(&mut connection).unwrap();
         drop(connection);
 
-        let store = Store::open(&path).expect("base v8 database upgrades to v11");
-        assert_eq!(SCHEMA_VERSION, 11);
+        let store = Store::open(&path).expect("base v8 database upgrades to v12");
+        assert_eq!(SCHEMA_VERSION, 12);
         let connection = store.connection();
         assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 2);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM audit_events"), 1);
@@ -634,7 +869,7 @@ mod tests {
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            11
+            12
         );
     }
 }

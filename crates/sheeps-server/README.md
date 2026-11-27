@@ -26,8 +26,9 @@ The edge owns no database file and no schema of its own.
   `0009_automation_canonical.sql`, `0010_automation_edge.sql` (creates
   `webhook_deliveries`, `work_items`, `automation_schedules`,
   `schedule_occurrences`, `automation_events`, `wake_requests`) and
-  `0011_automation_canonical.sql`. Gates use the canonical `approvals` table and
-  the audit trail uses `audit_events`.
+  `0011_automation_canonical.sql`; `0012_legacy_audit_anchor.sql` ensures and
+  validates the legacy audit anchor. Gates use the canonical `approvals` table
+  and the audit trail uses `audit_events`.
 - Acceptance (`delivery` + `work_item` + `audit`) commits in one
   `BEGIN IMMEDIATE` transaction on that connection.
 - There is no `automation.sqlite3` and no second writer.

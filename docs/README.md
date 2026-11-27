@@ -1,6 +1,6 @@
 # Documentacao do Sheeps
 
-Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implementacao.
+Este diretorio guarda a **estrutura, a pesquisa e as propostas** do projeto. Cada documento declara o proprio status: proposta, parcialmente implementado ou implementado. O que roda de fato esta no binario `sheeps` e nos crates em `crates/`; o status de ligacao ao binario esta na tabela no fim deste arquivo.
 
 ## Indice
 
@@ -13,7 +13,7 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 - [Padroes de UX da TUI](research/tui-ux-patterns.md) — OpenCode e Herdr TUI concluidos.
 - [Arquitetura alvo](architecture/target.md) — proposta consolidada, aguardando validacao.
 - [Memory architecture](architecture/memory.md) - proposal: SQLite WAL + FTS5 as source of truth, Markdown projection, per-run episodes and scoped retrieval.
-- [Account routing architecture](architecture/account-routing.md) — proposal: per-CLI account pools, safe quota rotation, coordinated durable waits, persistence, concurrency and session-portability boundaries.
+- [Account routing architecture](architecture/account-routing.md) — proposal; registry, admission and durable-wait slice implemented (see [implementation note](architecture/account-routing-implementation.md)).
 - [Account routing product](product/account-routing.md) — proposal: user guarantees, account-management UX, milestones and acceptance criteria for same-CLI rotation and recovery.
 - [Produto e MVP](product/mvp.md) — proposta consolidada, aguardando validacao.
 - [Direcao de TUI](product/tui-direction.md) — requisito definido; pesquisa consolidada, design detalhado pendente.
@@ -52,4 +52,5 @@ Este diretorio guarda a **estrutura e a pesquisa** do projeto antes da implement
 | Capataz | Proposta de produto e arquitetura; fases F0–F3 |
 | Texto e nomes na UI | Minusculos; `bento` como nome padrao |
 | License | Apache-2.0 |
-| Codigo executavel | TUI, onboarding, durable memory and chat M0-M3 implemented; browser/server prototypes not wired |
+| Codigo executavel | TUI, onboarding, durable memory, chat M0-M3 and the account registry/scheduler are implemented in the `sheeps` binary |
+| Ligacao ao binario | **Browser (`sheeps-browser`), WebTools (`sheeps-web-tools`) e Server (`sheeps-server`) NAO estao ligados ao binario `sheeps`.** Sao crates de biblioteca, testados isoladamente; o binario nao depende deles e nenhum comando expoe `browser.*`, `web.*`, `search.*` ou o edge HTTP |

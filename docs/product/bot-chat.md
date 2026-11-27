@@ -1,6 +1,6 @@
 # Bot chat
 
-**Status:** product proposal, not approved.
+**Status:** product proposal, not approved. **Implementation:** the chat ships inside the `sheeps` binary (`crates/sheeps/src/chat`); milestones and their state are tracked in the [engineering plan](../engineering/bot-chat-plan.md). Sections of this document beyond that plan are not implemented.
 **Date:** 2026-11-25.
 **Basis:** interaction grammar studied in the OpenCode V2 TUI, version `2.4.1`, commit `45b5bd4` (MIT), plus the internal studies of `herdr-core` and TUI patterns. Only the grammar is borrowed; no OpenCode code, assets or branding is reused.
 **Companion:** [bot chat engineering plan](../engineering/bot-chat-plan.md).

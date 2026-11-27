@@ -1,13 +1,11 @@
 use rusqlite::{Connection, OptionalExtension};
 use rusqlite_migration::{M, Migrations};
-use sheeps_store::migrations::migrations;
+use sheeps_store::migrations::{migrations, migrations_through};
 
 #[test]
 fn cada_salto_de_versao_e_reabertura_sao_validos() {
     let mut connection = Connection::open_in_memory().unwrap();
-    Migrations::new(vec![M::up(include_str!("../src/migrations/0001_core.sql"))])
-        .to_latest(&mut connection)
-        .unwrap();
+    migrations_through(1).to_latest(&mut connection).unwrap();
     let version: i64 = connection
         .query_row("SELECT user_version FROM pragma_user_version", [], |row| {
             row.get(0)
