@@ -7,7 +7,16 @@ use sheeps_core::time::Timestamp;
 use time::OffsetDateTime;
 use url::Url;
 
-use super::{AuditDraft, Authorization, WebToolsGateway, age_secs, search_timeout};
+use sheeps_core::accounting::{
+    BudgetReservation, PROVIDER_SECOND_CALLS, QuotaScope, ReservationStatus, SEARCH_DEEP_CALLS,
+    SEARCH_MINUTE_CALLS, SEARCH_QUERY_CALLS,
+};
+
+use super::{
+    AuditDraft, Authorization, PROVIDER_SECOND_LIMIT, SEARCH_MINUTE_LIMIT, WebToolsGateway,
+    accounting_error, accounting_identity, age_secs, may_have_charged, minute_window,
+    new_operation_id, quota_dimension, saturating_u32, search_timeout, second_window, utc_day,
+};
 use crate::audit::{CacheLayer, Provider};
 use crate::authorization::{ContentTaint, Principal, RequestMeta, SearchRegion};
 use crate::budget::BudgetScope;
@@ -75,22 +84,18 @@ impl WebToolsGateway {
                         self.begin_pending(principal, draft, class).await?;
                         draft.provider = Some(Provider::Exa);
                         draft.region = Some(principal.search.region);
+                        let snapshot = self
+                            .accounting
+                            .status(&accounting_identity(principal), utc_day(now))
+                            .map_err(accounting_error)?;
                         let outcome = ToolOutcome::SearchStatus(SearchStatusOutcome {
                             region: principal.search.region,
                             data_class: principal.search.data_class,
-                            query_calls: self.quotas.query_calls(principal),
-                            deep_calls: self.quotas.deep_calls(principal),
-                            query_spent_usd_micros: self.budgets.run_spent(
-                                principal,
-                                BudgetScope::Search,
-                                now,
-                            ),
-                            deep_spent_usd_micros: self.budgets.run_spent(
-                                principal,
-                                BudgetScope::SearchDeep,
-                                now,
-                            ),
-                            daily_spent_usd_micros: self.budgets.daily_spent(principal, now),
+                            query_calls: saturating_u32(snapshot.query_calls),
+                            deep_calls: saturating_u32(snapshot.deep_calls),
+                            query_spent_usd_micros: snapshot.search.committed_micros(),
+                            deep_spent_usd_micros: snapshot.search_deep.committed_micros(),
+                            daily_spent_usd_micros: snapshot.daily.committed_micros(),
                             stale_fallback_enabled: principal.search.allow_stale,
                         });
                         Ok((outcome, class, approved))
@@ -205,14 +210,29 @@ impl WebToolsGateway {
         } else {
             principal.search.run_budget_micros
         };
-        self.budgets.reserve(
-            principal,
-            prepared.scope,
-            prepared.estimate,
-            run_limit,
-            principal.search.daily_budget_micros,
-            now,
-        )?;
+        let identity = accounting_identity(principal);
+        let operation_id = new_operation_id();
+        let day = utc_day(now);
+        // The reservation is committed before anything can reach the provider.
+        match self
+            .accounting
+            .reserve(&BudgetReservation {
+                identity: identity.clone(),
+                operation_id: operation_id.clone(),
+                scope: prepared.scope,
+                utc_day: day,
+                amount_micros: prepared.estimate,
+                run_limit_micros: run_limit,
+                daily_limit_micros: principal.search.daily_budget_micros,
+            })
+            .map_err(accounting_error)?
+        {
+            ReservationStatus::Reserved => {}
+            // Operation IDs are minted per call, so a terminal replay is a collision.
+            ReservationStatus::Settled { .. } | ReservationStatus::Released => {
+                return Err(ToolError::Internal("accounting_replay"));
+            }
+        }
         let max_queries = principal
             .search
             .max_queries_per_run
@@ -221,23 +241,54 @@ impl WebToolsGateway {
             .search
             .max_deep_calls_per_run
             .min(self.limits.max_deep_calls_per_run);
-        if let Err(error) =
-            self.quotas
-                .record_search(principal, prepared.deep, max_queries, max_deep, 20, now)
-        {
-            // A failed release keeps the reservation on disk. That only
-            // over-counts spend, and the quota error is the one to report.
-            self.budgets
-                .release(principal, prepared.scope, prepared.estimate, now)
-                .ok();
+        let run_dimension = if prepared.deep {
+            quota_dimension(
+                SEARCH_DEEP_CALLS,
+                QuotaScope::Run,
+                0,
+                1,
+                u64::from(max_deep),
+            )
+        } else {
+            quota_dimension(
+                SEARCH_QUERY_CALLS,
+                QuotaScope::Run,
+                0,
+                1,
+                u64::from(max_queries),
+            )
+        };
+        let dimensions = vec![
+            run_dimension,
+            quota_dimension(
+                SEARCH_MINUTE_CALLS,
+                QuotaScope::Bot,
+                minute_window(now),
+                1,
+                SEARCH_MINUTE_LIMIT,
+            ),
+            quota_dimension(
+                PROVIDER_SECOND_CALLS,
+                QuotaScope::Global,
+                second_window(now),
+                1,
+                PROVIDER_SECOND_LIMIT,
+            ),
+        ];
+        if let Err(error) = self.debit_quota(principal, &operation_id, now, dimensions) {
+            // Nothing was dispatched, so this refusal releases the reservation.
+            self.release_if_uncharged(&identity, &operation_id, false);
             return Err(error);
         }
 
         let timeout = search_timeout(prepared.lite, prepared.deep);
         let first = self.exa.search(prepared.provider.clone(), timeout).await;
-        let (response, degraded) = match first {
-            Ok(response) => (response, false),
+        // `unknown_charge`: a failed first attempt may have been charged before a
+        // lite retry succeeded. Its reserved estimate then stays on the books.
+        let (response, degraded, unknown_charge) = match first {
+            Ok(response) => (response, false, false),
             Err(error) => {
+                let ambiguous = may_have_charged(&error);
                 let can_degrade = !prepared.deep
                     && prepared.provider.search_type == "auto"
                     && principal.search.allow_auto_degrade
@@ -250,11 +301,13 @@ impl WebToolsGateway {
                     let mut lite = prepared.provider.clone();
                     lite.search_type = "lite".into();
                     match self.exa.search(lite, search_timeout(true, false)).await {
-                        Ok(response) => (response, true),
+                        Ok(response) => (response, true, ambiguous),
                         Err(lite_error) => {
-                            self.budgets
-                                .release(principal, prepared.scope, prepared.estimate, now)
-                                .ok();
+                            self.release_if_uncharged(
+                                &identity,
+                                &operation_id,
+                                ambiguous || may_have_charged(&lite_error),
+                            );
                             if prepared.cacheable
                                 && principal.search.allow_stale
                                 && matches!(
@@ -280,9 +333,7 @@ impl WebToolsGateway {
                         }
                     }
                 } else {
-                    self.budgets
-                        .release(principal, prepared.scope, prepared.estimate, now)
-                        .ok();
+                    self.release_if_uncharged(&identity, &operation_id, ambiguous);
                     if prepared.cacheable
                         && principal.search.allow_stale
                         && matches!(
@@ -311,8 +362,14 @@ impl WebToolsGateway {
         let actual = response
             .actual_cost_micros
             .unwrap_or_else(|| estimate_for_type(&final_type));
-        self.budgets
-            .settle(principal, prepared.scope, prepared.estimate, actual, now)?;
+        let charged = if unknown_charge {
+            actual.saturating_add(prepared.estimate)
+        } else {
+            actual
+        };
+        self.accounting
+            .settle(&identity, &operation_id, charged)
+            .map_err(accounting_error)?;
         draft.cost_actual_usd_micros = actual;
         draft.cost_source = if response.actual_cost_micros.is_some() {
             CostSource::Provider

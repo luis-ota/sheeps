@@ -497,12 +497,12 @@ browser_route_fallback_total{from,to}  # must be 0 except the §9.2 web-to-brows
 
 ## 11.9 Composition contract (implemented in `sheeps-web-tools`)
 
-**Production construction is disabled.** The following describes a local
-fixture and a proposed contract, not an enabled production composition. Proxy
-health and the coordinator's network namespace do not prove worker isolation;
-the current budget/quota SQLite snapshots are unit-test-only prototypes and are
-not canonical or concurrency-safe. The lower-level gateway is not a production
-composition boundary.
+**Production construction is disabled.** Proxy health and the coordinator's
+network namespace do not prove worker isolation, so the egress boundary is
+unproven and `WebToolsComposition::new` refuses outside tests. Budget and quota
+accounting is no longer a fixture: the gateway calls the canonical Store
+accounting described below. The gateway constructor is `pub(crate)`; the lower
+level is not a production composition boundary.
 
 Before enabling composition, a trusted supervisor must identify the actual
 Firecrawl worker and all its child processes, bind their lifecycle to the
@@ -539,10 +539,29 @@ against hostile processes running as the same OS user.
 `0013_web_accounting.sql` is registered in `migrations.rs` as migration 0013,
 right after 0012, so `Store::open` applies it. The adapter itself still never
 creates tables: when the schema is absent it explicitly returns
-`SchemaUnavailable`. Unit fixtures open a `Store`, which already has the schema.
-The gateway is not connected to this adapter yet: it must still persist
-operation IDs before dispatch and use the adapter for all accounting, and
-production composition remains disabled.
+`SchemaUnavailable`.
+
+The gateway is connected to this contract. It is injected by
+`CompositionBuilder::accounting` and used on every paid path, in this order:
+
+1. Search: `reserve` persists a fresh coordinator operation ID with the run and
+   bot/day caps before any provider request. A `debit` of the run query or deep
+   counter, the bot's per-minute window (20) and the store-wide provider second
+   window (25) commits atomically. A refused debit releases the reservation.
+2. Dispatch happens only after both succeed. Replay of a terminal operation is
+   a collision and fails closed; it never authorizes a second dispatch.
+3. Outcome: a known no-charge refusal (400, 401, 402, 403, 429) releases the
+   reservation. A timeout, 5xx, transport error or unreadable success keeps the
+   reserved estimate. A degraded success that followed an unknown first attempt
+   settles its actual cost plus that estimate.
+4. `settle` records the actual cost on the reservation's original UTC day.
+5. `web.*` debits the per-minute request window, page counts and crawl jobs
+   through the same contract, one atomic operation per gate.
+
+Known limits: the minute gates and the page debit of a single call are separate
+operations, so a later refusal in one call leaves the earlier debit counted
+(conservative). Quota rows are not pruned yet. Production composition remains
+disabled until the Firecrawl worker egress proof exists.
 
 The crate turns the previously documented-only composition conventions into
 typed constructors. **This branch does not wire them into the `sheeps` binary.**
@@ -579,7 +598,7 @@ cell. That split is not implemented here.
 | `cell_digest` | digest advertised by the proxy | `E_WEB_CELL` |
 | `exa_region` | `SearchRegion::Us` / `::Eu` | `E_INVALID_REQUEST` |
 | `firecrawl_endpoint` | loopback Firecrawl Local endpoint | `E_INVALID_REQUEST` |
-| `budgets`, `quotas` | local test fixtures only; canonical Store adapter required | production construction is disabled |
+| `accounting` | canonical `StoreAccounting` on the coordinator's writer; no fallback | `E_INVALID_REQUEST` (`composition.accounting`) |
 
 `policy_version` and `limits` are the only optional inputs. They are policy
 hard caps, not in-memory stores, and default to version `1` and
@@ -677,11 +696,10 @@ grant.
 - Who creates the netns and what it contains. The verifier proves that the
   calling process is in the named namespace. It does not prove that the
   namespace is isolated.
-- Accounting integration. The canonical Store adapter serializes requests on
-  the existing writer, but the gateway still uses unit-test ledger fixtures.
-  The 0013 schema is registered, but operation-ID persistence and gateway
-  integration remain prerequisites for production. This does not defend against
-  malicious processes running as the same OS user.
+- Accounting is wired into the gateway, but the composition that would enable
+  it still needs the worker proof above. Accounting serializes requests on the
+  existing writer and does not defend against malicious processes running as
+  the same OS user.
 
 Correctness tests use local fakes only; no test in this composition path reaches
 the public internet.

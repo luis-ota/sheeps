@@ -10,7 +10,8 @@
 //! - `a0`–`a3` classes, exact single-use approvals, and `a3` step-up;
 //! - workspace-scoped L1/L2/L3 search cache with explicit stale results;
 //! - pre-dispatch cost reservation and provider-cost settlement;
-//! - in-memory run budget and quota ledgers for local fixtures only;
+//! - run budget and quota accounting through the injected
+//!   [`sheeps_core::accounting::AccountingStore`], reserved before dispatch;
 //! - content-free audit events for successes, gates, and denials;
 //! - DLP on search queries and on every `web.*` URL (query and path included)
 //!   and crawl pattern, plus authenticated-taint refusal and fixed US/EU
@@ -28,8 +29,8 @@
 //!   proof's network namespace is the calling process's namespace and that the
 //!   live proxy reports the same identity;
 //! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required;
-//! - production composition refuses construction until worker confinement and
-//!   canonical Store accounting integration are implemented.
+//! - production composition refuses construction: no proof of Firecrawl worker
+//!   confinement exists yet, so the egress boundary is not established.
 //!
 //! Not provided by this crate:
 //!
@@ -39,9 +40,9 @@
 //!   only to the loopback engine; the operator must confine the engine's public
 //!   egress through the cell's netns and proxy configuration. The verifier
 //!   proves the namespace and the proxy identity, not that configuration.
-//! - gateway integration with durable accounting: [`accounting_port`] exports
-//!   the core contract implemented by `sheeps-store::accounting::StoreAccounting`,
-//!   but the gateway still uses local fixtures.
+//! - the canonical Store adapter itself: [`accounting_port`] re-exports the core
+//!   contract; `sheeps-store::accounting::StoreAccounting` implements it and
+//!   must be injected by the composition root. Migration 0013 is unregistered.
 
 pub mod accounting_port;
 pub mod artifact;
@@ -56,13 +57,17 @@ pub mod egress;
 pub mod error;
 pub mod gateway;
 pub mod http;
-mod limit_store;
 pub mod ports;
 pub mod protocol;
 pub mod search;
 pub mod secrets;
 mod sqlite_path;
 pub mod web;
+
+#[cfg(test)]
+mod http_fake_tests;
+#[cfg(test)]
+mod test_accounting;
 
 pub use artifact::{ArtifactReceipt, ArtifactSink, LocalArtifactStore};
 pub use audit::{
@@ -73,7 +78,7 @@ pub use authorization::{
     ApprovalProof, ApprovalRequest, Confirmation, ContentTaint, Principal, RequestMeta,
     SearchGrant, SearchRegion, ToolCall, WebGrant,
 };
-pub use budget::{BudgetLedger, BudgetScope, QuotaLedger};
+pub use budget::BudgetScope;
 pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
 pub use clock::SystemClock;
 pub use composition::{

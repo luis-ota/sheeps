@@ -8,9 +8,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{BotId, RunId};
 
-/// Run-lifetime quota dimensions consumed by the gateway and read by status.
+/// Run-lifetime count of `search.query` provider calls.
 pub const SEARCH_QUERY_CALLS: &str = "search_query_calls";
+/// Run-lifetime count of `search.deep` provider calls.
 pub const SEARCH_DEEP_CALLS: &str = "search_deep_calls";
+/// Per-bot sliding window of search calls, one minute.
+pub const SEARCH_MINUTE_CALLS: &str = "search_minute_calls";
+/// Store-wide provider limit shared by every bot, one second.
+pub const PROVIDER_SECOND_CALLS: &str = "provider_second_calls";
+/// Run-lifetime count of fetched or batched pages.
+pub const WEB_PAGES: &str = "web_pages";
+/// Run-lifetime count of crawl jobs.
+pub const WEB_CRAWL_JOBS: &str = "web_crawl_jobs";
+/// Per-bot sliding window of web requests, one minute.
+pub const WEB_MINUTE_REQUESTS: &str = "web_minute_requests";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountingIdentity {
@@ -52,10 +63,19 @@ pub struct BudgetUsage {
     pub spent_micros: u64,
 }
 
+impl BudgetUsage {
+    /// Reserved plus settled cost, saturating.
+    pub const fn committed_micros(self) -> u64 {
+        self.reserved_micros.saturating_add(self.spent_micros)
+    }
+}
+
 /// Snapshot for `search.status`, read atomically without creating any rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SearchStatus {
+    /// Run-lifetime query calls.
     pub query_calls: u64,
+    /// Run-lifetime deep calls.
     pub deep_calls: u64,
     pub search: BudgetUsage,
     pub search_deep: BudgetUsage,
@@ -63,20 +83,26 @@ pub struct SearchStatus {
     pub daily: BudgetUsage,
 }
 
+/// Where a quota counter is aggregated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum QuotaScope {
+    /// One run of one bot.
     Run,
+    /// Every run of one bot.
     Bot,
+    /// Every bot and workspace in this store.
+    Global,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaDimension {
-    /// Stable trusted counter name, for example `search_requests`.
+    /// Stable trusted counter name, one of the `*_CALLS`/`WEB_*` constants.
     pub counter: String,
     pub scope: QuotaScope,
-    /// Inclusive window start; zero can represent a lifetime counter.
+    /// Inclusive window start in milliseconds; zero means run lifetime.
     pub window_start_ms: u64,
     pub amount: u64,
+    /// Maximum total in this counter, scope and window, including this debit.
     pub limit: u64,
 }
 
@@ -108,8 +134,9 @@ pub enum AccountingError {
     RunLimit,
     #[error("bot daily budget exceeded")]
     DailyLimit,
+    /// Names the quota counter that refused the debit.
     #[error("quota exceeded")]
-    QuotaLimit,
+    QuotaLimit(String),
 }
 
 pub type AccountingResult<T> = Result<T, AccountingError>;
@@ -117,11 +144,18 @@ pub type AccountingResult<T> = Result<T, AccountingError>;
 /// Linearizable through the canonical Store owner and its transactions.
 /// No protection against a hostile process running as the same OS user is
 /// claimed. Storage/schema errors must prevent provider dispatch.
+///
+/// Provider outcomes: an operation whose charge is known to be absent may be
+/// released. An unknown outcome (timeout, 5xx, transport error after send,
+/// unreadable success) must keep its reservation; the reserved estimate then
+/// stays on the books.
 pub trait AccountingStore: Send + Sync {
     fn status(&self, identity: &AccountingIdentity, utc_day: u64)
     -> AccountingResult<SearchStatus>;
+
     /// Identical replay returns the durable current state, never a new debit.
     fn reserve(&self, request: &BudgetReservation) -> AccountingResult<ReservationStatus>;
+
     /// Records known actual cost, even above the estimate/caps. Such overspend
     /// blocks subsequent reservations; it must not erase a real provider bill.
     /// Settlement always charges the original day, not the settlement day.
@@ -131,9 +165,13 @@ pub trait AccountingStore: Send + Sync {
         operation_id: &str,
         actual_micros: u64,
     ) -> AccountingResult<()>;
+
     /// Only for coordinator-confirmed no-charge outcomes. Ambiguous provider
     /// failures MUST retain the reservation. Release and settle are mutually
     /// exclusive terminal transitions; identical repeats are idempotent.
     fn release(&self, identity: &AccountingIdentity, operation_id: &str) -> AccountingResult<()>;
+
+    /// Checks every dimension against its window and commits all of them, or
+    /// none. Identical replay verifies the persisted rows and debits nothing.
     fn debit(&self, request: &QuotaDebit) -> AccountingResult<()>;
 }

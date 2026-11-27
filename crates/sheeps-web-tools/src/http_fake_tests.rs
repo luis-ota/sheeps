@@ -4,36 +4,38 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::artifact::{ArtifactReceipt, ArtifactSink};
+use crate::audit::{AuditDecision, AuditEvent, AuditLedger, INTERRUPTED_CODE, PendingRecord};
+use crate::authorization::{
+    Confirmation, ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
+};
+use crate::class::{ApprovalClass, SearchTool, WebTool};
+use crate::error::{ToolError, ToolResult};
+use crate::gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
+use crate::ports::{EgressProof, EgressVerifier, NotificationSink};
+use crate::protocol::{SearchOutcome, ToolCall, ToolOutcome};
+use crate::search::{ExaClient, RetryPolicy, SqliteSearchCacheStore};
+use crate::web::{AddressResolver, FirecrawlClient};
 use async_trait::async_trait;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::ports::Clock;
 use sheeps_core::time::Timestamp;
-use sheeps_web_tools::artifact::{ArtifactReceipt, ArtifactSink};
-use sheeps_web_tools::audit::{
-    AuditDecision, AuditEvent, AuditLedger, INTERRUPTED_CODE, PendingRecord,
-};
-use sheeps_web_tools::authorization::{
-    Confirmation, ContentTaint, Principal, RequestMeta, SearchGrant, SearchRegion, WebGrant,
-};
-use sheeps_web_tools::budget::{BudgetLedger, QuotaLedger};
-use sheeps_web_tools::class::{ApprovalClass, SearchTool, WebTool};
-use sheeps_web_tools::error::{ToolError, ToolResult};
-use sheeps_web_tools::gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};
-use sheeps_web_tools::ports::{EgressProof, EgressVerifier, NotificationSink};
-use sheeps_web_tools::protocol::{SearchOutcome, ToolCall, ToolOutcome};
-use sheeps_web_tools::search::{ExaClient, RetryPolicy, SqliteSearchCacheStore};
-use sheeps_web_tools::web::{AddressResolver, FirecrawlClient};
 use ulid::Ulid;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+// Production refusal is `if !cfg!(test)` in `WebToolsComposition::new`, which
+// cannot be exercised inside this crate's test build. This test only proves an
+// empty builder is refused; the release refusal is not covered by a test here.
 #[test]
-fn production_composition_fails_closed_without_worker_and_store_proofs() {
-    let result =
-        sheeps_web_tools::WebToolsComposition::new(sheeps_web_tools::CompositionBuilder::new());
-    assert_eq!(result.unwrap_err(), ToolError::EgressCellUnverified);
+fn empty_composition_builder_is_refused() {
+    let result = crate::WebToolsComposition::new(crate::CompositionBuilder::new());
+    assert_eq!(
+        result.unwrap_err(),
+        ToolError::InvalidRequest("composition.clock")
+    );
 }
 
 const NOW: u64 = 1_700_000_000_000;
@@ -267,7 +269,7 @@ fn exa(server: &MockServer, region: SearchRegion) -> ExaClient {
         region,
         server.uri(),
         SecretString::from("fake-exa-key"),
-        Arc::new(sheeps_web_tools::ReqwestTransport::loopback_engine().unwrap()),
+        Arc::new(crate::ReqwestTransport::loopback_engine().unwrap()),
         RetryPolicy {
             status_attempts: 3,
             transport_attempts: 1,
@@ -281,7 +283,7 @@ fn firecrawl(server: &MockServer) -> FirecrawlClient {
     FirecrawlClient::with_transport(
         server.uri(),
         SecretString::from("fake-local-token"),
-        Arc::new(sheeps_web_tools::ReqwestTransport::loopback_engine().unwrap()),
+        Arc::new(crate::ReqwestTransport::loopback_engine().unwrap()),
         Duration::from_secs(2),
     )
     .unwrap()
@@ -306,8 +308,7 @@ fn build_gateway_with(
         notifier,
         verifier,
         egress_proof(),
-        BudgetLedger::default(),
-        QuotaLedger::default(),
+        crate::test_accounting::owned_accounting(),
     )
     .with_limits(WebToolsLimits {
         batch_poll_attempts: 3,
@@ -569,8 +570,7 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
-        BudgetLedger::default(),
-        QuotaLedger::default(),
+        crate::test_accounting::owned_accounting(),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     invoke(
@@ -607,7 +607,7 @@ async fn exa_503_retries_then_serves_explicit_stale_cache() {
     assert_eq!(result.cost.actual_usd_micros, 0);
     assert_eq!(
         audit.events().last().unwrap().cache_hit,
-        Some(sheeps_web_tools::audit::CacheLayer::L3)
+        Some(crate::audit::CacheLayer::L3)
     );
 }
 
@@ -1433,8 +1433,7 @@ async fn cache_hit_keeps_original_retrieval_time_and_avoided_estimate() {
         Arc::new(Notifier::default()),
         Arc::new(CellVerifier { fail: false }),
         egress_proof(),
-        BudgetLedger::default(),
-        QuotaLedger::default(),
+        crate::test_accounting::owned_accounting(),
     );
     let principal = principal(search_grant(), WebGrant::empty());
     let first = invoke(
@@ -1592,5 +1591,221 @@ async fn failed_pending_begin_leaves_no_orphan_pending_event() {
             .events()
             .iter()
             .all(|event| event.decision != AuditDecision::Pending)
+    );
+}
+
+use sheeps_core::accounting::{AccountingIdentity, AccountingStore, BudgetUsage};
+
+use crate::protocol::SearchStatusOutcome;
+use crate::test_accounting::spied_accounting;
+
+fn gateway_for(
+    server: &MockServer,
+    clock: Arc<FixedClock>,
+    accounting: Arc<dyn AccountingStore>,
+) -> WebToolsGateway {
+    WebToolsGateway::new(
+        exa(server, SearchRegion::Us),
+        firecrawl(server),
+        clock,
+        Arc::new(Audit::default()),
+        Box::new(test_cache()),
+        Arc::new(Artifacts::default()),
+        Arc::new(PublicResolver),
+        Arc::new(Notifier::default()),
+        Arc::new(CellVerifier { fail: false }),
+        egress_proof(),
+        accounting,
+    )
+}
+
+async fn status_of(gateway: &mut WebToolsGateway, principal: &Principal) -> SearchStatusOutcome {
+    let ToolOutcome::SearchStatus(status) = invoke(gateway, principal, "search.status", json!({}))
+        .await
+        .unwrap()
+    else {
+        panic!("expected search status");
+    };
+    status
+}
+
+#[tokio::test]
+async fn ambiguous_provider_failure_keeps_its_reservation() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error": "upstream"})))
+        .mount(&server)
+        .await;
+    let (accounting, calls) = spied_accounting();
+    let mut gateway = gateway_for(&server, FixedClock::new(), accounting);
+    let principal = principal(search_grant(), WebGrant::empty());
+    let error = invoke(
+        &mut gateway,
+        &principal,
+        "search.query",
+        json!({"query": "unknown outcome"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ToolError::SearchUnavailable | ToolError::SearchTimeout
+    ));
+    assert_eq!(
+        calls.release.load(Ordering::SeqCst),
+        0,
+        "an unknown outcome is never released"
+    );
+    let status = status_of(&mut gateway, &principal).await;
+    assert!(
+        status.query_spent_usd_micros > 0,
+        "the estimate stays reserved"
+    );
+}
+
+#[tokio::test]
+async fn definitive_refusal_releases_the_reservation() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(402).set_body_json(json!({
+            "error": "NO_MORE_CREDITS",
+            "tag": "NO_MORE_CREDITS"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (accounting, calls) = spied_accounting();
+    let mut gateway = gateway_for(&server, FixedClock::new(), accounting);
+    let principal = principal(search_grant(), WebGrant::empty());
+    let error = invoke(
+        &mut gateway,
+        &principal,
+        "search.query",
+        json!({"query": "credit refused"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, ToolError::Budget("provider"));
+    assert_eq!(calls.release.load(Ordering::SeqCst), 1);
+    let status = status_of(&mut gateway, &principal).await;
+    assert_eq!(status.query_spent_usd_micros, 0);
+}
+
+#[tokio::test]
+async fn settlement_stays_on_the_reservation_day() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(exa_success())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let clock = FixedClock::new();
+    let (accounting, _calls) = spied_accounting();
+    let mut gateway = gateway_for(&server, Arc::clone(&clock), Arc::clone(&accounting));
+    let principal = principal(search_grant(), WebGrant::empty());
+    invoke(
+        &mut gateway,
+        &principal,
+        "search.query",
+        json!({"query": "settled on day zero"}),
+    )
+    .await
+    .unwrap();
+    let identity = AccountingIdentity {
+        workspace_id: principal.workspace_id.clone(),
+        bot_id: principal.bot_id,
+        run_id: principal.run_id,
+    };
+    let day = NOW / 86_400_000;
+    clock.set(NOW + 86_400_000);
+    let next_day = status_of(&mut gateway, &principal).await;
+    assert_eq!(next_day.daily_spent_usd_micros, 0);
+    assert_eq!(
+        accounting
+            .status(&identity, day)
+            .unwrap()
+            .daily
+            .spent_micros,
+        7_000
+    );
+    assert_eq!(
+        accounting.status(&identity, day + 1).unwrap().daily,
+        BudgetUsage::default()
+    );
+}
+
+#[tokio::test]
+async fn exhausted_query_quota_refuses_before_dispatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(exa_success())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (accounting, calls) = spied_accounting();
+    let mut gateway = gateway_for(&server, FixedClock::new(), accounting);
+    let principal = principal(search_grant().call_caps(1, 1), WebGrant::empty());
+    invoke(
+        &mut gateway,
+        &principal,
+        "search.query",
+        json!({"query": "first query"}),
+    )
+    .await
+    .unwrap();
+    let error = invoke(
+        &mut gateway,
+        &principal,
+        "search.query",
+        json!({"query": "second query"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, ToolError::Quota("query_calls"));
+    assert_eq!(calls.reserve.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.release.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .map_or(0, |requests| requests.len()),
+        1,
+        "the refused call never reached the provider"
+    );
+}
+
+#[tokio::test]
+async fn exhausted_run_budget_refuses_before_dispatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(exa_success())
+        .expect(0)
+        .mount(&server)
+        .await;
+    let (accounting, calls) = spied_accounting();
+    let mut gateway = gateway_for(&server, FixedClock::new(), accounting);
+    let principal = principal(search_grant().run_budget_micros(1), WebGrant::empty());
+    let error = invoke(
+        &mut gateway,
+        &principal,
+        "search.query",
+        json!({"query": "budget refused"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, ToolError::Budget("run"));
+    assert_eq!(calls.reserve.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.release.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .map_or(0, |requests| requests.len()),
+        0
     );
 }

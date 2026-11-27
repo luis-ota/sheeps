@@ -70,10 +70,11 @@ approval classes, and opaque handle ownership.
 
 ## Composition status
 
-**Production construction is disabled.** The local unit-test fixture does not
-prove Firecrawl worker isolation, and the gateway does not yet use the
-canonical Store accounting adapter. The lower-level gateway is a test building block, not
-a production security boundary.
+**Production construction is disabled.** No proof of Firecrawl worker
+isolation exists, so the egress boundary is not established. Budget and quota
+accounting is wired: the gateway uses the canonical Store adapter, injected by
+the composition, and no in-memory ledger remains. The gateway itself is
+`pub(crate)`; it is not a production security boundary on its own.
 
 The crate is implemented but not yet wired into the `sheeps` binary. The
 composition contract is now made of explicit types, not documentation-only
@@ -96,14 +97,22 @@ conventions:
   has search tools. Redirects cannot widen egress. Each composition owns one
   execution identity and grant-bound proxy; create a separate composition
   rather than substituting grants or sharing proxies.
-- `BudgetLedger::open` and `QuotaLedger::open` are unit-test-only snapshot
-  prototypes. They are not concurrency-safe and are not production stores.
-   `accounting_port::AccountingStore` re-exports the neutral core contract.
-   `sheeps-store::accounting::StoreAccounting` implements it on the existing
-   `Arc<Mutex<Store>>` owner and `BEGIN IMMEDIATE` transactions; it is not yet
-   connected to the gateway. Schema absence returns `SchemaUnavailable` and
-   never creates tables. Migration `0013_web_accounting.sql` is registered
-   after 0012 and applied by `Store::open`; the gateway does not use it yet.
+- `CompositionBuilder::accounting` takes an `Arc<dyn AccountingStore>`, the
+  neutral contract in `sheeps-core`. Production passes
+  `sheeps-store::accounting::StoreAccounting`, which runs on the existing
+  `Arc<Mutex<Store>>` owner and `BEGIN IMMEDIATE` transactions. Schema absence
+  returns `SchemaUnavailable` and never creates tables. Migration
+  `0013_web_accounting.sql` is registered after 0012 and applied by
+  `Store::open`.
+- Accounting on every paid path: `search.query`/`search.deep` persist a
+  coordinator operation ID by reserving run and bot/day budget before any
+  provider request, then debit query, deep, per-minute and store-wide provider
+  counters atomically. A refused debit releases its reservation before dispatch.
+  Known no-charge refusals (400, 401, 402, 403, 429) release; timeouts, 5xx,
+  transport errors and unreadable successes keep the reserved estimate.
+  Settlement records the actual cost on the reservation's original UTC day.
+  `web.*` debits per-minute requests, pages and crawl jobs through the same
+  contract.
 
 Other available building blocks:
 
@@ -136,10 +145,8 @@ Still open for production:
 - The web cell itself. The verifier proves the calling process is in the named
   netns, but who created that netns and what it contains is still an operator
   guarantee.
-- Canonical Store accounting integration. Migration 0013 is registered, but
-  the gateway must still persist coordinator-generated operation IDs before
-  dispatch and wire `StoreAccounting` into every gateway accounting
-  path before enabling composition. Reservation replay returns its current
-  state, not permission to dispatch twice. Ambiguous provider outcomes retain
-  reservations; release requires a confirmed no-charge outcome. No protection
-  against hostile processes running as the same OS user is claimed.
+- Production composition itself. The accounting adapter is wired and tested,
+  but enabling composition still requires the Firecrawl worker proof above.
+  Each accounting operation uses a fresh ID, so a repeated ID is refused rather
+  than replayed. No protection against hostile processes running as the same OS
+  user is claimed.
