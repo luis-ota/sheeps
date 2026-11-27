@@ -1,4 +1,4 @@
--- 0009: automation edge on the canonical store.
+-- 0010: automation edge on the canonical store.
 --
 -- Single source of truth: the edge keeps only its own intake state (webhook
 -- deliveries, work items, schedules, wakes, automation events). Approval gates
@@ -62,20 +62,6 @@ CREATE UNIQUE INDEX approvals_edge_sequence
     ON approvals(workspace_id, requested_by, sequence) WHERE sequence IS NOT NULL;
 CREATE INDEX approvals_edge_pending
     ON approvals(workspace_id, state, requested_at_ms) WHERE workspace_id IS NOT NULL;
-
--- The 0010 hook records the legacy audit head here before 0011 transforms it.
-CREATE TABLE IF NOT EXISTS legacy_audit_anchor (
-    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-    event_count INTEGER NOT NULL CHECK(event_count >= 0),
-    head_hash TEXT NOT NULL
-        CHECK(length(head_hash) = 64 AND head_hash NOT GLOB '*[^0-9a-f]*')
-);
-CREATE TRIGGER IF NOT EXISTS legacy_audit_anchor_no_update
-BEFORE UPDATE ON legacy_audit_anchor
-BEGIN SELECT RAISE(ABORT, 'legacy_audit_anchor is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS legacy_audit_anchor_no_delete
-BEFORE DELETE ON legacy_audit_anchor
-BEGIN SELECT RAISE(ABORT, 'legacy_audit_anchor is append-only'); END;
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
     delivery_id      TEXT PRIMARY KEY CHECK(length(delivery_id) > 0),

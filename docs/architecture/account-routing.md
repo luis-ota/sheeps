@@ -1,6 +1,6 @@
 # Account-aware CLI routing
 
-Status: proposed architecture, not an approved ADR or implemented capability. Date: 2026-11-25.
+Status: proposed architecture, not an approved ADR. **Implemented slice:** the account registry, admission and durable-wait scheduler on `feat/sheeps-accounts`; the M0 qualification gates in this proposal are not complete. Date: 2026-11-25.
 
 > Implementation slice: [`account-routing-implementation.md`](account-routing-implementation.md) records the registry, admission, and durable-wait code shipped on `feat/sheeps-accounts`. It does not complete the M0 qualification gates in this proposal.
 

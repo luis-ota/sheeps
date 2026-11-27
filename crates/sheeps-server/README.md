@@ -1,12 +1,12 @@
 # sheeps-server
 
-Sheeps HTTP edge and autonomy runtime, wired into the coordinator composition root.
+Sheeps HTTP edge and autonomy runtime. **Not wired to the `sheeps` binary.**
 
-The crate contains no file-opening constructor. The composition root lends it
+The crate contains no file-opening constructor. A future composition root lends it
 the canonical store's single writer connection through `EdgeBackend`; the edge
-schema is migration 0008 of `sheeps-store`, so there is no `automation.sqlite3`
+schema is in migrations 0009–0012 of `sheeps-store`, so there is no `automation.sqlite3`
 and no second writer. Runs and attempts are created only through
-`CoordinatorApi`, implemented in the composition root with
+`CoordinatorApi`, to be implemented in the composition root with
 `sheeps_core::DomainService` + `sheeps_store::DomainStore` (`StorePort`) on the
 canonical `runs`, `outbox` and `audit_events` tables.
 

@@ -1,6 +1,6 @@
 # Web crawl architecture
 
-**Status:** architecture proposal, not approved, no implementation.
+**Status:** architecture proposal, not approved. **Implementation:** `crates/sheeps-web-tools` implements the `web.*` family (read, find_links, batch, crawl handles) behind the `ToolGateway`, with the isolated web cell still undeployed. **Not wired:** the `sheeps` binary does not depend on `sheeps-web-tools`; no sheep can call `web.*` today. The Firecrawl Local binary was not installed or run for this document.
 **Date:** 2026-11-25.
 **Scope:** Firecrawl Local as a **phase 2** `web.*` reading and crawl family, complementary to Browse; its hard boundary (research and crawl only, no login, no session, no credentials, never a replacement for navigation), the isolated web cell, the catalog, quotas, security, privacy, license posture, and the criteria for promoting it from spike to MVP.
 **Basis:** [browser architecture](browser.md), [capataz architecture](capataz.md), [Sheeps Server](automation-server.md), [target architecture](target.md), [engineering foundation](../engineering/foundation.md), [MVP](../product/mvp.md).

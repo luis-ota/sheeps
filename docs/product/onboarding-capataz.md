@@ -1,6 +1,6 @@
 # Onboarding and the foreman
 
-**Status:** proposal for decision; no implementation.
+**Status:** proposal for decision. **Partly implemented:** `sheeps onboarding` ships the first-run screens and the `bento` defaults (`crates/sheeps/src/onboarding`). Decisions still open in §open questions and the broader editor, proposal and template flows are not implemented.
 **Date:** 2026-11-25.
 **Scope:** first run of Sheeps and the `capataz` sheep. Defines journeys, defaults, states and acceptance criteria, not schema or code.
 **Basis:** [MVP](mvp.md), [TUI direction](tui-direction.md), [target architecture](../architecture/target.md), [capataz architecture](../architecture/capataz.md).

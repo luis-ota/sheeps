@@ -22,7 +22,8 @@
 //! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required;
 //! - explicit, fail-closed production composition with a grant-bound proxy.
 //!
-//! The crate is not yet wired into the `sheeps` composition root. Production
+//! **Not wired.** The `sheeps` binary does not depend on this crate and no
+//! composition root serves `search.*` or `web.*` to a sheep today. Production
 //! deployment still requires the isolated web cell that routes Firecrawl Local
 //! through [`egress::EgressProxy`], and persisted run budget/quota records.
 

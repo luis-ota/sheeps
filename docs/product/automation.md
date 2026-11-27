@@ -1,6 +1,6 @@
 # Automation, webhooks and hosted tools
 
-**Status:** product proposal, not approved. Post-MVP; no implementation.
+**Status:** product proposal, not approved. Post-MVP. **Implementation:** the runtime slice is in `crates/sheeps-server` (see [Sheeps Server](../architecture/automation-server.md)) and it is **not wired** to the `sheeps` binary. The automation surface, triggers, hooks and hosted tools described here are not exposed by any command today.
 **Date:** 2026-11-25.
 **Scope:** the automation experience: triggers, webhooks, payloads, filters, actions, approvals, retries, logs, tests, external callers, and the tools/MCP surface hosted by the sheeps server. It defines behavior and contracts, not database schema, final wire format or code.
 **Basis:** [MVP](mvp.md), [TUI direction](tui-direction.md), [onboarding and the capataz](onboarding-capataz.md), [target architecture](../architecture/target.md), [capataz architecture](../architecture/capataz.md), [engineering foundation](../engineering/foundation.md).
