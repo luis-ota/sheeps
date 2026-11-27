@@ -28,11 +28,17 @@ local step-up; it does not widen the standing grant.
 
 - Search queries are egress. NFC/whitespace normalization, secret/PII DLP,
   data-class checks, and authenticated-taint refusal run before HTTP.
-- Exa uses fixed US/EU provider origins. Redirect following is disabled so a
-  key is never forwarded to another host.
+- `web.*` URLs, crawl include/exclude patterns, query strings, and paths are
+  egress too. They pass the same secret/PII DLP before approval, pending
+  intent, or dispatch.
+- Exa uses fixed US/EU provider origins, reached only through the cell's egress
+  proxy; that proxy's allowlist names the regional origin when the run has
+  search tools. Redirect following is disabled so a key is never forwarded to
+  another host.
 - Firecrawl Local accepts only a loopback operator endpoint and a private local
   token. Any `source: "firecrawl-cloud"` response fails with
-  `E_CLOUD_FALLBACK`.
+  `E_CLOUD_FALLBACK`. The crate does not route the engine's own public traffic;
+  see "Still open".
 - Web URLs are canonicalized, limited to granted exact origins, and every DNS
   answer must be public. IP literals, userinfo, non-default ports, private
   ranges, metadata addresses, and internal suffixes are refused.
@@ -64,6 +70,11 @@ approval classes, and opaque handle ownership.
 
 ## Composition status
 
+**Production construction is disabled.** The local unit-test fixture does not
+prove Firecrawl worker isolation, and the gateway does not yet use the
+canonical Store accounting adapter. The lower-level gateway is a test building block, not
+a production security boundary.
+
 The crate is implemented but not yet wired into the `sheeps` binary. The
 composition contract is now made of explicit types, not documentation-only
 conventions:
@@ -80,11 +91,19 @@ conventions:
   effective `WebGrant`, cell digest, Exa region, loopback Firecrawl endpoint)
   is mandatory. A missing or inconsistent field fails closed; hard caps are
   the only values with defaults.
-- `GrantBoundProxy::from_grant`: the production caller of
-  `OriginAllowlist::from_grant`. The effective run's `WebGrant` becomes the
-  CONNECT proxy's exact origin allowlist, so redirects cannot widen egress.
-  Each composition owns one execution identity and grant-bound proxy; create a
-  separate composition rather than substituting grants or sharing proxies.
+- `GrantBoundProxy`: built from the run's `OriginAllowlist`, which is the
+  effective `WebGrant`'s exact origins plus the regional Exa origin when the run
+  has search tools. Redirects cannot widen egress. Each composition owns one
+  execution identity and grant-bound proxy; create a separate composition
+  rather than substituting grants or sharing proxies.
+- `BudgetLedger::open` and `QuotaLedger::open` are unit-test-only snapshot
+  prototypes. They are not concurrency-safe and are not production stores.
+   `accounting_port::AccountingStore` re-exports the neutral core contract.
+   `sheeps-store::accounting::StoreAccounting` implements it on the existing
+   `Arc<Mutex<Store>>` owner and `BEGIN IMMEDIATE` transactions; it is not yet
+   connected to the gateway. Schema absence returns `SchemaUnavailable` and
+   never creates tables. Migration `0013_web_accounting.sql` is registered
+   after 0012 and applied by `Store::open`; the gateway does not use it yet.
 
 Other available building blocks:
 
@@ -99,15 +118,28 @@ Other available building blocks:
   database and check it with `verify_chain_against` (same limitation as the
   canonical `sheeps-server` audit chain).
 - `EgressProxy` and `ProxyEgressVerifier`: a loopback CONNECT proxy bound to an
-  `OriginAllowlist` from the request's `WebGrant`. It resolves each host once,
-  refuses non-public answers and any origin outside the grant (so provider
-  redirects cannot escape), and dials only the validated IPs. The verifier
-  checks the live cell identity. Firecrawl Local must be pointed at this proxy
-  by the cell; that wiring is still composition work.
+  `OriginAllowlist`. It resolves each host once, refuses non-public answers and
+  any origin outside the allowlist (so provider redirects cannot escape), and
+  dials only the validated IPs. The verifier runs on every `web.*` dispatch. It
+  checks that the proof's netns name resolves to this process's own network
+  namespace (device and inode of `/proc/self/ns/net`), then checks the live
+  proxy's cell, allowlist, and execution identity.
 - `secrets`: Exa and Firecrawl credentials from one env var or one `0600` file,
   never logged or serialized; `FIRECRAWL_CLOUD` must be exactly `off`.
 
-Still open for production: the isolated web cell and its netns (operator-asserted,
-not provable in-process), persisted budget/quota records, and multi-process
-accounting. The in-memory run ledgers are not a claim of durable multi-process
-accounting.
+Still open for production:
+
+- Firecrawl Local's own outbound traffic. The client reaches only the loopback
+  engine. The operator must confine the engine's public egress to the proxy
+  (netns and engine proxy configuration). This crate cannot verify the engine's
+  configuration from inside the process.
+- The web cell itself. The verifier proves the calling process is in the named
+  netns, but who created that netns and what it contains is still an operator
+  guarantee.
+- Canonical Store accounting integration. Migration 0013 is registered, but
+  the gateway must still persist coordinator-generated operation IDs before
+  dispatch and wire `StoreAccounting` into every gateway accounting
+  path before enabling composition. Reservation replay returns its current
+  state, not permission to dispatch twice. Ambiguous provider outcomes retain
+  reservations; release requires a confirmed no-charge outcome. No protection
+  against hostile processes running as the same OS user is claimed.

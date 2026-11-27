@@ -225,8 +225,11 @@ impl WebToolsGateway {
             self.quotas
                 .record_search(principal, prepared.deep, max_queries, max_deep, 20, now)
         {
+            // A failed release keeps the reservation on disk. That only
+            // over-counts spend, and the quota error is the one to report.
             self.budgets
-                .release(principal, prepared.scope, prepared.estimate, now);
+                .release(principal, prepared.scope, prepared.estimate, now)
+                .ok();
             return Err(error);
         }
 
@@ -250,7 +253,8 @@ impl WebToolsGateway {
                         Ok(response) => (response, true),
                         Err(lite_error) => {
                             self.budgets
-                                .release(principal, prepared.scope, prepared.estimate, now);
+                                .release(principal, prepared.scope, prepared.estimate, now)
+                                .ok();
                             if prepared.cacheable
                                 && principal.search.allow_stale
                                 && matches!(
@@ -277,7 +281,8 @@ impl WebToolsGateway {
                     }
                 } else {
                     self.budgets
-                        .release(principal, prepared.scope, prepared.estimate, now);
+                        .release(principal, prepared.scope, prepared.estimate, now)
+                        .ok();
                     if prepared.cacheable
                         && principal.search.allow_stale
                         && matches!(
@@ -307,7 +312,7 @@ impl WebToolsGateway {
             .actual_cost_micros
             .unwrap_or_else(|| estimate_for_type(&final_type));
         self.budgets
-            .settle(principal, prepared.scope, prepared.estimate, actual, now);
+            .settle(principal, prepared.scope, prepared.estimate, actual, now)?;
         draft.cost_actual_usd_micros = actual;
         draft.cost_source = if response.actual_cost_micros.is_some() {
             CostSource::Provider

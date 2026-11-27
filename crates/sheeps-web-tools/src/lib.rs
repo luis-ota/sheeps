@@ -10,23 +10,40 @@
 //! - `a0`–`a3` classes, exact single-use approvals, and `a3` step-up;
 //! - workspace-scoped L1/L2/L3 search cache with explicit stale results;
 //! - pre-dispatch cost reservation and provider-cost settlement;
+//! - in-memory run budget and quota ledgers for local fixtures only;
 //! - content-free audit events for successes, gates, and denials;
-//! - query DLP, authenticated-taint refusal, and fixed US/EU endpoints;
+//! - DLP on search queries and on every `web.*` URL (query and path included)
+//!   and crawl pattern, plus authenticated-taint refusal and fixed US/EU
+//!   endpoints;
 //! - public URL canonicalization, exact origin grants, and DNS SSRF checks;
 //! - Firecrawl cloud-fallback refusal and opaque crawl handles;
 //! - bounded retries, response caps, sanitization, and artifact receipts;
 //! - one transactional SQLite ledger for audit events and pending intents,
-//!   append-only triggers, external head anchor for tail integrity, and
-//!   `E_INTERRUPTED` reconciliation on reopen;
-//! - pinned-address CONNECT egress proxy and a live cell-identity verifier;
+//!   append-only triggers, a head hash for external anchoring (the database
+//!   alone cannot prove its tail was not truncated), and `E_INTERRUPTED`
+//!   reconciliation on reopen;
+//! - CONNECT egress proxy bound to one run's origins. The composed Exa
+//!   transport uses it; Firecrawl worker routing is not proven;
+//! - a production verifier that, on every `web.*` dispatch, checks that the
+//!   proof's network namespace is the calling process's namespace and that the
+//!   live proxy reports the same identity;
 //! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required;
-//! - explicit, fail-closed production composition with a grant-bound proxy.
+//! - production composition refuses construction until worker confinement and
+//!   canonical Store accounting integration are implemented.
 //!
-//! **Not wired.** The `sheeps` binary does not depend on this crate and no
-//! composition root serves `search.*` or `web.*` to a sheep today. Production
-//! deployment still requires the isolated web cell that routes Firecrawl Local
-//! through [`egress::EgressProxy`], and persisted run budget/quota records.
+//! Not provided by this crate:
+//!
+//! - wiring into the `sheeps` binary: the composition root does not construct
+//!   [`composition::WebToolsComposition`];
+//! - proxy routing for Firecrawl Local's own outbound traffic. The crate talks
+//!   only to the loopback engine; the operator must confine the engine's public
+//!   egress through the cell's netns and proxy configuration. The verifier
+//!   proves the namespace and the proxy identity, not that configuration.
+//! - gateway integration with durable accounting: [`accounting_port`] exports
+//!   the core contract implemented by `sheeps-store::accounting::StoreAccounting`,
+//!   but the gateway still uses local fixtures.
 
+pub mod accounting_port;
 pub mod artifact;
 pub mod audit;
 pub mod authorization;
@@ -39,6 +56,7 @@ pub mod egress;
 pub mod error;
 pub mod gateway;
 pub mod http;
+mod limit_store;
 pub mod ports;
 pub mod protocol;
 pub mod search;

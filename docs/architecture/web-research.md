@@ -25,7 +25,7 @@ Four rules hold the design:
 1. **Search discovers, web reads, browser interacts.** `search.query` returns URLs and highlights. It does not fetch pages, follow links, log in, or click. Reading is a separate call with its own authorization.
 2. **The sheep proposes, the gateway disposes.** The model picks a tool; the gateway classifies, authorizes, budgets, and audits each call. Routing is a policy the gateway enforces, not a suggestion in a prompt.
 3. **Failures close.** A failed family returns a typed error. It never silently falls back to a family whose data policy, authority, or cost the grant did not authorize.
-4. **Queries and URLs are data egress.** Even `a0` calls leave the machine. Search queries pass through DLP and a taint check; Browse output never becomes a query.
+4. **Queries and URLs are data egress.** Even `a0` calls leave the machine. Search queries and `web.*` URLs pass through DLP and a taint check; Browse output never becomes a query or a URL.
 
 **Why this order:** Browse is already the MVP browser backend, and the authenticated surface must not be reachable from the other two families. Firecrawl Local and Exa each cover a different public-web gap: Exa finds pages I do not know yet, Firecrawl reads and crawls pages I do know. Neither replaces the other.
 
@@ -497,6 +497,53 @@ browser_route_fallback_total{from,to}  # must be 0 except the §9.2 web-to-brows
 
 ## 11.9 Composition contract (implemented in `sheeps-web-tools`)
 
+**Production construction is disabled.** The following describes a local
+fixture and a proposed contract, not an enabled production composition. Proxy
+health and the coordinator's network namespace do not prove worker isolation;
+the current budget/quota SQLite snapshots are unit-test-only prototypes and are
+not canonical or concurrency-safe. The lower-level gateway is not a production
+composition boundary.
+
+Before enabling composition, a trusted supervisor must identify the actual
+Firecrawl worker and all its child processes, bind their lifecycle to the
+execution, and verify their live network namespace identity and enforceable
+default-deny network policy. The policy must allow worker outbound connections
+only to the intended grant-bound proxy, while the proxy independently checks
+every CONNECT origin and pins public DNS answers. Verification must cover
+redirects, browser subresources, workers spawned after verification, policy
+changes, and fail closed on worker/proxy replacement or loss of observation.
+The local HTTP control endpoint remains loopback and is not a public-web tunnel.
+No health digest or caller-provided boolean establishes these properties.
+
+`sheeps-core::accounting::AccountingStore` is provider-neutral and is re-exported
+by `accounting_port`. `sheeps-store::accounting::StoreAccounting` implements it
+using the coordinator's existing `Arc<Mutex<Store>>` and `Store::transaction`
+(`BEGIN IMMEDIATE`), never another writer/connection. It provides atomic
+`search.status` usage snapshots (including run-lifetime `SEARCH_QUERY_CALLS`
+and `SEARCH_DEEP_CALLS` quota dimensions); run and cross-scope bot/day reservations;
+immutable workspace operation IDs with complete-payload conflict detection;
+idempotent settlement/release against the original reservation day; and atomic
+multi-dimension quota debits with persistent replay records. Known actual cost
+above an estimate is recorded rather than erased; subsequent reservations see
+the overspend. Ambiguous provider outcomes retain their reservations. Release
+requires coordinator-confirmed absence of a charge. Terminal reservations
+cannot be resurrected, and replay never authorizes a second provider dispatch.
+
+Quota dimensions select run or shared bot scope and an inclusive window start.
+Every dimension in one operation commits or rolls back together; replay also
+verifies all persisted debit rows. Future rows are conservatively counted after
+clock rollback. Inputs and timestamps must come from the trusted coordinator.
+Serialization is through the one Store owner; this is not a security boundary
+against hostile processes running as the same OS user.
+
+`0013_web_accounting.sql` is registered in `migrations.rs` as migration 0013,
+right after 0012, so `Store::open` applies it. The adapter itself still never
+creates tables: when the schema is absent it explicitly returns
+`SchemaUnavailable`. Unit fixtures open a `Store`, which already has the schema.
+The gateway is not connected to this adapter yet: it must still persist
+operation IDs before dispatch and use the adapter for all accounting, and
+production composition remains disabled.
+
 The crate turns the previously documented-only composition conventions into
 typed constructors. **This branch does not wire them into the `sheeps` binary.**
 The composition root opens durable resources, loads credentials, and calls
@@ -506,11 +553,15 @@ The composition root opens durable resources, loads credentials, and calls
 
 `CompositionBuilder::new()` starts empty. Every field below is required; there
 is no in-memory fallback, no accepting verifier, and no no-op sink.
-`WebToolsComposition::new()` is the explicit production composition path, but
-`WebToolsGateway::new()` remains a public lower-level constructor for tests and
-specialized callers; it is not itself a guarantee of durable production
-dependencies. Production composition must use the builder contract described
-here.
+`WebToolsComposition::new()` is the explicit production composition path.
+`WebToolsGateway::new()` is a public lower-level constructor for tests and
+specialized callers. It takes every dependency explicitly but does not check
+that they are durable, so production composition must use the builder contract
+described here.
+
+This composition serves both families from one cell: Exa and the public web
+share one proxy and one allowlist. The §3 topology puts Exa in a separate search
+cell. That split is not implemented here.
 
 | Field | Production value | Refusal when absent |
 |---|---|---|
@@ -521,13 +572,14 @@ here.
 | `artifacts` | `LocalArtifactStore` on a private root | `E_ARTIFACT` |
 | `resolver` | `SystemResolver` | `E_INVALID_REQUEST` |
 | `notifier` | operator's durable idempotent sink | `E_NOTIFICATION` |
-| `egress_verifier` | `ProxyEgressVerifier` by default (injection seam only in test builds) | none; live proxy verified on every web dispatch |
+| `egress_verifier` | `ProxyEgressVerifier` by default (injection seam only in test builds) | none; netns identity and live proxy verified on every web dispatch |
 | `proof` | `EgressProof` with loopback proxy, cell, allowlist, and execution-binding digests | `E_WEB_CELL` |
 | `grant` | effective run `WebGrant` | `E_EGRESS_DENIED` |
 | `principal` | exact bot/run/workspace, web and search taints, and effective web and search grants for this execution | `E_SCOPE` |
 | `cell_digest` | digest advertised by the proxy | `E_WEB_CELL` |
 | `exa_region` | `SearchRegion::Us` / `::Eu` | `E_INVALID_REQUEST` |
 | `firecrawl_endpoint` | loopback Firecrawl Local endpoint | `E_INVALID_REQUEST` |
+| `budgets`, `quotas` | local test fixtures only; canonical Store adapter required | production construction is disabled |
 
 `policy_version` and `limits` are the only optional inputs. They are policy
 hard caps, not in-memory stores, and default to version `1` and
@@ -560,25 +612,41 @@ hard caps, not in-memory stores, and default to version `1` and
 - Production composition always verifies the live cell with
   `ProxyEgressVerifier`. The verifier injection seam exists only in test
   builds, so no caller can substitute an accepting verifier in production.
-- `ExaClient::new` pins `api.exa.ai` or `api.eu.exa.ai` from `exa_region`;
-  `FirecrawlClient::new` refuses a non-loopback endpoint. Region, cloud
-  fallback, DLP, taint, and SSRF checks remain in the gateway and adapters;
-  composition adds no bypass and no fallback.
-- An empty `WebGrant` cannot produce a proxy: `OriginAllowlist::from_grant`
-  refuses an empty set, and the gateway independently re-checks every URL
-  against the same grant.
+- `ProxyEgressVerifier` runs on every `web.*` dispatch. It first checks that the
+  proof's netns name is a plain name and that it resolves under the netns root
+  to the calling process's network namespace (same device and inode as
+  `/proc/self/ns/net`). Then it checks that the live loopback proxy reports the
+  proof's cell, allowlist, and execution digests. A regular file or a missing
+  name fails closed even when the proxy answers.
+- Exa is built by `ExaClient::via_egress_proxy` from the proof. Its transport
+  sends every request through the proof's proxy and has no direct route. The
+  Exa origin (`api.exa.ai` or `api.eu.exa.ai`, from `exa_region`) joins the
+  proxy allowlist only when the run has search tools.
+- `FirecrawlClient::new` refuses a non-loopback endpoint and uses a transport
+  that ignores proxy settings. The engine's own public egress is not routed by
+  this crate; see "Still outside this crate".
+- Region, cloud fallback, DLP, taint, and SSRF checks remain in the gateway and
+  adapters; composition adds no bypass and no fallback.
+- `web.*` URLs (query and path included) and crawl include/exclude patterns pass
+  the search DLP before approval, pending intent, or dispatch. A secret match
+  returns `E_SECRET_IN_EGRESS`; a personal-data match returns `E_PII_IN_EGRESS`.
+- An empty `WebGrant` cannot produce a proxy: `OriginAllowlist::new` refuses an
+  empty set, and the gateway independently re-checks every URL against the same
+  grant.
 
 ### Grant → proxy origin flow
 
-`WebGrant.origins` is the single source of the CONNECT proxy's allowlist:
+`WebGrant.origins`, plus the Exa origin when the run has search tools, is the
+CONNECT proxy's allowlist:
 
 ```text
 effective WebGrant + bound bot/run/workspace identity
-  → private GrantBoundProxy construction (OriginAllowlist::from_grant)
+  → OriginAllowlist: WebGrant.origins (+ Exa origin when search tools are granted)
+  → private GrantBoundProxy construction (GrantBoundProxy::from_allowlist)
   → EgressProxy bound to those canonical origins
   → cell health reports cell, allowlist, and execution-binding digests
   → EgressProof must match those three values
-  → gateway verifies the live cell before every web dispatch
+  → gateway verifies netns identity and the live proxy before every web dispatch
   → proxy rechecks the origin at CONNECT and pins validated public IPs
 ```
 
@@ -599,10 +667,24 @@ grant.
 
 ### Still outside this crate
 
-Binary wiring, the operator-asserted netns isolation, and persisted run
-budget/quota records remain open. The in-process `BudgetLedger`/`QuotaLedger`
-are not a claim of durable multi-process accounting. Correctness tests use
-local fakes only; no test in this composition path reaches the public internet.
+- Binary wiring: the `sheeps` composition root does not construct
+  `WebToolsComposition`.
+- Firecrawl Local's own outbound traffic. The client reaches only the loopback
+  engine. The operator must confine the engine's public egress to the proxy
+  through the cell's netns and engine proxy configuration. The crate cannot read
+  that configuration, so this is the open gap against the rule that every public
+  connection leaves through the `EgressProxy`.
+- Who creates the netns and what it contains. The verifier proves that the
+  calling process is in the named namespace. It does not prove that the
+  namespace is isolated.
+- Accounting integration. The canonical Store adapter serializes requests on
+  the existing writer, but the gateway still uses unit-test ledger fixtures.
+  The 0013 schema is registered, but operation-ID persistence and gateway
+  integration remain prerequisites for production. This does not defend against
+  malicious processes running as the same OS user.
+
+Correctness tests use local fakes only; no test in this composition path reaches
+the public internet.
 
 ## 12. Risks and open questions
 

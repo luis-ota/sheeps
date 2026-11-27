@@ -13,8 +13,8 @@ mod converter_9b2e6b4;
 
 use rusqlite_migration::{M, Migrations};
 
-/// Número de migrations suportadas por este binário (0001 a 0012).
-pub const SCHEMA_VERSION: i64 = 12;
+/// Número de migrations suportadas por este binário (0001 a 0013).
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// Single source of the migration list: the SQL of each file, in order.
 const MIGRATION_FILES: &[&str] = &[
@@ -30,6 +30,7 @@ const MIGRATION_FILES: &[&str] = &[
     include_str!("migrations/0010_automation_edge.sql"),
     include_str!("migrations/0011_automation_canonical.sql"),
     include_str!("migrations/0012_legacy_audit_anchor.sql"),
+    include_str!("migrations/0013_web_accounting.sql"),
 ];
 
 /// Lista de migrations do banco de um rebanho, até [`SCHEMA_VERSION`].
@@ -259,9 +260,10 @@ mod tests {
     }
 
     /// Upgrading a v10 database from the 9b2e6b4 layout records the anchor in
-    /// 0011, converts the chain, and 0012 verifies the converted rows.
+    /// 0011, converts the chain, and 0012 verifies the converted rows; 0013
+    /// then leaves the schema at the latest version.
     #[test]
-    fn legacy_v10_upgrades_to_v12_with_verified_anchor() {
+    fn legacy_v10_upgrades_to_latest_with_verified_anchor() {
         let mut connection = Connection::open_in_memory().unwrap();
         let head = seed_v10_legacy_audit(&mut connection, 3);
 
@@ -270,7 +272,7 @@ mod tests {
         assert_eq!(
             count(
                 &connection,
-                "SELECT COUNT(*) FROM pragma_user_version WHERE user_version = 12"
+                "SELECT COUNT(*) FROM pragma_user_version WHERE user_version = 13"
             ),
             1
         );
@@ -494,7 +496,7 @@ mod tests {
                     store.connection(),
                     "SELECT user_version FROM pragma_user_version"
                 ),
-                12
+                SCHEMA_VERSION
             );
             assert_eq!(
                 count(
@@ -568,7 +570,7 @@ mod tests {
         );
     }
 
-    /// A real base v8 upgrades through v12: aggregates and IDs are translated
+    /// A real base v8 upgrades to the latest version: aggregates and IDs are translated
     /// legacy tables are removed in the same transaction.
     #[test]
     fn legacy_v8_edge_migrates_to_canonical_tables() {
@@ -709,8 +711,8 @@ mod tests {
         migrations().to_latest(&mut connection).unwrap();
         drop(connection);
 
-        let store = Store::open(&path).expect("base v8 database upgrades to v12");
-        assert_eq!(SCHEMA_VERSION, 12);
+        let store = Store::open(&path).expect("base v8 database upgrades to latest");
+        assert_eq!(SCHEMA_VERSION, 13);
         let connection = store.connection();
         assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 2);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM audit_events"), 1);
@@ -869,7 +871,7 @@ mod tests {
             connection
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
-            12
+            SCHEMA_VERSION
         );
     }
 }

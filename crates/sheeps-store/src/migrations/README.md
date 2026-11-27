@@ -18,3 +18,7 @@ The test fixtures preserve the 0010/0011 SQL and converter source from commits
 `9b2e6b4` and `66007cc`. Tests run those historical converters against populated
 v8 data to construct v11 databases independently of the current hook. The
 anchor captured during conversion is not an independent historical witness.
+
+Migration 0013 (`0013_web_accounting.sql`) is the latest. It is plain SQL that
+creates the web accounting tables on upgrade. `StoreAccounting` never creates
+them: it refuses a database where they are absent.

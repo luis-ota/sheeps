@@ -78,12 +78,15 @@ pub struct FirecrawlClient {
 }
 
 impl FirecrawlClient {
-    /// Build a production client for a loopback Firecrawl Local endpoint.
+    /// Build a production client for a loopback Firecrawl Local endpoint. The
+    /// endpoint is validated as loopback before any request. This client reaches
+    /// only that engine; public-web egress is performed by the engine inside the
+    /// cell, which must be confined by netns and proxy configuration.
     pub fn new(endpoint: impl Into<String>, token: SecretString) -> ToolResult<Self> {
         Self::with_transport(
             endpoint,
             token,
-            Arc::new(ReqwestTransport::new()?),
+            Arc::new(ReqwestTransport::loopback_engine()?),
             Duration::from_secs(30),
         )
     }
@@ -695,7 +698,7 @@ mod tests {
             FirecrawlClient::with_transport(
                 "https://example.com",
                 SecretString::from("token"),
-                Arc::new(ReqwestTransport::new().unwrap()),
+                Arc::new(ReqwestTransport::loopback_engine().unwrap()),
                 Duration::from_secs(1),
             )
             .is_err()

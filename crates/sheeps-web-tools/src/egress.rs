@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,7 +27,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::authorization::WebGrant;
 use crate::error::{ToolError, ToolResult};
-use crate::ports::{EgressProof, EgressVerifier};
+use crate::ports::{EgressProof, EgressVerifier, valid_netns_name};
 use crate::web::url::{AddressResolver, canonicalize, is_public};
 
 /// The only path the proxy answers without a tunnel. It returns the cell digest.
@@ -314,15 +315,69 @@ where
     let _ = client.write_all(response.as_bytes()).await;
 }
 
-/// Production verifier. It proves the proxy named by the proof is alive on
-/// loopback and reports the same cell identity. Netns membership is an
-/// operator-asserted property and cannot be checked from inside this process.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProxyEgressVerifier;
+/// Directory where `ip netns add <name>` binds each named namespace.
+const DEFAULT_NETNS_ROOT: &str = "/var/run/netns";
+
+/// The calling process's own network namespace.
+const CURRENT_NETNS: &str = "/proc/self/ns/net";
+
+/// Production verifier. Every check runs on each web dispatch:
+///
+/// - the calling process is in the network namespace named by the proof, by
+///   comparing the namespace identity (device and inode) of
+///   `<netns root>/<name>` with `/proc/self/ns/net`;
+/// - the proxy named by the proof is alive on loopback and reports the same
+///   cell, allowlist, and execution identity.
+#[derive(Debug, Clone)]
+pub struct ProxyEgressVerifier {
+    netns_root: PathBuf,
+}
+
+impl Default for ProxyEgressVerifier {
+    fn default() -> Self {
+        Self::with_netns_root(DEFAULT_NETNS_ROOT)
+    }
+}
+
+impl ProxyEgressVerifier {
+    /// Verifier that resolves named namespaces under `root`. Production uses
+    /// the default root; tests point it at a directory they control.
+    pub fn with_netns_root(root: impl Into<PathBuf>) -> Self {
+        Self {
+            netns_root: root.into(),
+        }
+    }
+
+    /// Fail unless the proof's namespace is the one this process runs in.
+    #[cfg(unix)]
+    fn verify_netns(&self, name: &str) -> ToolResult<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        if !valid_netns_name(name) {
+            return Err(ToolError::EgressCellUnverified);
+        }
+        let named = std::fs::metadata(self.netns_root.join(name))
+            .map_err(|_| ToolError::EgressCellUnverified)?;
+        let current =
+            std::fs::metadata(CURRENT_NETNS).map_err(|_| ToolError::EgressCellUnverified)?;
+        if named.dev() == current.dev() && named.ino() == current.ino() {
+            Ok(())
+        } else {
+            Err(ToolError::EgressCellUnverified)
+        }
+    }
+
+    /// Namespaces cannot be compared on this platform, so nothing is proven.
+    #[cfg(not(unix))]
+    fn verify_netns(&self, _name: &str) -> ToolResult<()> {
+        Err(ToolError::EgressCellUnverified)
+    }
+}
 
 #[async_trait]
 impl EgressVerifier for ProxyEgressVerifier {
     async fn verify(&self, proof: &EgressProof) -> ToolResult<()> {
+        self.verify_netns(&proof.netns)?;
         let address = loopback_address(&proof.proxy).ok_or(ToolError::EgressCellUnverified)?;
         let expected = proof.cell_digest.to_string();
         match tokio::time::timeout(VERIFY_TIMEOUT, probe_cell(address)).await {
@@ -424,6 +479,15 @@ mod tests {
                 allowlist.digest(),
                 ContentHash::compute_bytes(b"test-execution"),
             )
+    }
+
+    /// Netns root in which the proof's `web-cell` name is this process's own
+    /// namespace. The returned directory must outlive the verifier.
+    #[cfg(unix)]
+    fn current_netns_root() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(CURRENT_NETNS, root.path().join("web-cell")).unwrap();
+        root
     }
 
     /// DNS fake: answers in order, then answers private for every later lookup,
@@ -691,11 +755,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(Arc::clone(&proxy).serve(listener));
 
+        let netns = current_netns_root();
+        let verifier = ProxyEgressVerifier::with_netns_root(netns.path());
         let proof = test_proof(format!("http://127.0.0.1:{port}"));
-        assert!(ProxyEgressVerifier.verify(&proof).await.is_ok());
+        assert!(verifier.verify(&proof).await.is_ok());
 
         let localhost = test_proof(format!("http://localhost:{port}"));
-        assert!(ProxyEgressVerifier.verify(&localhost).await.is_ok());
+        assert!(verifier.verify(&localhost).await.is_ok());
 
         let foreign = EgressProof::new(
             "web-cell",
@@ -710,7 +776,7 @@ mod tests {
             ContentHash::compute_bytes(b"test-execution"),
         );
         assert_eq!(
-            ProxyEgressVerifier.verify(&foreign).await.unwrap_err(),
+            verifier.verify(&foreign).await.unwrap_err(),
             ToolError::EgressCellUnverified
         );
         server.abort();
@@ -721,10 +787,58 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
+        let netns = current_netns_root();
+        let verifier = ProxyEgressVerifier::with_netns_root(netns.path());
         let proof = test_proof(format!("http://127.0.0.1:{port}"));
         assert_eq!(
-            ProxyEgressVerifier.verify(&proof).await.unwrap_err(),
+            verifier.verify(&proof).await.unwrap_err(),
             ToolError::EgressCellUnverified
         );
+    }
+
+    #[tokio::test]
+    async fn live_proxy_does_not_prove_a_different_namespace() {
+        // The proxy is alive and reports the right identity, but the named
+        // namespace is a regular file, not this process's network namespace.
+        let proxy = Arc::new(test_proxy(
+            cell(),
+            SequenceResolver::new(vec![]),
+            FakeDialer::new(None, None),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(Arc::clone(&proxy).serve(listener));
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("web-cell"), b"not a namespace").unwrap();
+        let verifier = ProxyEgressVerifier::with_netns_root(root.path());
+        let proof = test_proof(format!("http://127.0.0.1:{port}"));
+        assert_eq!(
+            verifier.verify(&proof).await.unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn missing_named_namespace_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let verifier = ProxyEgressVerifier::with_netns_root(root.path());
+        let proof = test_proof("http://127.0.0.1:9".to_owned());
+        assert_eq!(
+            verifier.verify(&proof).await.unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+    }
+
+    #[test]
+    fn netns_names_are_plain_names_only() {
+        for name in ["web-cell", "net_1.a", "sheeps-web"] {
+            assert!(valid_netns_name(name), "{name}");
+        }
+        for name in ["", ".hidden", "../web-cell", "a/b", "a\\b", "x y", "net\n"] {
+            assert!(!valid_netns_name(name), "{name:?}");
+            let proof = EgressProof::new(name, "http://127.0.0.1:3128", cell());
+            assert_eq!(proof.unwrap_err(), ToolError::EgressCellUnverified);
+        }
     }
 }
