@@ -13,3 +13,8 @@ Version 11 databases also exist with the anchor table created by either 0010
 or 0011. Migration 0012 preserves an existing table and its append-only triggers.
 The migrations and hooks execute in the migration transaction: a mismatch
 aborts the upgrade without discarding the legacy audit table.
+
+The test fixtures preserve the 0010/0011 SQL and converter source from commits
+`9b2e6b4` and `66007cc`. Tests run those historical converters against populated
+v8 data to construct v11 databases independently of the current hook. The
+anchor captured during conversion is not an independent historical witness.

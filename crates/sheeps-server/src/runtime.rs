@@ -11,13 +11,20 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use rusqlite::{Connection, OptionalExtension};
+use sheeps_core::DomainError;
 use sheeps_core::ids::{AttemptId, BotId, RunId};
-use sheeps_core::model::IdempotencyKey;
+use sheeps_core::model::{FailureKind, IdempotencyKey, NewRun, ReasonCode, RunState, RunTrigger};
 use sheeps_core::ports::runtime::RuntimeStatus;
-use sheeps_core::ports::{RuntimePort, SpawnRequest, TerminalRef};
+use sheeps_core::ports::{Clock, RuntimePort, SpawnRequest, TerminalRef, UlidIdGenerator};
+use sheeps_core::service::{DomainService, RunCreation};
+use sheeps_core::time::Timestamp;
+use sheeps_store::DomainStore;
 
 use crate::error::{ServerError, ServerResult};
+use crate::server::ServerState;
 use crate::store::approvals::action_digest;
+use crate::store::now_ms;
 
 /// Effective sheep fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,17 +214,151 @@ pub struct PersistedRun {
 
 /// Coordinator boundary required before any runtime side effect.
 ///
-/// A production adapter must call `DomainService::create_run` followed by
-/// `DomainService::create_attempt` through `StorePort` and return only committed
-/// identities. The isolated prototype intentionally ships no fake production
-/// adapter: composition must provide a real coordinator implementation.
+/// The production implementation is [`StoreCoordinator`]: it persists the run
+/// and attempt with `DomainService` on the canonical writer and returns only
+/// committed identities. Test doubles implement this trait too, but nothing in
+/// this crate treats them as a production path.
 pub trait CoordinatorApi {
     /// Persists the run and attempt, or returns the existing idempotent run.
+    /// Fails with a conflict when the run already carries an attempt, so a
+    /// replay can never spawn a second process for the same work.
     fn create_automation_run(&self, request: &InvocationRequest) -> ServerResult<PersistedRun>;
+
+    /// Binds the runtime terminal to the persisted attempt and confirms
+    /// `Starting -> Running` in one transaction.
+    fn confirm_start(&self, persisted: &PersistedRun, terminal: &TerminalRef) -> ServerResult<()>;
 
     /// Finishes a persisted run as a terminal failure with a closed reason
     /// code, so a run that never started cannot block the bot.
     fn fail_run(&self, run_id: RunId, reason: &'static str) -> ServerResult<()>;
+}
+
+/// Wall clock for the production coordinator. The domain never reads it
+/// directly; it receives it through [`Clock`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(u64::try_from(now_ms()).unwrap_or(0))
+    }
+}
+
+/// Production [`CoordinatorApi`] over the canonical writer.
+///
+/// Every call runs on the same connection that owns the edge tables, through
+/// `DomainService` and [`DomainStore`]. The bot is the canonical `bots` row whose
+/// `name` equals the sheep name; a missing or archived bot fails closed. Run
+/// keys are `auto:<automation>:<work item>`, so a replayed work item resolves to
+/// the same run.
+#[derive(Debug, Clone, Copy)]
+pub struct StoreCoordinator<'a> {
+    state: &'a ServerState,
+}
+
+impl<'a> StoreCoordinator<'a> {
+    /// Binds the coordinator to the edge's single writer.
+    pub const fn new(state: &'a ServerState) -> Self {
+        Self { state }
+    }
+}
+
+impl CoordinatorApi for StoreCoordinator<'_> {
+    fn create_automation_run(&self, request: &InvocationRequest) -> ServerResult<PersistedRun> {
+        let mut store = self.state.lock_store()?;
+        let connection = store.connection_mut();
+        let bot_id = lookup_bot(connection, &request.sheep.name)?;
+        let idempotency_key = IdempotencyKey::new(format!(
+            "auto:{}:{}",
+            request.automation_id, request.work_item_id
+        ))
+        .map_err(domain_error)?;
+        let clock = SystemClock;
+        let mut ids = UlidIdGenerator;
+        let mut service = DomainService::new(&clock, &mut ids);
+        let mut port = DomainStore::new(connection);
+        let new_run = NewRun {
+            idempotency_key: idempotency_key.clone(),
+            trigger: RunTrigger::Manual,
+            task: request.task.clone(),
+            acceptance_criteria: Vec::new(),
+        };
+        let run = match service
+            .create_run(&mut port, bot_id, new_run)
+            .map_err(domain_error)?
+        {
+            RunCreation::Created(run) | RunCreation::Existing(run) => run,
+        };
+        if run.current_attempt_id.is_some() {
+            // The attempt was already persisted, so a runtime may already own
+            // it. Refuse instead of spawning a second process.
+            return Err(ServerError::Conflict("run already started"));
+        }
+        if matches!(run.state, RunState::Queued | RunState::Provisioning) {
+            service
+                .prepare_run(&mut port, run.id)
+                .map_err(domain_error)?;
+        }
+        let attempt = service
+            .create_attempt(&mut port, run.id)
+            .map_err(domain_error)?;
+        Ok(PersistedRun {
+            run_id: run.id,
+            attempt_id: attempt.id,
+            bot_id: run.bot_id,
+            idempotency_key,
+        })
+    }
+
+    fn confirm_start(&self, persisted: &PersistedRun, terminal: &TerminalRef) -> ServerResult<()> {
+        let mut store = self.state.lock_store()?;
+        let clock = SystemClock;
+        let mut ids = UlidIdGenerator;
+        let mut service = DomainService::new(&clock, &mut ids);
+        let mut port = DomainStore::new(store.connection_mut());
+        service
+            .confirm_attempt_start(
+                &mut port,
+                persisted.run_id,
+                persisted.attempt_id,
+                terminal.clone(),
+            )
+            .map_err(domain_error)
+    }
+
+    fn fail_run(&self, run_id: RunId, reason: &'static str) -> ServerResult<()> {
+        let mut store = self.state.lock_store()?;
+        let clock = SystemClock;
+        let mut ids = UlidIdGenerator;
+        let mut service = DomainService::new(&clock, &mut ids);
+        let mut port = DomainStore::new(store.connection_mut());
+        let reason = ReasonCode::new(reason).map_err(domain_error)?;
+        service
+            .fail_run(&mut port, run_id, FailureKind::Infrastructure, reason)
+            .map_err(domain_error)
+    }
+}
+
+fn lookup_bot(connection: &Connection, sheep_name: &str) -> ServerResult<BotId> {
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT bot_id FROM bots WHERE name = ?1 AND archived_at_ms IS NULL",
+            [sheep_name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let raw = raw.ok_or(ServerError::NotFound("bot"))?;
+    BotId::parse(&raw).map_err(|_| ServerError::Internal)
+}
+
+fn domain_error(error: DomainError) -> ServerError {
+    match error {
+        DomainError::NotFound { entity, .. } => ServerError::NotFound(entity),
+        DomainError::Conflict(_) | DomainError::InvalidTransition { .. } => {
+            ServerError::Conflict("domain state")
+        }
+        _ => ServerError::Internal,
+    }
 }
 
 /// Invocation receipt.
@@ -264,16 +405,15 @@ impl<P: RuntimePort, C: CoordinatorApi> SheepInvoker for RuntimePortInvoker<P, C
     fn invoke(&self, request: &InvocationRequest) -> ServerResult<InvocationReceipt> {
         let persisted = self.coordinator.create_automation_run(request)?;
         match self.start(request, &persisted) {
-            Ok(receipt) => Ok(receipt),
+            Ok(receipt) if receipt.started => Ok(receipt),
+            Ok(receipt) => {
+                // The runtime answered but did not start work: the persisted run
+                // must not stay active, or it blocks the bot's next run.
+                self.finish_unstarted(&persisted, "runtime_not_started");
+                Ok(receipt)
+            }
             Err(error) => {
-                // The run is persisted but the runtime did not take it: finish
-                // it as a terminal failure so it cannot block the bot's next run.
-                if let Err(cleanup) = self.coordinator.fail_run(persisted.run_id, error.code()) {
-                    tracing::error!(
-                        code = cleanup.code(),
-                        "could not finish a run after a runtime failure"
-                    );
-                }
+                self.finish_unstarted(&persisted, error.code());
                 Err(error)
             }
         }
@@ -281,6 +421,15 @@ impl<P: RuntimePort, C: CoordinatorApi> SheepInvoker for RuntimePortInvoker<P, C
 }
 
 impl<P: RuntimePort, C: CoordinatorApi> RuntimePortInvoker<P, C> {
+    fn finish_unstarted(&self, persisted: &PersistedRun, reason: &'static str) {
+        if let Err(cleanup) = self.coordinator.fail_run(persisted.run_id, reason) {
+            tracing::error!(
+                code = cleanup.code(),
+                "could not finish a run after a runtime failure"
+            );
+        }
+    }
+
     fn start(
         &self,
         request: &InvocationRequest,
@@ -299,12 +448,31 @@ impl<P: RuntimePort, C: CoordinatorApi> RuntimePortInvoker<P, C> {
             .port
             .spawn(spawn)
             .map_err(|_| ServerError::Runtime("runtime spawn failed"))?;
+        match self.attach(request, persisted, &terminal) {
+            Ok(receipt) => Ok(receipt),
+            Err(error) => {
+                // A live terminal without a committed start must not keep running.
+                if self.port.stop(&terminal).is_err() {
+                    tracing::error!("could not stop a terminal after a failed start");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn attach(
+        &self,
+        request: &InvocationRequest,
+        persisted: &PersistedRun,
+        terminal: &TerminalRef,
+    ) -> ServerResult<InvocationReceipt> {
+        self.coordinator.confirm_start(persisted, terminal)?;
         self.port
-            .send(&terminal, &request.task)
+            .send(terminal, &request.task)
             .map_err(|_| ServerError::Runtime("runtime send failed"))?;
         let observation = self
             .port
-            .observe(&terminal)
+            .observe(terminal)
             .map_err(|_| ServerError::Runtime("runtime observe failed"))?;
         let (status, started) = match observation.status {
             RuntimeStatus::Working => ("working", true),
@@ -317,10 +485,26 @@ impl<P: RuntimePort, C: CoordinatorApi> RuntimePortInvoker<P, C> {
         };
         Ok(InvocationReceipt {
             run_id: persisted.run_id.to_string(),
-            terminal_id: terminal.terminal_id,
+            terminal_id: terminal.terminal_id.clone(),
             status: status.to_owned(),
             started,
         })
+    }
+}
+
+/// Invoker that refuses every sheep. It is the runtime of this crate until a
+/// real `RuntimePort` is composed: `ready` fails, so the worker leaves the queue
+/// untouched and creates no run, attempt or gate for work it cannot execute.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisabledRuntime;
+
+impl SheepInvoker for DisabledRuntime {
+    fn ready(&self) -> ServerResult<()> {
+        Err(ServerError::Runtime("runtime disabled"))
+    }
+
+    fn invoke(&self, _request: &InvocationRequest) -> ServerResult<InvocationReceipt> {
+        Err(ServerError::Runtime("runtime disabled"))
     }
 }
 
@@ -394,6 +578,14 @@ mod tests {
             _request: &InvocationRequest,
         ) -> ServerResult<PersistedRun> {
             Ok(self.persisted.clone())
+        }
+
+        fn confirm_start(
+            &self,
+            _persisted: &PersistedRun,
+            _terminal: &TerminalRef,
+        ) -> ServerResult<()> {
+            Ok(())
         }
 
         fn fail_run(&self, _run_id: RunId, _reason: &'static str) -> ServerResult<()> {
@@ -517,5 +709,27 @@ mod tests {
             first.action_digest("auto", "task"),
             second.action_digest("auto", "task")
         );
+    }
+
+    #[test]
+    fn disabled_runtime_refuses_before_any_side_effect() {
+        let request = InvocationRequest {
+            workspace_id: "ws".into(),
+            automation_id: "auto".into(),
+            work_item_id: "wi_1".into(),
+            sheep: sheep(vec!["provider"]).unwrap(),
+            task: "review the push".into(),
+        };
+        assert!(DisabledRuntime.ready().is_err());
+        assert!(DisabledRuntime.invoke(&request).is_err());
+    }
+
+    #[test]
+    fn unknown_bot_fails_closed_on_the_canonical_store() {
+        let store = crate::testing::open_store();
+        assert!(matches!(
+            lookup_bot(store.connection(), "reviewer"),
+            Err(ServerError::NotFound("bot"))
+        ));
     }
 }

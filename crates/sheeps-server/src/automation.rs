@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn unmatched_event_is_filtered_out_without_creating_work() {
-        let mut store = crate::test_support::open_store();
+        let mut store = crate::testing::open_store();
         let mut registry = AutomationRegistry::new();
         registry
             .add(

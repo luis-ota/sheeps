@@ -6,27 +6,23 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+# The edge runs on the canonical store's single writer: `sheeps-store` is a
+# regular dependency because `EdgeBackend` is implemented for its `Store` and
+# `StoreCoordinator` drives `sheeps_core::DomainService` through `DomainStore`.
 [dependencies]
 sheeps-core = { workspace = true }
-hex = "0.4"
-hmac = "0.12"
+sheeps-store = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = "0.10"
+sha2 = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "net", "time", "sync", "macros", "rt"] }
 tracing = { workspace = true }
 ulid = { workspace = true }
-
-# Tests open the canonical store (same migrations as production) behind the
-# `EdgeBackend` boundary; the library itself never depends on the store.
-[dev-dependencies]
-rusqlite = { workspace = true }
-serde_json = { workspace = true }
-sheeps-core = { workspace = true }
-sheeps-store = { workspace = true }
-tempfile = "3"
 
 [lints]
 workspace = true
