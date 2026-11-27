@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">sheeps</title>
+  <desc id="desc">a dark terminal-inspired banner with three pixel-art sheep faces wearing a bow, a crown and headphones.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101814"/>
+      <stop offset="1" stop-color="#1C2720"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+
+    <!-- Exact 8x3 sheep face with the new skin-tone center. -->
+    <g id="pixel-face" shape-rendering="crispEdges">
+      <!-- ██▀▀▀▀██ -->
+      <rect x="0" y="0" width="2" height="1" fill="#FCFCF8"/>
+      <rect x="2" y="0" width="4" height="1" fill="#E8BAA8"/>
+      <rect x="2" y="0" width="4" height="0.5" fill="#FCFCF8"/>
+      <rect x="6" y="0" width="2" height="1" fill="#FCFCF8"/>
+
+      <!-- █▄▀  ▀▄█ -->
+      <rect x="0" y="1" width="1" height="1" fill="#FCFCF8"/>
+      <rect x="1" y="1" width="6" height="1" fill="#E8BAA8"/>
+      <rect x="1" y="1.5" width="1" height="0.5" fill="#FCFCF8"/>
+      <rect x="2" y="1" width="1" height="0.5" fill="#5B4536"/>
+      <rect x="5" y="1" width="1" height="0.5" fill="#5B4536"/>
+      <rect x="6" y="1.5" width="1" height="0.5" fill="#FCFCF8"/>
+      <rect x="7" y="1" width="1" height="1" fill="#FCFCF8"/>
+
+      <!-- ▀██▄▄██▀ ; mouth stays the same white as the wool. -->
+      <rect x="0" y="2" width="1" height="0.5" fill="#A5A8A4"/>
+      <rect x="1" y="2" width="2" height="1" fill="#FCFCF8"/>
+      <rect x="3" y="2" width="2" height="1" fill="#E8BAA8"/>
+      <rect x="3" y="2.5" width="2" height="0.5" fill="#FCFCF8"/>
+      <rect x="5" y="2" width="2" height="1" fill="#FCFCF8"/>
+      <rect x="7" y="2" width="1" height="0.5" fill="#A5A8A4"/>
+    </g>
+
+    <!--  ▄▀█▀▄ -->
+    <g id="pixel-bow" shape-rendering="crispEdges" fill="#F297A6">
+      <rect x="1" y="-0.5" width="1" height="0.5"/>
+      <rect x="2" y="-1" width="1" height="0.5"/>
+      <rect x="3" y="-1" width="1" height="1"/>
+      <rect x="4" y="-1" width="1" height="0.5"/>
+      <rect x="5" y="-0.5" width="1" height="0.5"/>
+    </g>
+
+    <!--  ▄ ▄ ▄ -->
+    <g id="pixel-crown" shape-rendering="crispEdges" fill="#F6CD74">
+      <rect x="1" y="-0.5" width="1" height="0.5"/>
+      <rect x="3" y="-0.5" width="1" height="0.5"/>
+      <rect x="5" y="-0.5" width="1" height="0.5"/>
+    </g>
+
+    <!--  ▄▀▀▀▀▀▀▄ + side pads -->
+    <g id="pixel-headphones" shape-rendering="crispEdges" fill="#BEAAEB">
+      <rect x="0.5" y="-0.5" width="1" height="0.5"/>
+      <rect x="1.5" y="-1" width="6" height="0.5"/>
+      <rect x="7.5" y="-0.5" width="1" height="0.5"/>
+      <rect x="-1" y="0" width="1" height="2"/>
+      <rect x="8" y="0" width="1" height="2"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="320" rx="28" fill="url(#bg)"/>
+  <circle cx="1040" cy="70" r="90" fill="#8BDDB5" opacity="0.08" filter="url(#glow)"/>
+  <circle cx="760" cy="280" r="110" fill="#BEAAEB" opacity="0.07" filter="url(#glow)"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">
+    <rect x="56" y="48" width="182" height="30" rx="15" fill="#8BDDB5" opacity="0.14"/>
+    <circle cx="74" cy="63" r="4" fill="#8BDDB5"/>
+    <text x="88" y="68" fill="#8BDDB5" font-size="13" letter-spacing="2">early preview</text>
+
+    <text x="56" y="154" fill="#FFF6D6" font-size="76" font-weight="700" letter-spacing="-3">sheeps</text>
+    <text x="60" y="196" fill="#EBEFE0" font-size="21">terminal control plane</text>
+    <text x="60" y="226" fill="#92A491" font-size="21">for autonomous agent flocks</text>
+    <text x="60" y="278" fill="#A5A8A4" font-size="15">herdr executes · sheeps decides</text>
+  </g>
+
+  <!-- Pixel-art flock: terminal cells are rectangular, not square pixels. -->
+  <g transform="translate(704 92) scale(12 18)">
+    <ellipse cx="4" cy="3.65" rx="5.2" ry="0.28" fill="#000000" opacity="0.22"/>
+    <use href="#pixel-bow"/>
+    <use href="#pixel-face"/>
+  </g>
+  <text x="724" y="176" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">bow</text>
+
+  <g transform="translate(864 92) scale(12 18)">
+    <ellipse cx="4" cy="3.65" rx="5.2" ry="0.28" fill="#000000" opacity="0.22"/>
+    <use href="#pixel-crown"/>
+    <use href="#pixel-face"/>
+  </g>
+  <text x="874" y="176" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">crown</text>
+
+  <g transform="translate(1024 92) scale(12 18)">
+    <ellipse cx="4" cy="3.65" rx="5.2" ry="0.28" fill="#000000" opacity="0.22"/>
+    <use href="#pixel-headphones"/>
+    <use href="#pixel-face"/>
+  </g>
+  <text x="1014" y="176" fill="#92A491" font-family="ui-monospace, monospace" font-size="12">headphones</text>
+</svg>

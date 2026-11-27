@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="o sheeps é um plano de controle pensado para o terminal, para rebanhos de agentes autônomos. conheça o projeto inicial e a forma como ele mantém pessoas no controle.">
+  <meta name="theme-color" content="#101814">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="sheeps | um pouco mais de controle">
+  <meta property="og:description" content="um plano de controle pensado para o terminal, para rebanhos de agentes autônomos.">
+  <meta property="og:image" content="https://luis-ota.github.io/sheeps/sheeps-banner.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="320">
+  <meta property="og:image:alt" content="sheeps — plano de controle no terminal para rebanhos de agentes autônomos">
+  <meta property="og:url" content="https://luis-ota.github.io/sheeps/pt-br/">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:locale:alternate" content="en_US">
+  <link rel="canonical" href="https://luis-ota.github.io/sheeps/pt-br/">
+  <link rel="alternate" hreflang="en" href="https://luis-ota.github.io/sheeps/">
+  <link rel="alternate" hreflang="pt-BR" href="https://luis-ota.github.io/sheeps/pt-br/">
+  <link rel="alternate" hreflang="x-default" href="https://luis-ota.github.io/sheeps/">
+  <title>sheeps | um pouco mais de controle</title>
+  <link rel="icon" href="../sheeps-banner.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../lang.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">pular para o conteúdo</a>
+<header class="topbar wrap">
+  <a class="wordmark" href="#top" aria-label="início do sheeps"><span aria-hidden="true">✳</span> sheeps<span class="cursor">_</span></a>
+  <nav aria-label="navegação principal"><a href="#how">como funciona</a><a href="#status">o que já existe</a><a href="#start">começar</a></nav>
+  <a class="repo-link" href="https://github.com/luis-ota/sheeps">github ↗</a>
+  <nav class="lang-switch" aria-label="idioma"><a href="../" lang="en" hreflang="en" data-lang-choice="en">english</a><a href="./" lang="pt-BR" hreflang="pt-BR" aria-current="true" data-lang-choice="pt-BR">português</a></nav>
+</header>
+<aside class="lang-hint" lang="en" hidden data-lang-hint>
+  <p>prefer english? <a href="../" lang="en" hreflang="en" data-lang-choice="en">read this page in english</a></p>
+  <button type="button" data-lang-dismiss>keep português</button>
+</aside>
+<main id="main">
+<section class="hero wrap" id="top">
+  <div class="hero-copy">
+    <p class="eyebrow"><span class="dot"></span> um projeto open source · prévia inicial</p>
+    <h1>mais rebanho.<br><span>menos achismo.</span></h1>
+    <p class="lede">um plano de controle pensado para o terminal, para rebanhos de agentes, com pessoas no circuito.</p>
+    <div class="actions"><a class="button primary" href="#start">conheça o sheeps <span aria-hidden="true">↘</span></a><a class="button secondary" href="https://github.com/luis-ota/sheeps/releases">ver releases <span aria-hidden="true">↗</span></a></div>
+  </div>
+  <div class="terminal" role="group" aria-label="cena ilustrativa: bento e o rebanho, com uma tarefa aguardando revisão humana.">
+    <div class="terminal-bar"><span><i></i><i></i><i></i></span><span>sheeps — visão do rebanho</span><span>ilustração</span></div>
+    <div class="terminal-body">
+      <div class="term-title"><span>✳ sheeps</span><span>~/my-flock</span></div>
+      <div class="flock" aria-hidden="true">
+        <div class="sheep sheep-one"><pre class="accessory crown"> ▄ ▄ ▄</pre><pre class="face">██<span class="skin">▀▀▀▀</span>██
+█<span class="skin">▄<span class="eyes">▀</span>  <span class="eyes">▀</span>▄</span>█
+<span class="shadow">▀</span>██<span class="skin">▄▄</span>██<span class="shadow">▀</span></pre><small>bento</small></div>
+        <div class="sheep sheep-two"><pre class="accessory bow"> ▄▀█▀▄</pre><pre class="face">██<span class="skin">▀▀▀▀</span>██
+█<span class="skin">▄<span class="eyes">▀</span>  <span class="eyes">▀</span>▄</span>█
+<span class="shadow">▀</span>██<span class="skin">▄▄</span>██<span class="shadow">▀</span></pre><small>mimosa</small></div>
+        <div class="sheep sheep-three"><pre class="accessory flower">   ▄▀▄</pre><pre class="face">██<span class="skin">▀▀▀▀</span>██
+█<span class="skin">▄<span class="eyes">▀</span>  <span class="eyes">▀</span>▄</span>█
+<span class="shadow">▀</span>██<span class="skin">▄▄</span>██<span class="shadow">▀</span></pre><small>rebanho</small></div>
+      </div>
+      <div class="term-divider"><span> atividade do rebanho </span></div>
+      <div class="term-row"><span class="mint">●</span><span>tarefa</span><strong>revisar as mudanças</strong></div>
+      <div class="term-row"><span class="honey">◆</span><span>portão</span><strong>aguardando uma pessoa</strong></div>
+      <div class="term-prompt"><span>❯</span> sua decisão<span class="cursor">_</span></div>
+    </div>
+  </div>
+</section>
+<div class="ticker"><div class="wrap"><span>local-first por design</span><span>✳</span><span>autonomia conduzida por pessoas</span><span>✳</span><span>open source · apache-2.0</span></div></div>
+<section class="section wrap" id="how">
+  <div class="section-heading"><p class="eyebrow">01 / a ideia</p><h2>um rebanho.<br><span>limites claros.</span></h2><p>deixe o runtime cuidar dos terminais. mantenha por perto as decisões, as permissões e a supervisão.</p></div>
+  <div class="flow">
+    <article><span class="flow-num">01</span><h3>você define a direção</h3><p>dê uma tarefa ao rebanho e defina os limites em que ele deve trabalhar.</p></article>
+    <article><span class="flow-num">02</span><h3>herdr executa</h3><p>o herdr-core gerencia terminais e processos. o sheeps adiciona o plano de controle ao redor deles.</p></article>
+    <article><span class="flow-num">03</span><h3>sheeps decide</h3><p>políticas e portões guiam o trabalho. uma pessoa continua responsável pelas decisões com consequências.</p></article>
+  </div>
+  <p class="footnote">o fluxo completo do plano de controle ainda está evoluindo; a cena acima é ilustrativa, não é uma captura do produto.</p>
+</section>
+<section class="section wrap" id="status">
+  <div class="section-heading"><p class="eyebrow">02 / dentro do rebanho</p><h2>rostos pequenos.<br><span>controle cuidadoso.</span></h2><p>o sheeps é um projeto em estágio inicial. aqui está o que já existe e o que ainda é uma direção, não uma promessa.</p></div>
+  <div class="features">
+    <article class="feature feature-bento"><div><span class="tag">implementação inicial</span><h3>conheça o bento.</h3><p>a ovelha capataz padrão começa com uma configuração somente leitura. capacidades administrativas mais amplas estão planejadas em etapas.</p></div><div class="feature-face" aria-hidden="true"><pre class="accessory crown"> ▄ ▄ ▄</pre><pre class="face">██<span class="skin">▀▀▀▀</span>██
+█<span class="skin">▄<span class="eyes">▀</span>  <span class="eyes">▀</span>▄</span>█
+<span class="shadow">▀</span>██<span class="skin">▄▄</span>██<span class="shadow">▀</span></pre><small>bento / capataz</small></div></article>
+    <article class="feature"><span class="tag">experimental</span><h3>uma pessoa no portão.</h3><p>o caminho do chat inclui portões de aprovação e verificações de evidência. trate a integração como inicial, não como uma garantia completa de segurança.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/gate-evidence.md">leia sobre evidências de portão ↗</a></article>
+    <article class="feature"><span class="tag">fatia implementada</span><h3>roteamento de contas.</h3><p>o cadastro codex/openai e o roteamento por capacidade já têm implementação. a portabilidade de sessões entre contas não é afirmada.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/account-routing-implementation.md">explore o roteamento de contas ↗</a></article>
+    <article class="feature feature-memory"><span class="tag">proposta</span><h3>memória com limites.</h3><p>uma memória revisável e com escopo faz parte da direção da arquitetura. a experiência completa de memória ainda não é um produto finalizado.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/memory.md">leia a proposta ↗</a></article>
+  </div>
+</section>
+<section class="section wrap start" id="start">
+  <div><p class="eyebrow">03 / começar</p><h2>venha dar um oi<span class="mint">.</span></h2><p>compile a prévia inicial a partir do código-fonte. você vai precisar do git e da toolchain do rust indicada no repositório.</p><p class="footnote">nenhuma release foi publicada ainda. o install.sh está no repositório, mas não tem o que baixar até a primeira release ser publicada.</p><a class="text-link" href="https://github.com/luis-ota/sheeps/releases">ver releases ↗</a></div>
+  <div class="code-window"><div class="terminal-bar"><span><i></i><i></i><i></i></span><span>terminal</span><span>código-fonte</span></div><pre><code><span>$</span> git clone https://github.com/luis-ota/sheeps.git
+<span>$</span> cd sheeps
+<span>$</span> cargo run -p sheeps -- --help
+<span>$</span> cargo run -p sheeps --</code></pre><p>a primeira execução abre o onboarding. algumas integrações exigem configuração local adicional.</p></div>
+</section>
+<section class="security wrap"><div><span class="security-icon" aria-hidden="true">✳</span><h2>autonomia precisa de limites.</h2></div><p>o sheeps busca permissões explícitas e supervisão humana. ele não é um sandbox nem uma garantia de segurança. revise as políticas, a configuração do runtime e as limitações atuais do projeto antes de usá-lo em trabalhos com consequências.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/target.md">leia a arquitetura ↗</a></section>
+</main>
+<footer class="wrap footer"><a class="wordmark" href="#top">✳ sheeps<span class="cursor">_</span></a><p>feito para as pessoas que cuidam do rebanho.<br>open source sob apache-2.0.</p><div><a href="https://github.com/luis-ota/sheeps">github ↗</a><a href="https://github.com/luis-ota/sheeps/tree/main/docs">docs ↗</a><a href="https://github.com/luis-ota/sheeps/releases">releases ↗</a><a href="https://github.com/luis-ota/sheeps/blob/main/LICENSE">licença ↗</a></div></footer>
+</body>
+</html>

@@ -42,6 +42,8 @@ jobs:
         run: cargo check --locked -p sheeps-chat-proof --no-default-features
       - name: Test chat proof rendering
         run: cargo test --locked -p sheeps-chat-proof --features render
+      - name: Check project page
+        run: bun run scripts/check-site.ts
       - name: Check installer and packaging script
         run: |
           set -eu
