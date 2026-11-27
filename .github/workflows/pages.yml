@@ -37,6 +37,8 @@ jobs:
       - name: Check static site files
         run: |
           test -s site/index.html
+          test -s site/pt-br/index.html
+          test -s site/lang.js
           test -s site/style.css
           test -s site/sheeps-banner.svg
       - name: Recheck visibility before upload
