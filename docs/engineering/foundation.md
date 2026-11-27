@@ -1,4 +1,4 @@
-# Sheeps engineering foundation
+# sheeps engineering foundation
 
 **Status:** research recommendation, not approved.
 **Date:** 2026-11-24
@@ -23,7 +23,7 @@ Rust is the best choice if the goal is a native, durable, cross-platform product
 
 The working premise is that "herdr.dev as the core" means **`herdr-core` (`hc`)**, not the `herdr` TUI. They are related products with different APIs:
 
-| Layer | Public evidence | Consequence for Sheeps |
+| Layer | Public evidence | Consequence for sheeps |
 |---|---|---|
 | `herdr-core` / `hc` | Apache-2.0 open runtime; persistent terminals; OpenRPC API; SSH; events; documents | Natural base for a headless manager |
 | `herdr` TUI | Rich client with workspaces, tabs, panes, agents, and plugins | Use only if the requirement is to integrate Herdr layouts/UI |
@@ -45,7 +45,7 @@ Important facts:
 
 1. Do not use the TUI schema as if it were the core schema.
 2. Do not scrape the screen to determine success.
-3. Do not use `hc` internal state as the Sheeps database.
+3. Do not use `hc` internal state as the sheeps database.
 4. Do not promise a sandbox: whoever accesses the core API has the access of the user running the core.
 5. Negotiate capabilities at runtime, because the API is a preview and evolves quickly.
 6. Prefer structured `argv` over `sh -c`: `hc` templates use a shell and, on Windows, require `sh` on `PATH`. [5]
@@ -148,7 +148,7 @@ sheeps CLI
 
 ### Why a separate coordinator
 
-`hc` manages terminals well, but it is not a job queue, bot scheduler, or policy engine. Sheeps needs:
+`hc` manages terminals well, but it is not a job queue, bot scheduler, or policy engine. sheeps needs:
 
 - desired versus observed state;
 - idempotent retries;
@@ -203,7 +203,7 @@ sheeps update apply
 
 ### Mapping to Herdr
 
-| Sheeps command | Main operation |
+| sheeps command | Main operation |
 |---|---|
 | `spawn` | `terminal.run` with `argv`, labels, and `run_id` |
 | `tell` | `terminal.send` |
@@ -422,13 +422,13 @@ Semantics:
 
 `hc` templates can be imported, but they are shell commands and instructions; **they are neither isolation nor a permission system**. [5]
 
-Declarative capabilities are guardrails, not a sandbox. A malicious plugin still runs as the Sheeps user.
+Declarative capabilities are guardrails, not a sandbox. A malicious plugin still runs as the sheeps user.
 
 ## 10. Secrets and security
 
 The `hc` security document is explicit: the core runs commands with the user account, is not a sandbox or permission broker; `HC_SESSION` sessions are not security boundaries; state is not encrypted and may contain secrets in screens and histories. [3]
 
-### Sheeps policy
+### sheeps policy
 
 - references such as `secret://OPENAI_API_KEY`;
 - `keyring-core` with Keychain, Credential Manager, and Secret Service;
@@ -465,9 +465,9 @@ It is recommended **not to embed `hc` initially**:
 - optional methods are detected at runtime;
 - core updates remain `hc update`, under user control.
 
-An offline bundle signed by Sheeps can be offered later. In that case, the hash of the included `hc` becomes covered by the Sheeps signature, but licenses and native signatures must be preserved.
+An offline bundle signed by sheeps can be offered later. In that case, the hash of the included `hc` becomes covered by the sheeps signature, but licenses and native signatures must be preserved.
 
-### Sheeps update
+### sheeps update
 
 `cargo-dist` generates artifacts, installers, checksums, SBOM, and attestations, but the default updater is experimental and the documentation does not establish an independent signature as a requirement. [13]
 
@@ -533,7 +533,7 @@ Tools:
 - Reconciliation of 100 bots in under 1 second.
 - No silent event loss.
 - No blind retry after a timeout.
-- No secret in Sheeps' own persistence.
+- No secret in sheeps' own persistence.
 - 100% of Bento turns and sheep runs carry a routing record.
 
 ### Observability
@@ -626,7 +626,7 @@ sheeps/
 | 001 | Integrate with `herdr-core`/`hc` | Forking the core or coupling to the TUI |
 | 002 | Rust for the CLI and coordinator | Go or TypeScript/Bun |
 | 003 | RPC on the hot path; CLI for attach and interactive operations | CLI only, or implementing the framed terminal protocol |
-| 004 | SQLite WAL as Sheeps' own state | Using `hc` documents or Postgres |
+| 004 | SQLite WAL as sheeps' own state | Using `hc` documents or Postgres |
 | 005 | One single-writer coordinator per flock | Multiple/distributed writers |
 | 006 | Strict TOML + JSON Schema | YAML or imperative configuration |
 | 007 | JSONL subprocess plugins | Shared libraries or compiled plugins |

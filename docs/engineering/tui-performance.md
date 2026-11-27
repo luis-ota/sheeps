@@ -1,31 +1,33 @@
-# Desempenho da TUI do Sheeps
+# sheeps TUI performance
 
-**Status:** medido e dentro das metas (p99).  
-**Data da medicao:** 25/11/2026.  
-**Commit medido:** `797f540` (`perf(tui): remover subprocesso do startup e enxugar caminho quente`).  
-**Comando:** `sheeps bench --samples 1200`.
+**Status:** measured and within targets (p99).  
+**Measurement date:** 25/11/2026.  
+**Measured commit:** `797f540` (`perf(tui): remove subprocess from startup and trim the hot path`).  
+**Command:** `sheeps bench --samples 1200`.
 
-Este documento registra as metas de latencia da TUI, o resultado do benchmark e as
-condicoes em que ele foi obtido. Os numeros sao de um backend de teste deterministico,
-nao de um terminal real — leia a secao de limitacoes antes de citar os valores.
+This document records the TUI latency targets, the benchmark result and the
+conditions under which it was obtained. The numbers come from a deterministic
+test backend, not a real terminal — read the limitations section before citing
+the values.
 
-## 1. Metas
+## 1. Targets
 
-| Metrica | Meta (p99) | Racional |
+| Metric | Target (p99) | Rationale |
 |---|---|---|
-| `render/frame` | <= 16 ms | Um frame cabe no orcamento de 60 fps, com folga para o compositor do terminal |
-| `input-to-render` | <= 50 ms | Tecla processada e desenhada antes do limite de percepcao de resposta |
-| `startup/1o frame` | <= 150 ms | Abertura da TUI percebida como imediata |
+| `render/frame` | <= 16 ms | A frame fits the 60 fps budget, leaving room for the terminal compositor |
+| `input-to-render` | <= 50 ms | A key press is processed and drawn before the threshold of perceived response |
+| `startup/1o frame` | <= 150 ms | TUI opening is perceived as immediate |
 
-As metas vivem em `crates/sheeps/src/tui/bench.rs` (`FRAME_P99_TARGET_MS`,
-`INPUT_P99_TARGET_MS`, `STARTUP_P99_TARGET_MS`). O benchmark imprime `ok` ou `ACIMA`
-por linha e termina com o veredito agregado.
+The targets live in `crates/sheeps/src/tui/bench.rs` (`FRAME_P99_TARGET_MS`,
+`INPUT_P99_TARGET_MS`, `STARTUP_P99_TARGET_MS`). The benchmark prints `ok` or
+`ACIMA` per line (`ACIMA` is the literal output string, meaning "above target")
+and ends with the aggregate verdict.
 
-## 2. Resultado — 1200 amostras por metrica e por tamanho
+## 2. Result — 1200 samples per metric and per size
 
-Fixture sintetico com 12 bots. Tempos em milissegundos.
+Synthetic fixture with 12 bots. Times in milliseconds.
 
-| Tamanho | Metrica | p50 | p95 | p99 | max | Meta p99 | Veredito |
+| Size | Metric | p50 | p95 | p99 | max | p99 target | Verdict |
 |---|---|---|---|---|---|---|---|
 | 80x24 | `render/frame` | 0.075 | 0.079 | 0.082 | 0.118 | <= 16 | ok |
 | 80x24 | `input-to-render` | 0.079 | 0.083 | 0.087 | 0.114 | <= 50 | ok |
@@ -37,86 +39,88 @@ Fixture sintetico com 12 bots. Tempos em milissegundos.
 | 200x60 | `input-to-render` | 0.219 | 0.226 | 0.232 | 0.273 | <= 50 | ok |
 | 200x60 | `startup/1o frame` | 0.675 | 0.718 | 0.787 | 1.066 | <= 150 | ok |
 
-**Resultado:** todas as metas de p99 atendidas, nos tres tamanhos.
+**Result:** all p99 targets met at all three sizes.
 
-Leitura rapida:
+Quick reading:
 
-- O pior p99 absoluto e `startup/1o frame` em 200x60: **0.787 ms**, cerca de 190x
-  abaixo da meta de 150 ms.
-- O custo cresce de forma aproximadamente linear com a area: 80x24 -> 200x60
-  multiplica a area por ~6.25 e o p99 de render por ~2.8.
-- A dispersao e baixa: `max` fica a poucos decimos acima do p99 em todas as linhas.
+- The worst absolute p99 is `startup/1o frame` at 200x60: **0.787 ms**, about
+  190x below the 150 ms target.
+- Cost grows roughly linearly with area: 80x24 -> 200x60 multiplies the area by
+  ~6.25 and the render p99 by ~2.8.
+- Dispersion is low: `max` sits a few tenths above the p99 in every row.
 
-## 3. O que cada metrica mede
+## 3. What each metric measures
 
-Tudo roda contra o `TestBackend` do Ratatui, sem TTY, sem PTY e sem syscalls de I/O.
+Everything runs against Ratatui's `TestBackend`, with no TTY, no PTY and no I/O
+syscalls.
 
-| Metrica | Trecho cronometrado |
+| Metric | Timed section |
 |---|---|
-| `render/frame` | `Terminal::draw` + `ui::draw` completo, apos 25 frames de aquecimento |
-| `input-to-render` | `App::handle_event` + `Terminal::draw`; alterna `Down`/`Up` para exercitar a navegacao |
-| `startup/1o frame` | `App::new` (com resolucao de hora local e montagem do snapshot) + `Terminal::new` + primeiro `draw` |
+| `render/frame` | full `Terminal::draw` + `ui::draw`, after 25 warm-up frames |
+| `input-to-render` | `App::handle_event` + `Terminal::draw`; alternates `Down`/`Up` to exercise navigation |
+| `startup/1o frame` | `App::new` (including local-time resolution and snapshot assembly) + `Terminal::new` + first `draw` |
 
-Percentis calculados por **nearest-rank** sobre as amostras ordenadas; `max` e a
-ultima amostra. O runtime e um fixture sintetico (`BenchRuntime`) exclusivo do
-subcomando: ele gera snapshot e tela sem tocar em `sheeps-herdr`.
+Percentiles are computed by **nearest-rank** over the sorted samples; `max` is
+the last sample. The runtime is a synthetic fixture (`BenchRuntime`) used only
+by the subcommand: it generates the snapshot and screen without touching
+`sheeps-herdr`.
 
-## 4. Ambiente
+## 4. Environment
 
-| Item | Valor |
+| Item | Value |
 |---|---|
-| Maquina | instabox (VM Linux x86_64), caixa efemera de CI |
-| Sistema | Linux x86_64 |
+| Machine | instabox (Linux x86_64 VM), ephemeral CI box |
+| System | Linux x86_64 |
 | Toolchain | Rust stable 1.100.0 |
-| Build | perfil `release` (`target/release/sheeps`) |
-| Data/hora | 2026-11-25T03:33:09-03:00 |
-| Backend | `ratatui::backend::TestBackend` (deterministico) |
-| Fixture | 12 bots sinteticos |
-| Cor | `ColorLevel::NoColor` |
-| Animacoes | desligadas (`animation: false`) |
+| Build | `release` profile (`target/release/sheeps`) |
+| Date/time | 2026-11-25T03:33:09-03:00 |
+| Backend | `ratatui::backend::TestBackend` (deterministic) |
+| Fixture | 12 synthetic bots |
+| Color | `ColorLevel::NoColor` |
+| Animations | off (`animation: false`) |
 
-Como reproduzir:
+How to reproduce:
 
 ```sh
-# dentro do workspace, binario otimizado
+# inside the workspace, optimized binary
 just run-release bench --samples 1200
 
-# ou, com o binario ja instalado/compilado
+# or, with the binary already installed/built
 sheeps bench --samples 1200
 ```
 
-Opcoes relevantes: `--samples <n>` (padrao 1000, limitado a 2..=100000),
-`--bots <n>` (padrao 12, limitado a 1..=500) e `--plain` (modo textual, sem
-ornamentos Unicode).
+Relevant options: `--samples <n>` (default 1000, limited to 2..=100000),
+`--bots <n>` (default 12, limited to 1..=500) and `--plain` (text mode, no
+Unicode decoration).
 
-Use sempre o perfil `release`: o perfil debug custa cerca de 10x por frame e
-distorce a medicao (ver comentario em `justfile`).
+Always use the `release` profile: the debug profile costs about 10x per frame
+and distorts the measurement (see the comment in `justfile`).
 
-## 5. Limitacoes
+## 5. Limitations
 
-Estes numeros provam que o desenho da TUI e barato, nao que o terminal real seja
-instantaneo. Fora do escopo medido:
+These numbers show that the TUI rendering is cheap, not that a real terminal is
+instantaneous. Outside the measured scope:
 
-- **I/O do terminal.** Escrever o buffer no PTY, fazer flush e esperar o emulador
-  renderizar nao esta no cronometro. Em terminais reais esse costuma ser o maior
-  componente do frame.
-- **Cores.** O bench roda com `NoColor`; um tema colorido emite mais bytes por
-  celula.
-- **Animacoes.** Desligadas no fixture. A TUI interativa anima e redesenha com
-  mais frequencia.
-- **Runtime real.** Latencia de `sheeps-herdr`, leitura de eventos e atualizacao
-  de snapshot com dados reais nao sao exercitadas.
-- **Eventos do sistema.** Resize, mouse e rajadas de teclas reais nao entram na
-  amostragem.
+- **Terminal I/O.** Writing the buffer to the PTY, flushing it and waiting for
+  the emulator to render is not on the clock. On real terminals this is usually
+  the largest part of a frame.
+- **Colors.** The bench runs with `NoColor`; a colored theme emits more bytes
+  per cell.
+- **Animations.** Off in the fixture. The interactive TUI animates and redraws
+  more often.
+- **Real runtime.** `sheeps-herdr` latency, event reading and snapshot updates
+  with real data are not exercised.
+- **System events.** Resize, mouse and real key bursts are not part of the
+  sampling.
 
-Para medir o caminho completo, o proximo passo e um teste com PTY real (ou
-`vt100` aplicando a saida) comparando o mesmo conjunto de metas.
+To measure the full path, the next step is a test with a real PTY (or `vt100`
+applying the output), comparing the same set of targets.
 
-## 6. Historico
+## 6. History
 
-| Data | Commit | Amostras | Resultado |
+| Date | Commit | Samples | Result |
 |---|---|---|---|
-| 25/11/2026 | `797f540` | 1200 | todas as metas p99 atendidas; pior p99 0.787 ms (startup em 200x60) |
+| 25/11/2026 | `797f540` | 1200 | all p99 targets met; worst p99 0.787 ms (startup at 200x60) |
 
-Atualize esta tabela quando as metas, o fixture ou o ambiente mudarem de forma
-relevante, e registre no mesmo commit o motivo da mudanca.
+Update this table when the targets, fixture or environment change in a relevant
+way, and record the reason for the change in the same commit.
