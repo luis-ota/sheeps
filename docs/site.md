@@ -1,6 +1,6 @@
 # Project page
 
-A dependency-free static site in `site/`. Serve the `site/` directory with any static file server; no build step or external asset is required. The banner is copied from `docs/assets/sheeps-banner.svg`. The terminal faces follow `docs/assets/sheep-faces.sh` and `crates/sheeps/src/tui/sheep.rs`. The activity scene is illustrative, not a screenshot.
+A dependency-free static site in `site/`. Serve the `site/` directory with any static file server; no build step or external asset is required. The banner is derived from `docs/assets/sheeps-banner.svg` but is not an exact copy; see [Banner](#banner). The terminal faces follow `docs/assets/sheep-faces.sh` and `crates/sheeps/src/tui/sheep.rs`. The activity scene is illustrative, not a screenshot.
 
 ## Files
 
@@ -10,9 +10,19 @@ A dependency-free static site in `site/`. Serve the `site/` directory with any s
 | `site/pt-br/index.html` | Brazilian Portuguese page. Same structure, translated text. |
 | `site/lang.js` | Optional language hint and persisted choice. Under 60 lines, no dependencies. |
 | `site/style.css` | All styles, including the reduced-motion rules. |
-| `site/sheeps-banner.svg` | Banner, favicon and Open Graph image. Its text stays English in both languages. |
+| `site/sheeps-banner.svg` | Banner and favicon. Derived from the repository asset with the edits described below. |
+| `site/sheeps-banner.png` | Open Graph image (1200×320), rasterized from `site/sheeps-banner.svg` with headless Chromium. Social platforms do not reliably render SVG previews. |
 | `scripts/check-site.ts` | Static checks, run with `bun run scripts/check-site.ts` (in the instabox queue). |
 | `.github/workflows/pages.yml` | Publication workflow with the private-repository guard. |
+
+## Banner
+
+`site/sheeps-banner.svg` starts from `docs/assets/sheeps-banner.svg` and differs from it on purpose:
+
+- The eye and shadow rectangles of the pixel faces were corrected to whole cells, and the third row of the face (`x=7`) was fixed, so the geometry matches the 8×3 faces in `crates/sheeps/src/tui/sheep.rs`.
+- The visible text was translated to lowercase English (`research phase` became `early preview`, to match the page's status wording; `herdr executa · sheeps decide` became `herdr executes · sheeps decides`). The `title` and `desc` elements were lowercased too.
+
+`site/sheeps-banner.png` is generated from the SVG with `chromium --headless=new --window-size=1200,320 --screenshot`. Regenerate it whenever the SVG changes; the Pages workflow and `scripts/check-site.ts` both require it to exist and to be a 1200×320 PNG. No image is generated with a model.
 
 ## Languages
 
@@ -49,7 +59,7 @@ After approval and once the repository is public:
 1. Ensure this workflow has been merged to the default branch and select **Settings → Pages → Build and deployment → GitHub Actions**. No custom domain is needed.
 2. GitHub supports the [`public` event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#public) when a private repository becomes public, provided the workflow exists on the default branch. If Pages was not configured in time or the run fails, trigger the workflow manually on `main` or push a new commit to `main`.
 3. Watch the Actions run to completion and verify `https://luis-ota.github.io/sheeps/` and `https://luis-ota.github.io/sheeps/pt-br/`, navigation, assets and links. See [GitHub's custom workflow documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
-4. The pages use relative local asset paths, so they work under the `/sheeps/` base. Update the absolute Open Graph, canonical and `hreflang` URLs if the repository owner or name changes.
+4. The pages use relative local asset paths, so they work under the `/sheeps/` base. Update the absolute Open Graph image, canonical and `hreflang` URLs if the repository owner or name changes.
 
 The integration owner should add a link to the project page from the root README only after coordinating with the release branch. Recheck feature status and the source quickstart when merging; add an installer command only when the release workflow actually publishes and verifies one.
 

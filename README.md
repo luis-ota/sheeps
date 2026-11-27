@@ -13,6 +13,8 @@
   <img src="https://img.shields.io/badge/license-Apache--2.0-92A491?style=for-the-badge" alt="License: Apache-2.0">
 </p>
 
+> **Project page (English and Portuguese):** https://luis-ota.github.io/sheeps/ (`/pt-br/` for Portuguese). It goes live only after the repository is made public and GitHub Pages is enabled.
+>
 > **Current phase:** research plus a working local slice. The `sheeps` binary ships the TUI, onboarding, durable memory, chat M0–M3 and the Codex/OpenAI account registry, deterministic admission and durable capacity-wait scheduler (`feat/sheeps-accounts`). **The browser, web-tools and server crates (`sheeps-browser`, `sheeps-web-tools`, `sheeps-server`) are not wired to the binary**: no `browser.*`, `web.*`, `search.*` or HTTP edge is reachable from `sheeps` today. The remaining product milestones are still proposals.
 
 ---

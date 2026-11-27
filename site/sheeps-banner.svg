@@ -69,7 +69,7 @@
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace">
     <rect x="56" y="48" width="182" height="30" rx="15" fill="#8BDDB5" opacity="0.14"/>
     <circle cx="74" cy="63" r="4" fill="#8BDDB5"/>
-    <text x="88" y="68" fill="#8BDDB5" font-size="13" letter-spacing="2">research phase</text>
+    <text x="88" y="68" fill="#8BDDB5" font-size="13" letter-spacing="2">early preview</text>
 
     <text x="56" y="154" fill="#FFF6D6" font-size="76" font-weight="700" letter-spacing="-3">sheeps</text>
     <text x="60" y="196" fill="#EBEFE0" font-size="21">terminal control plane</text>

@@ -41,6 +41,7 @@ jobs:
           test -s site/lang.js
           test -s site/style.css
           test -s site/sheeps-banner.svg
+          test -s site/sheeps-banner.png
       - name: Recheck visibility before upload
         env:
           GH_TOKEN: ${{ github.token }}

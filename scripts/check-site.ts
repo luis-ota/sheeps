@@ -4,8 +4,8 @@ import { strict as assert } from "node:assert";
 // committed files under site/ and the Pages workflow.
 
 const pages = [
-  { path: "site/index.html", lang: "en", base: "" },
-  { path: "site/pt-br/index.html", lang: "pt-BR", base: "../" },
+  { path: "site/index.html", lang: "en" },
+  { path: "site/pt-br/index.html", lang: "pt-BR" },
 ] as const;
 
 const css = await Bun.file("site/style.css").text();
@@ -15,6 +15,15 @@ const script = await Bun.file("site/lang.js").text();
 
 for (const path of ["site/style.css", "site/sheeps-banner.svg", "site/lang.js", "site/pt-br/index.html"]) {
   assert(await Bun.file(path).exists(), `missing ${path}`);
+}
+
+// The og:image must be a real PNG (PNG signature and 1200x320 IHDR).
+{
+  const png = new Uint8Array(await Bun.file("site/sheeps-banner.png").arrayBuffer());
+  assert.deepEqual(Array.from(png.slice(0, 8)), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "banner is not a PNG");
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  assert.equal(view.getUint32(16), 1200, "banner width");
+  assert.equal(view.getUint32(20), 320, "banner height");
 }
 
 // Structural skeleton (tag + class), with text and attribute values removed.
@@ -54,12 +63,18 @@ for (const page of pages) {
   }
 
   assert(html.includes('<pre class="accessory flower">   ▄▀▄</pre>'), `${page.path}: flower must match sheep.rs`);
+  assert(html.includes('role="group" aria-label='), `${page.path}: terminal scene needs a role for its label`);
+  assert(!html.includes("’"), `${page.path}: use straight apostrophes`);
+  assert(!/curl\b/i.test(html), `${page.path}: no curl install command is promised`);
+  assert(!/no installer is promised|instalador prometido/.test(html), `${page.path}: stale installer wording`);
+  assert(html.includes("sheeps-banner.png") && html.includes('property="og:image:width"'), `${page.path}: og:image must be the png`);
   assert.equal((html.match(/class="face"/g) ?? []).length, 4, `${page.path}: expected four faces`);
 }
 
 assert.equal(skeleton(htmls[0]), skeleton(htmls[1]), "en and pt-BR pages must share the same structure");
 
 assert(css.includes("html{scroll-behavior:auto}"));
+assert(!css.includes("flower-top"), "dead flower-top css must stay removed");
 assert(css.includes("@media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}"));
 assert(svg.includes('x="7" y="2" width="1"'));
 assert(svg.includes('x="2" y="1" width="1"'));

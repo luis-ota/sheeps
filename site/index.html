@@ -8,7 +8,10 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="sheeps | a little more control">
   <meta property="og:description" content="a terminal-first control plane for autonomous agent flocks.">
-  <meta property="og:image" content="https://luis-ota.github.io/sheeps/sheeps-banner.svg">
+  <meta property="og:image" content="https://luis-ota.github.io/sheeps/sheeps-banner.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="320">
+  <meta property="og:image:alt" content="sheeps — terminal control plane for autonomous agent flocks">
   <meta property="og:url" content="https://luis-ota.github.io/sheeps/">
   <meta property="og:locale" content="en_US">
   <meta property="og:locale:alternate" content="pt_BR">
@@ -41,7 +44,7 @@
     <p class="lede">a terminal-first control plane for agent flocks, with humans in the loop.</p>
     <div class="actions"><a class="button primary" href="#start">meet sheeps <span aria-hidden="true">↘</span></a><a class="button secondary" href="https://github.com/luis-ota/sheeps/releases">view releases <span aria-hidden="true">↗</span></a></div>
   </div>
-  <div class="terminal" aria-label="illustrative scene: bento and the flock, with a task awaiting human review.">
+  <div class="terminal" role="group" aria-label="illustrative scene: bento and the flock, with a task awaiting human review.">
     <div class="terminal-bar"><span><i></i><i></i><i></i></span><span>sheeps — flock view</span><span>illustration</span></div>
     <div class="terminal-body">
       <div class="term-title"><span>✳ sheeps</span><span>~/my-flock</span></div>
@@ -85,13 +88,13 @@
   </div>
 </section>
 <section class="section wrap start" id="start">
-  <div><p class="eyebrow">03 / get started</p><h2>come say hello<span class="mint">.</span></h2><p>build the early preview from source. you will need git and the rust toolchain specified in the repository.</p><p class="footnote">releases are the place to check for published binaries. no installer is promised yet.</p><a class="text-link" href="https://github.com/luis-ota/sheeps/releases">view releases ↗</a></div>
+  <div><p class="eyebrow">03 / get started</p><h2>come say hello<span class="mint">.</span></h2><p>build the early preview from source. you will need git and the rust toolchain specified in the repository.</p><p class="footnote">no release has been published yet. install.sh is in the repository, but it has nothing to download until the first release is published.</p><a class="text-link" href="https://github.com/luis-ota/sheeps/releases">view releases ↗</a></div>
   <div class="code-window"><div class="terminal-bar"><span><i></i><i></i><i></i></span><span>terminal</span><span>source</span></div><pre><code><span>$</span> git clone https://github.com/luis-ota/sheeps.git
 <span>$</span> cd sheeps
 <span>$</span> cargo run -p sheeps -- --help
 <span>$</span> cargo run -p sheeps --</code></pre><p>the first run opens onboarding. some integrations require additional local setup.</p></div>
 </section>
-<section class="security wrap"><div><span class="security-icon" aria-hidden="true">✳</span><h2>autonomy needs boundaries.</h2></div><p>sheeps aims for explicit permissions and human oversight. it is not a sandbox or a guarantee of safety. review policies, runtime setup, and the project’s current limitations before using it for consequential work.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/target.md">read the architecture ↗</a></section>
+<section class="security wrap"><div><span class="security-icon" aria-hidden="true">✳</span><h2>autonomy needs boundaries.</h2></div><p>sheeps aims for explicit permissions and human oversight. it is not a sandbox or a guarantee of safety. review policies, runtime setup, and the project's current limitations before using it for consequential work.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/target.md">read the architecture ↗</a></section>
 </main>
 <footer class="wrap footer"><a class="wordmark" href="#top">✳ sheeps<span class="cursor">_</span></a><p>made for the humans tending the flock.<br>open source under apache-2.0.</p><div><a href="https://github.com/luis-ota/sheeps">github ↗</a><a href="https://github.com/luis-ota/sheeps/tree/main/docs">docs ↗</a><a href="https://github.com/luis-ota/sheeps/releases">releases ↗</a><a href="https://github.com/luis-ota/sheeps/blob/main/LICENSE">license ↗</a></div></footer>
 </body>
