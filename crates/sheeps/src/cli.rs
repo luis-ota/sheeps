@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use clap::builder::StyledStr;
 use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::accounts::{AccountsCommand, PoolsCommand};
@@ -117,32 +118,60 @@ pub enum Command {
     },
 }
 
-/// Help layout for every command: clap's default structure, with a lowercase
-/// `usage:` line (clap hard-codes the `Usage:` title outside templates).
-const HELP_TEMPLATE: &str =
-    "{before-help}{about-with-newline}\nusage: {usage}\n\n{all-args}{after-help}";
-
 /// The command tree `sheeps` parses with. The generated `-h`, `-V` and `help`
-/// keep their behaviour; only their texts and the group headings change.
+/// keep their flags and behaviour; only their texts and the layout change.
+///
+/// `build` is clap's public way to materialise the generated flags, and it
+/// expands the `help` subtree the same way clap does for `help <cmd>` at parse
+/// time. Nothing here is reimplemented: the tests cover `help <cmd>`, `help help`,
+/// `-h`, `--help` and `-V`.
 pub fn localized_command() -> clap::Command {
     let mut command = Cli::command();
-    // The generated flags and the `help` subcommand exist only after `build`.
     command.build();
     localize(command)
 }
 
+/// The help layout of `command`: clap's default sections in its order
+/// (commands, arguments, options), each only when it has something to show, in
+/// the header style of the command's styles. The `usage:` line keeps the usage
+/// style, and the template ends without a trailing blank line.
+fn help_template(command: &clap::Command) -> StyledStr {
+    let styles = command.get_styles();
+    let usage = styles.get_usage();
+    let header = styles.get_header();
+    let mut template = format!(
+        "{{before-help}}{{about-with-newline}}\n{}usage:{} {{usage}}",
+        usage.render(),
+        usage.render_reset()
+    );
+    let has_subcommands = command.get_subcommands().any(|sub| !sub.is_hide_set());
+    let has_positionals = command
+        .get_arguments()
+        .any(|arg| arg.is_positional() && !arg.is_hide_set());
+    let has_options = command
+        .get_arguments()
+        .any(|arg| !arg.is_positional() && !arg.is_hide_set());
+    let sections = [
+        (has_subcommands, "commands", "{subcommands}"),
+        (has_positionals, "arguments", "{positionals}"),
+        (has_options, "options", "{options}"),
+    ];
+    for (shown, heading, tag) in sections {
+        if shown {
+            template.push_str(&format!(
+                "\n\n{}{heading}:{}\n{tag}",
+                header.render(),
+                header.render_reset()
+            ));
+        }
+    }
+    template.push_str("{after-help}");
+    StyledStr::from(template)
+}
+
 fn localize(command: clap::Command) -> clap::Command {
-    let mut command = command
-        .help_template(HELP_TEMPLATE)
-        .subcommand_help_heading("commands")
-        .mut_args(|arg| {
-            let heading = if arg.is_positional() {
-                "arguments"
-            } else {
-                "options"
-            };
-            arg.help_heading(heading)
-        });
+    let template = help_template(&command);
+    let mut command = command.help_template(template);
     if has_arg(&command, "help") {
         command = command.mut_arg("help", |arg| {
             arg.help("print help")
@@ -151,10 +180,6 @@ fn localize(command: clap::Command) -> clap::Command {
     }
     if has_arg(&command, "version") {
         command = command.mut_arg("version", |arg| arg.help("print version"));
-    }
-    if has_arg(&command, "subcommand") {
-        let help = "print help for the subcommand(s)";
-        command = command.mut_arg("subcommand", |arg| arg.help(help));
     }
     if has_subcommand(&command, "help") {
         command = command.mut_subcommand("help", |sub| {
@@ -350,5 +375,36 @@ mod tests {
             .expect_err("help chat displays the chat help");
         assert_eq!(chat.kind(), ErrorKind::DisplayHelp);
         assert!(chat.to_string().contains("usage: sheeps chat"));
+    }
+
+    #[test]
+    fn the_localized_tree_passes_clap_debug_asserts() {
+        localized_command().debug_assert();
+    }
+
+    #[test]
+    fn arguments_section_comes_before_options() {
+        let error = localized_command()
+            .try_get_matches_from(["sheeps", "chat", "--help"])
+            .expect_err("chat --help displays help");
+        let help = error.to_string();
+        let arguments = help
+            .find("arguments:")
+            .expect("chat has an arguments section");
+        let options = help.find("options:").expect("chat has an options section");
+        assert!(
+            arguments < options,
+            "arguments must precede options: {help}"
+        );
+    }
+
+    #[test]
+    fn a_command_without_user_arguments_ends_without_a_blank_line() {
+        let error = localized_command()
+            .try_get_matches_from(["sheeps", "doctor", "--help"])
+            .expect_err("doctor --help displays help");
+        let help = error.to_string();
+        assert!(!help.contains("arguments:"), "{help}");
+        assert!(help.ends_with('\n') && !help.ends_with("\n\n"), "{help:?}");
     }
 }

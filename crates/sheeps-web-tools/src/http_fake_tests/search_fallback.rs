@@ -126,8 +126,11 @@ async fn unavailable_provider_serves_the_stale_entry_as_control() {
     );
 }
 
+/// Exa documents no region tag: `REGION_NOT_ALLOWED` is hypothetical and only
+/// exercises the tag-to-`SearchRegion` mapping. A real regional block arrives
+/// as an HTML 403 (see the test below), which is a plain denial.
 #[tokio::test]
-async fn region_tagged_403_is_a_region_refusal_that_releases_the_reservation() {
+async fn hypothetical_region_tag_403_maps_to_region_and_releases() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/search"))
@@ -160,6 +163,50 @@ async fn region_tagged_403_is_a_region_refusal_that_releases_the_reservation() {
         calls.release.load(Ordering::SeqCst),
         1,
         "a definitive region refusal releases the reservation"
+    );
+    let status = status_of(&mut gateway, &principal).await;
+    assert_eq!(status.query_spent_usd_micros, 0);
+}
+
+/// A regional block observed in practice is an HTML page from the edge, not a
+/// JSON tag. It must not be mistaken for a region tag: it is a plain denial,
+/// and a definitive refusal releases the reservation.
+#[tokio::test]
+async fn html_403_is_a_denial_that_releases_the_reservation() {
+    let server = MockServer::start().await;
+    let page = "<!DOCTYPE html><html><title>Access denied | Cloudflare</title></html>";
+    Mock::given(method("POST"))
+        .and(path("/search"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("content-type", "text/html")
+                .set_body_string(page),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (accounting, calls) = spied_accounting();
+    let mut gateway = WebToolsGateway::new(
+        exa(&server, SearchRegion::Us),
+        firecrawl(&server),
+        FixedClock::new(),
+        Arc::new(Audit::default()),
+        Box::new(test_cache()),
+        Arc::new(Artifacts::default()),
+        Arc::new(PublicResolver),
+        Arc::new(Notifier::default()),
+        Arc::new(CellVerifier { fail: false }),
+        egress_proof(),
+        accounting,
+    );
+    let principal = principal(search_grant(), WebGrant::empty());
+    let error = query(&mut gateway, &principal).await.unwrap_err();
+    assert_eq!(error, ToolError::SearchDenied);
+    assert_eq!(error.code(), "E_SEARCH_DENIED");
+    assert_eq!(
+        calls.release.load(Ordering::SeqCst),
+        1,
+        "a definitive denial releases the reservation"
     );
     let status = status_of(&mut gateway, &principal).await;
     assert_eq!(status.query_spent_usd_micros, 0);

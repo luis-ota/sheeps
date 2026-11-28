@@ -389,8 +389,9 @@ impl ExaClient {
                             }
                             sleep_backoff(self.retry, status_attempts, 0).await;
                         }
-                        // Not a documented status: the outcome is unknown, so the
-                        // reservation stays. The error is not a degradation trigger.
+                        // A status Exa does not list for /search: the outcome is
+                        // unknown, so the reservation stays. Not a degradation
+                        // trigger, and a stale entry is never served for it.
                         _ => return Err(failure(ToolError::SearchUndocumentedStatus, true)),
                     }
                 }

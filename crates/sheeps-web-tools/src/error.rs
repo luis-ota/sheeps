@@ -64,7 +64,7 @@ pub enum ToolError {
     /// The search provider returned a status the contract does not document.
     /// The outcome is unknown, so the reservation is kept. It never triggers a
     /// lite retry or a stale-cache fallback.
-    #[error("search provider returned an undocumented status")]
+    #[error("search provider returned a status not expected for /search")]
     SearchUndocumentedStatus,
     /// A provider or gateway rate limit was reached.
     #[error("public-web rate limit exceeded: {0}")]

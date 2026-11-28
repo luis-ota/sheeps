@@ -22,8 +22,14 @@ use crate::cli::{Cli, Command};
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Usage errors (`Usage:`, `For more information, try '--help'.`) come from
+    // clap's error formatter, which has no hook for its own labels: they stay in
+    // clap's wording. Everything else in the help goes through `localized_command`.
     let matches = cli::localized_command().get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.format(&mut cli::localized_command()).exit(),
+    };
 
     match cli.command {
         // Like herdr itself: no subcommand opens the interactive TUI. The very

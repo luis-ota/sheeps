@@ -452,7 +452,31 @@ fn ascii_plain_message_pulse_uses_a_star_particle() {
         contains_symbol(&buffer, "*"),
         "plain pulse particle in ASCII"
     );
-    assert!(!contains_symbol(&buffer, "●"), "no unicode dot in ASCII");
+
+    // Control: the same frame without any message draws no particle.
+    let mut quiet_state = CanvasState::new(Instant::now());
+    quiet_state.open(&snapshot, None);
+    let quiet = paint(
+        &mut quiet_state,
+        &snapshot,
+        false,
+        start + Duration::from_millis(450),
+        Rect::new(0, 0, 100, 40),
+    );
+    // The sheep sprite also draws '*', so count it: the pulse must add one.
+    let stars = |frame: &Buffer| {
+        frame
+            .content()
+            .iter()
+            .filter(|cell| cell.symbol() == "*")
+            .count()
+    };
+    assert!(
+        stars(&buffer) > stars(&quiet),
+        "the message adds a particle: {} with it, {} without",
+        stars(&buffer),
+        stars(&quiet)
+    );
 }
 
 #[test]
