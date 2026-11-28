@@ -1,8 +1,9 @@
 //! Fail-closed composition prototype for the public-web tool families.
 //!
-//! Production construction is disabled until worker confinement and the
-//! canonical Store accounting adapter can be verified. Unit tests exercise
-//! only a local fixture and do not establish either property.
+//! Production construction is disabled until Firecrawl worker confinement is
+//! proven; no such proof exists yet. Accounting is the canonical Store adapter,
+//! injected through [`CompositionBuilder::accounting`], but the egress boundary
+//! is still unproven.
 //!
 //! This module does **not** wire anything into the `sheeps` binary. It turns
 //! the conventions documented in `docs/architecture/web-research.md` into
@@ -40,7 +41,6 @@ use sheeps_core::time::Timestamp;
 use crate::artifact::LocalArtifactStore;
 use crate::audit::{AuditEvent, AuditLedger, AuditSink, SqliteAuditLedger};
 use crate::authorization::{ContentTaint, Principal, SearchRegion, WebGrant};
-use crate::budget::{BudgetLedger, QuotaLedger};
 use crate::egress::{Dialer, EgressProxy, OriginAllowlist, TcpDialer};
 use crate::error::{ToolError, ToolResult};
 use crate::gateway::{WebToolsGateway, WebToolsLimits};
@@ -52,6 +52,7 @@ use crate::secrets::{
 };
 use crate::web::FirecrawlClient;
 use crate::web::url::AddressResolver;
+use sheeps_core::accounting::AccountingStore;
 
 /// Provider credentials, loaded once from operator-controlled sources.
 ///
@@ -238,9 +239,7 @@ impl WebToolsComposition {
     /// builder; there is no implicit in-memory store or accepting verifier.
     pub fn new(builder: CompositionBuilder) -> ToolResult<Self> {
         // A proxy health response and this process's namespace do not prove
-        // that the Firecrawl worker is confined. In addition, the current
-        // budget/quota stores are test prototypes, not the canonical Store.
-        // Unit tests exercise the local fixture; production cannot opt in.
+        // that the Firecrawl worker is confined, so production cannot opt in.
         if !cfg!(test) {
             return Err(ToolError::EgressCellUnverified);
         }
@@ -280,8 +279,7 @@ impl WebToolsComposition {
             deps.notifier,
             deps.egress,
             deps.proof.clone(),
-            deps.budgets,
-            deps.quotas,
+            deps.accounting,
         )
         .with_policy_version(deps.policy_version)
         .with_limits(deps.limits);
@@ -411,8 +409,7 @@ pub struct CompositionBuilder {
     firecrawl_endpoint: Option<String>,
     policy_version: Option<u64>,
     limits: Option<WebToolsLimits>,
-    budgets: Option<BudgetLedger>,
-    quotas: Option<QuotaLedger>,
+    accounting: Option<Arc<dyn AccountingStore>>,
 }
 
 impl CompositionBuilder {
@@ -523,17 +520,10 @@ impl CompositionBuilder {
         self
     }
 
-    /// Inject the run budget ledger. It must be opened durably with
-    /// [`BudgetLedger::open`]; an in-memory ledger is refused at construction.
-    pub fn budgets(mut self, budgets: BudgetLedger) -> Self {
-        self.budgets = Some(budgets);
-        self
-    }
-
-    /// Inject the quota ledger. It must be opened durably with
-    /// [`QuotaLedger::open`]; an in-memory ledger is refused at construction.
-    pub fn quotas(mut self, quotas: QuotaLedger) -> Self {
-        self.quotas = Some(quotas);
+    /// Inject the canonical accounting for run budgets and quotas. The gateway
+    /// reserves and debits through it before any provider dispatch.
+    pub fn accounting(mut self, accounting: Arc<dyn AccountingStore>) -> Self {
+        self.accounting = Some(accounting);
         self
     }
 
@@ -571,21 +561,11 @@ impl CompositionBuilder {
         let firecrawl_endpoint = self
             .firecrawl_endpoint
             .ok_or(ToolError::InvalidRequest("composition.firecrawl_endpoint"))?;
-        let budgets = self
-            .budgets
-            .ok_or(ToolError::InvalidRequest("composition.budgets"))?;
-        if !budgets.is_durable() {
-            return Err(ToolError::Budget("store"));
-        }
-        let quotas = self
-            .quotas
-            .ok_or(ToolError::InvalidRequest("composition.quotas"))?;
-        if !quotas.is_durable() {
-            return Err(ToolError::Quota("store"));
-        }
+        let accounting = self
+            .accounting
+            .ok_or(ToolError::InvalidRequest("composition.accounting"))?;
         Ok(Sealed {
-            budgets,
-            quotas,
+            accounting,
             clock,
             secrets,
             ledger,
@@ -755,8 +735,7 @@ struct Sealed {
     firecrawl_endpoint: String,
     policy_version: u64,
     limits: WebToolsLimits,
-    budgets: BudgetLedger,
-    quotas: QuotaLedger,
+    accounting: Arc<dyn AccountingStore>,
 }
 
 #[cfg(test)]

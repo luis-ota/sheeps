@@ -61,6 +61,11 @@ pub enum ToolError {
     /// The search provider deadline elapsed.
     #[error("search provider timed out")]
     SearchTimeout,
+    /// The search provider returned a status the contract does not document.
+    /// The outcome is unknown, so the reservation is kept. It never triggers a
+    /// lite retry or a stale-cache fallback.
+    #[error("search provider returned an undocumented status")]
+    SearchUndocumentedStatus,
     /// A provider or gateway rate limit was reached.
     #[error("public-web rate limit exceeded: {0}")]
     RateLimit(&'static str),
@@ -181,6 +186,7 @@ impl ToolError {
             Self::AmbiguousAttempt => "E_AMBIGUOUS_ATTEMPT",
             Self::SearchUnavailable => "E_SEARCH_UNAVAILABLE",
             Self::SearchTimeout => "E_SEARCH_TIMEOUT",
+            Self::SearchUndocumentedStatus => "E_SEARCH_UNDOCUMENTED",
             Self::RateLimit(_) => "E_RATE_LIMIT",
             Self::Budget(_) => "E_BUDGET",
             Self::Quota(_) => "E_QUOTA",
