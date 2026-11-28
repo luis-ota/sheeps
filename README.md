@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/assets/sheeps-banner.svg" width="100%" alt="Sheeps — terminal control plane for autonomous agent flocks">
+  <img src="docs/assets/sheeps-banner.svg" width="100%" alt="sheeps — terminal control plane for autonomous agent flocks">
 </p>
 
 <p align="center">
-  <strong>Um plano de controle, no terminal, para times de agentes autônomos.</strong>
+  <strong>A terminal control plane for teams of autonomous agents.</strong>
 </p>
 
 <p align="center">
@@ -19,107 +19,107 @@
 
 ---
 
-## 🐑 O que é o Sheeps?
+## 🐑 What is sheeps?
 
-Sheeps é um projeto **terminal-first, local-first e policy-first** para conduzir pequenos rebanhos de agentes autônomos.
+sheeps is a **terminal-first, local-first and policy-first** project for herding small flocks of autonomous agents.
 
-O [herdr-core](https://herdr.dev/core/) mantém os terminais e processos vivos. O Sheeps adiciona a camada de controle:
+[herdr-core](https://herdr.dev/core/) keeps the terminals and processes alive. sheeps adds the control layer:
 
-- identidade e papel de cada ovelha;
-- pastos e cercas de permissão;
-- missões reproduzíveis;
-- aprovações humanas;
-- memória versionável;
-- custo, auditoria e prova do trabalho.
+- the identity and role of each sheep;
+- pastures and permission fences;
+- reproducible missions;
+- human approvals;
+- versionable memory;
+- cost, audit and proof of work.
 
-Na metáfora do projeto, os bots são **ovelhas** e quem conduz o trabalho é o **pastor**.
+In the project's metaphor, bots are **sheep** and whoever runs the work is the **shepherd**.
 
-## ✨ Diferencial
+## ✨ Differentiators
 
-| Dimensão | Sheeps |
+| Dimension | sheeps |
 |---|---|
-| Interface | TUI profissional e interativa; CLI/JSON para automação |
-| Execução | Local e SSH via `herdr-core` |
-| Modelos | Agnóstico; usa CLIs, ACP e ferramentas escolhidas pelo usuário |
-| Controle | Política explícita, aprovações auditáveis e isolamento real |
-| Resultado | Contrato de saída com resumo, diff, logs e checks |
-| Memória | Arquivos versionáveis e portáteis |
-| Custo | Observável por bot, missão e execução |
-| Nuvem | Opcional; não requisito para o MVP |
+| Interface | Professional, interactive TUI; CLI/JSON for automation |
+| Execution | Local and SSH via `herdr-core` |
+| Models | Model-agnostic; uses the CLIs, ACP and tools the user chooses |
+| Control | Explicit policy, auditable approvals and real isolation |
+| Result | Output contract with summary, diff, logs and checks |
+| Memory | Versionable, portable files |
+| Cost | Observable per bot, mission and run |
+| Cloud | Optional; not a requirement for the MVP |
 
-## 🧱 Arquitetura em uma imagem
+## 🧱 Architecture at a glance
 
 ```text
 TUI / CLI / JSON
         │
         ▼
-Control plane do Sheeps
-bots · runs · filas · políticas · aprovações · memória · custo
+sheeps control plane
+bots · runs · queues · policies · approvals · memory · cost
         │
         ▼
 HerdrPort
-JSON-RPC · eventos · reconciliação · capacidades
+JSON-RPC · events · reconciliation · capabilities
         │
         ▼
-herdr-core → holder → PTY → agente + processos filhos
+herdr-core → holder → PTY → agent + child processes
         │
         ▼
-Sandbox / VM / usuário dedicado / host remoto
+Sandbox / VM / dedicated user / remote host
 ```
 
-> **Herdr executa. Sheeps decide, aprova e registra.**
+> **Herdr runs. sheeps decides, approves and records.**
 
-## 🎯 MVP proposto
+## 🎯 Proposed MVP
 
-- [ ] TUI interativa com mouse e teclado
-- [ ] Ovelhinhas coloridas com identidade e estado
-- [ ] Um adapter de provider validado
-- [ ] Um terminal Herdr por execução
-- [ ] SQLite WAL com fila e outbox duráveis
-- [ ] Política allow/deny e aprovação humana
-- [ ] Artefatos, checks e trilha de auditoria
-- [ ] Memória básica e templates de ovelhas
-- [ ] Rotinas locais sem sobreposição
-- [ ] Saída JSON para CI e automação
+- [ ] Interactive TUI with mouse and keyboard
+- [ ] Colored little sheep with identity and state
+- [ ] One validated provider adapter
+- [ ] One Herdr terminal per run
+- [ ] SQLite WAL with durable queue and outbox
+- [ ] Allow/deny policy and human approval
+- [ ] Artifacts, checks and audit trail
+- [ ] Basic memory and sheep templates
+- [ ] Local routines without overlap
+- [ ] JSON output for CI and automation
 
-Nenhum item está aprovado como escopo final.
+No item is approved as final scope.
 
-### Primeiro incremento depois do MVP: `capataz`
+### First increment after the MVP: `capataz`
 
-O `capataz` não é um tipo novo de entidade. É uma ovelha normal, criada pelo template oficial `capataz`, com slot fixo na TUI, ferramentas de administração e conversa própria. Ele executa ações de baixo risco e **propõe** o resto: nunca aprova portão, nunca amplia a própria cerca e nunca apaga dados sozinho. O nome padrão é `bento` e todo texto visível do sistema e nome de usuário, bot ou canal é minúsculo.
+`capataz` is not a new kind of entity. It is a normal sheep, created from the official `capataz` template, with a fixed slot in the TUI, administration tools and its own conversation. It runs low-risk actions and **proposes** the rest: it never approves a gate, never widens its own fence and never deletes data on its own. The default name is `bento`, and all visible system text and all user, bot or channel names are lowercase.
 
-A entrega recomendada é incremental: **F0** sombra (só leitura e planos), **F1** ciclo de vida, **F2** configuração e canais, **F3** grants e confirmação dupla. Mutações amplas (`purge`, remover pasto, conceder grant, criar ovelha com cerca `act`) só são liberadas depois do gate de segurança e testes.
+The recommended delivery is incremental: **F0** shadow (read-only and plans), **F1** lifecycle, **F2** configuration and channels, **F3** grants and double confirmation. Broad mutations (`purge`, removing a pasture, issuing a grant, creating a sheep with an `act` fence) are released only after the security gate and tests.
 
-- [Onboarding e capataz](docs/product/onboarding-capataz.md)
-- [Arquitetura do capataz](docs/architecture/capataz.md)
+- [Onboarding and capataz](docs/product/onboarding-capataz.md)
+- [capataz architecture](docs/architecture/capataz.md)
 
-## 🗺️ Direção de pesquisa
+## 🗺️ Research direction
 
-| Etapa | Foco |
+| Stage | Focus |
 |---|---|
-| **1. Runtime** | Provar `hc`, status, eventos, reconciliação e recuperação |
-| **2. Produto** | Fechar personas, jornadas, comandos e escopo do MVP |
-| **3. TUI** | Refinar sidebar, composer, detalhes, mouse e animação |
-| **4. Segurança** | Validar isolamento, approvals e segredos |
-| **5. Engenharia** | Confirmar stack, repositório, releases e compatibilidade |
+| **1. Runtime** | Prove `hc`, status, events, reconciliation and recovery |
+| **2. Product** | Settle personas, journeys, commands and MVP scope |
+| **3. TUI** | Refine sidebar, composer, details, mouse and animation |
+| **4. Security** | Validate isolation, approvals and secrets |
+| **5. Engineering** | Confirm stack, repository, releases and compatibility |
 
-## 📚 Documentação
+## 📚 Documentation
 
-| Documento | Conteúdo | Estado |
+| Document | Content | Status |
 |---|---|---|
-| [Síntese da pesquisa](docs/research/summary.md) | Conclusões e próximos passos | Consolidado |
-| [Concorrentes](docs/research/competitors.md) | Mercado, lacunas e posicionamento | Consolidado |
-| [herdr-core](docs/research/herdr-core.md) | Capacidades e limites do runtime | Consolidado |
-| [Interação da TUI](docs/research/tui-interaction.md) | Mouse, teclado, resize e restore | Consolidado |
-| [Padrões de UX](docs/research/tui-ux-patterns.md) | OpenCode e Herdr TUI | Consolidado |
-| [Arquitetura alvo](docs/architecture/target.md) | Control plane, domínio e segurança | Proposta |
-| [Produto e MVP](docs/product/mvp.md) | Jornadas, comandos e critérios | Proposta |
-| [Direção da TUI](docs/product/tui-direction.md) | Visual, ovelhas, cores e animação | Requisito + estudo |
-| [Onboarding e capataz](docs/product/onboarding-capataz.md) | Primeira execução, `bento`, permissões e fases | Proposta |
-| [Arquitetura do capataz](docs/architecture/capataz.md) | Grants, intent, planos, auditoria e isolamento | Proposta |
-| [Fundação de engenharia](docs/engineering/foundation.md) | Stack, repositório e qualidade | Proposta |
-| [Questões em aberto](docs/open-questions.md) | Decisões que ainda dependem de validação | Em aberto |
-| [ADRs](docs/decisions/README.md) | Processo e decisões propostas | Proposta |
+| [Research synthesis](docs/research/summary.md) | Conclusions and next steps | Consolidated |
+| [Competitors](docs/research/competitors.md) | Market, gaps and positioning | Consolidated |
+| [herdr-core](docs/research/herdr-core.md) | Capabilities and limits of the runtime | Consolidated |
+| [TUI interaction](docs/research/tui-interaction.md) | Mouse, keyboard, resize and restore | Consolidated |
+| [UX patterns](docs/research/tui-ux-patterns.md) | OpenCode and Herdr TUI | Consolidated |
+| [Target architecture](docs/architecture/target.md) | Control plane, domain and security | Proposal |
+| [Product and MVP](docs/product/mvp.md) | Journeys, commands and criteria | Proposal |
+| [TUI direction](docs/product/tui-direction.md) | Visuals, sheep, colors and animation | Requirement + study |
+| [Onboarding and capataz](docs/product/onboarding-capataz.md) | First run, `bento`, permissions and phases | Proposal |
+| [capataz architecture](docs/architecture/capataz.md) | Grants, intent, plans, audit and isolation | Proposal |
+| [Engineering foundation](docs/engineering/foundation.md) | Stack, repository and quality | Proposal |
+| [Open questions](docs/open-questions.md) | Decisions that still depend on validation | Open |
+| [ADRs](docs/decisions/README.md) | Process and proposed decisions | Proposal |
 
 ## Account routing slice
 
@@ -137,26 +137,26 @@ See [the implementation contract](docs/architecture/account-routing-implementati
 for commands, persistence, security boundaries, and qualification gates. This
 slice does not claim cross-account native session portability.
 
-## 🔐 Princípios
+## 🔐 Principles
 
-1. **Local-first:** estado e execução próximos do usuário.
-2. **Agnóstico de modelo:** não prender o usuário a um provedor.
-3. **Permissão antes de autonomia:** negar por padrão.
-4. **Missão reproduzível:** entradas, passos, checkpoints e artefatos.
-5. **Custo observável:** tokens, ferramentas, duração e resultado.
-6. **Responsabilidade humana:** decisões críticas continuam com pessoas.
-7. **Superfície em minúsculas:** todo texto visível e todo nome de usuário, bot ou canal é minúsculo; identificadores internos e valores opacos não mudam.
+1. **Local-first:** state and execution stay close to the user.
+2. **Model-agnostic:** don't lock the user into one provider.
+3. **Permission before autonomy:** deny by default.
+4. **Reproducible missions:** inputs, steps, checkpoints and artifacts.
+5. **Observable cost:** tokens, tools, duration and outcome.
+6. **Human accountability:** critical decisions stay with people.
+7. **Lowercase surface:** all visible text and all user, bot or channel names are lowercase; internal identifiers and opaque values do not change.
 
-## 🚧 Fora de escopo nesta fase
+## 🚧 Out of scope for this phase
 
-- servidor público, hospedagem de modelos ou nuvem gerenciada (o `sheeps-server` existe como crate, mas não é ligado ao binário);
-- treinamento ou hospedagem de modelos;
-- clone de workspace de chat;
-- marketplace genérico de bots;
-- interface gráfica ou aplicativo mobile;
-- promessa de sandbox completo ou segurança absoluta.
+- public server, model hosting or managed cloud (`sheeps-server` exists as a crate but is not wired to the binary);
+- model training or hosting;
+- cloning a chat workspace;
+- a generic bot marketplace;
+- a graphical UI or mobile app;
+- promises of a complete sandbox or absolute security.
 
-## 📥 Clonar
+## 📥 Clone
 
 ```bash
 gh repo clone luis-ota/sheeps
@@ -167,7 +167,9 @@ cd sheeps
 
 The installer fetches a **published, non-draft, stable** GitHub release. It
 works only when the repository is public and such a release exists; otherwise
-it exits with `no published release found`. Current target: Linux x86_64.
+it exits with `no published release found`. The repository is currently private
+and no release has been published, so the installer cannot fetch a binary yet.
+Current target: Linux x86_64.
 Requirements: `curl`, `jq`, `tar`, `sha256sum`. The default destination is
 `~/.local/bin` (no sudo); set `SHEEPS_INSTALL_DIR` to choose another directory.
 
@@ -190,6 +192,6 @@ the publisher. For manual verification, download the versioned archive and
 `SHA256SUMS` from the release page and run `sha256sum -c SHA256SUMS` where they
 are.
 
-## 🔎 Evidência e incertezas
+## 🔎 Evidence and uncertainty
 
-A pesquisa usa páginas oficiais, documentação e repositórios públicos consultados em **24/11/2026**. Afirmações sobre concorrentes são auto-relatos de seus fabricantes, salvo indicação contrária. Inferências e recomendações estão identificadas. Preços, recursos beta e limites de uso precisam ser revalidados antes de decisões comerciais ou de segurança.
+The research uses official pages, documentation and public repositories consulted on **24/11/2026**. Claims about competitors are self-reported by their makers unless stated otherwise. Inferences and recommendations are labeled. Prices, beta features and usage limits must be revalidated before commercial or security decisions.

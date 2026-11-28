@@ -18,7 +18,12 @@ use crate::audit::{AuditDecision, AuditEvent, AuditLedger, CacheLayer, Provider}
 use crate::authorization::{
     ApprovalLedger, ApprovalProof, ApprovalRequest, Confirmation, Principal, RequestMeta, ToolCall,
 };
-use crate::budget::{BudgetLedger, QuotaLedger};
+use sheeps_core::accounting::{
+    AccountingError, AccountingIdentity, AccountingStore, PROVIDER_SECOND_CALLS, QuotaDebit,
+    QuotaDimension, QuotaScope, SEARCH_DEEP_CALLS, SEARCH_MINUTE_CALLS, SEARCH_QUERY_CALLS,
+    WEB_CRAWL_JOBS, WEB_MINUTE_REQUESTS, WEB_PAGES,
+};
+
 use crate::class::{ApprovalClass, Family, SearchTool, ToolDescriptor, WebTool};
 use crate::error::{ToolError, ToolResult};
 use crate::ports::{EgressProof, EgressVerifier, NotificationSink};
@@ -121,8 +126,7 @@ pub struct WebToolsGateway {
     egress: Arc<dyn EgressVerifier>,
     egress_proof: EgressProof,
     approvals: ApprovalLedger,
-    budgets: BudgetLedger,
-    quotas: QuotaLedger,
+    accounting: Arc<dyn AccountingStore>,
     jobs: JobRegistry,
     idempotency: BTreeMap<String, IdempotentEntry>,
     policy_version: u64,
@@ -130,12 +134,11 @@ pub struct WebToolsGateway {
 }
 
 impl WebToolsGateway {
-    /// Construct a gateway. Every production dependency is injected explicitly,
-    /// including the single transactional audit/pending ledger and the budget
-    /// and quota ledgers. Production passes durable ledgers opened with
-    /// `BudgetLedger::open` and `QuotaLedger::open`.
+    /// Construct a gateway. Every dependency is injected explicitly, including
+    /// the audit/pending ledger and the canonical accounting. Accounting is
+    /// the only source of budget and quota state; there is no local fallback.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         exa: ExaClient,
         firecrawl: FirecrawlClient,
         clock: Arc<dyn Clock + Send + Sync>,
@@ -146,8 +149,7 @@ impl WebToolsGateway {
         notifier: Arc<dyn NotificationSink>,
         egress: Arc<dyn EgressVerifier>,
         egress_proof: EgressProof,
-        budgets: BudgetLedger,
-        quotas: QuotaLedger,
+        accounting: Arc<dyn AccountingStore>,
     ) -> Self {
         Self {
             exa,
@@ -162,8 +164,7 @@ impl WebToolsGateway {
             egress,
             egress_proof,
             approvals: ApprovalLedger::default(),
-            budgets,
-            quotas,
+            accounting,
             jobs: JobRegistry::default(),
             idempotency: BTreeMap::new(),
             policy_version: 1,
@@ -598,5 +599,125 @@ pub(crate) fn search_timeout(lite: bool, deep: bool) -> Duration {
         Duration::from_secs(5)
     } else {
         Duration::from_secs(12)
+    }
+}
+
+/// Length of a per-minute sliding window, in milliseconds.
+const MINUTE_MS: u64 = 60_000;
+/// Length of the store-wide provider window, in milliseconds.
+const SECOND_MS: u64 = 1_000;
+/// Search calls one bot may make per minute.
+pub(crate) const SEARCH_MINUTE_LIMIT: u64 = 20;
+/// Exa team calls per second across every bot in the store.
+pub(crate) const PROVIDER_SECOND_LIMIT: u64 = 25;
+
+/// Accounting identity of the trusted execution. Never taken from arguments.
+pub(crate) fn accounting_identity(principal: &Principal) -> AccountingIdentity {
+    AccountingIdentity {
+        workspace_id: principal.workspace_id.clone(),
+        bot_id: principal.bot_id,
+        run_id: principal.run_id,
+    }
+}
+
+/// UTC day, in days since the Unix epoch.
+pub(crate) fn utc_day(now: Timestamp) -> u64 {
+    now.as_millis() / 86_400_000
+}
+
+/// A fresh coordinator-generated operation ID. It is persisted before any
+/// dispatch and never reused, so a repeated ID is a collision, not a retry.
+pub(crate) fn new_operation_id() -> String {
+    format!("op_{}", Ulid::new())
+}
+
+/// Start of the one-minute window ending at `now`.
+pub(crate) fn minute_window(now: Timestamp) -> u64 {
+    now.as_millis().saturating_sub(MINUTE_MS)
+}
+
+/// Start of the one-second window ending at `now`.
+pub(crate) fn second_window(now: Timestamp) -> u64 {
+    now.as_millis().saturating_sub(SECOND_MS)
+}
+
+/// One quota counter increment with its scope, window and limit.
+pub(crate) fn quota_dimension(
+    counter: &str,
+    scope: QuotaScope,
+    window_start_ms: u64,
+    amount: u64,
+    limit: u64,
+) -> QuotaDimension {
+    QuotaDimension {
+        counter: counter.to_owned(),
+        scope,
+        window_start_ms,
+        amount,
+        limit,
+    }
+}
+
+/// Saturating narrowing for counters that outcomes expose as `u32`.
+pub(crate) fn saturating_u32(value: u64) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// Maps accounting refusals to the gateway's stable error codes. Every one of
+/// them is returned before any provider dispatch.
+pub(crate) fn accounting_error(error: AccountingError) -> ToolError {
+    match error {
+        AccountingError::RunLimit => ToolError::Budget("run"),
+        AccountingError::DailyLimit => ToolError::Budget("day"),
+        AccountingError::QuotaLimit(counter) => quota_error(&counter),
+        _ => ToolError::Budget("accounting"),
+    }
+}
+
+fn quota_error(counter: &str) -> ToolError {
+    match counter {
+        SEARCH_QUERY_CALLS => ToolError::Quota("query_calls"),
+        SEARCH_DEEP_CALLS => ToolError::Quota("deep_calls"),
+        SEARCH_MINUTE_CALLS => ToolError::RateLimit("sheep_search_minute"),
+        PROVIDER_SECOND_CALLS => ToolError::RateLimit("exa_team_second"),
+        WEB_PAGES => ToolError::Quota("web_pages"),
+        WEB_CRAWL_JOBS => ToolError::Quota("crawl_jobs"),
+        WEB_MINUTE_REQUESTS => ToolError::RateLimit("sheep_web_minute"),
+        _ => ToolError::Quota("accounting"),
+    }
+}
+
+impl WebToolsGateway {
+    /// Debit quota counters in one atomic accounting operation. Nothing is
+    /// dispatched unless this returns `Ok`.
+    pub(crate) fn debit_quota(
+        &self,
+        principal: &Principal,
+        operation_id: &str,
+        now: Timestamp,
+        dimensions: Vec<QuotaDimension>,
+    ) -> ToolResult<()> {
+        self.accounting
+            .debit(&QuotaDebit {
+                identity: accounting_identity(principal),
+                operation_id: operation_id.to_owned(),
+                occurred_at_ms: now.as_millis(),
+                dimensions,
+            })
+            .map_err(accounting_error)
+    }
+
+    /// Release a reservation only when its provider charge is known to be
+    /// absent. A failed release leaves the reservation in place, which can
+    /// only over-count spend; the original error is what the caller reports.
+    pub(crate) fn release_if_uncharged(
+        &self,
+        identity: &AccountingIdentity,
+        operation_id: &str,
+        may_have_charged: bool,
+    ) {
+        if !may_have_charged {
+            let _ = self.accounting.release(identity, operation_id);
+        }
     }
 }

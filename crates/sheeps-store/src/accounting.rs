@@ -353,16 +353,12 @@ impl AccountingStore for StoreAccounting {
             ).map_err(storage)?;
             for dimension in &request.dimensions {
                 let bucket = bucket(&request.identity, dimension.scope)?;
-                let total: u64 = tx.query_row(
-                    "SELECT COALESCE(SUM(amount), 0) FROM web_accounting_quota_debits
-                     WHERE workspace_id = ?1 AND dimension = ?2 AND bucket_key = ?3
-                     AND occurred_at_ms >= ?4",
-                    // Count future rows conservatively if the trusted clock moves backwards.
-                    params![request.identity.workspace_id, dimension.counter, bucket,
-                        integer(dimension.window_start_ms)?], |row| read_unsigned(row, 0),
-                ).map_err(storage)?;
-                if !total.checked_add(dimension.amount).is_some_and(|value| value <= dimension.limit) {
-                    return Err(AccountingError::QuotaLimit);
+                let total = window_total(tx, &request.identity, dimension, &bucket)?;
+                if !total
+                    .checked_add(dimension.amount)
+                    .is_some_and(|value| value <= dimension.limit)
+                {
+                    return Err(AccountingError::QuotaLimit(dimension.counter.clone()));
                 }
                 tx.execute(
                     "INSERT INTO web_accounting_quota_debits
@@ -378,14 +374,40 @@ impl AccountingStore for StoreAccounting {
 }
 
 fn bucket(identity: &AccountingIdentity, scope: QuotaScope) -> AccountingResult<String> {
-    json(&(
-        scope,
-        identity.bot_id,
-        match scope {
-            QuotaScope::Run => Some(identity.run_id),
-            QuotaScope::Bot => None,
-        },
-    ))
+    match scope {
+        QuotaScope::Run => json(&(scope, identity.bot_id, identity.run_id)),
+        QuotaScope::Bot => json(&(scope, identity.bot_id)),
+        QuotaScope::Global => json(&(scope,)),
+    }
+}
+
+/// Sum of debits in the dimension's bucket from its window start on. Counts
+/// future rows too, so a backwards clock step cannot reopen a window. A global
+/// dimension counts every workspace in this store; the others only their own.
+fn window_total(
+    tx: &Transaction<'_>,
+    identity: &AccountingIdentity,
+    dimension: &QuotaDimension,
+    bucket: &str,
+) -> AccountingResult<u64> {
+    let start = integer(dimension.window_start_ms)?;
+    let total = if dimension.scope == QuotaScope::Global {
+        tx.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM web_accounting_quota_debits
+             WHERE dimension = ?1 AND bucket_key = ?2 AND occurred_at_ms >= ?3",
+            params![dimension.counter, bucket, start],
+            |row| read_unsigned(row, 0),
+        )
+    } else {
+        tx.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM web_accounting_quota_debits
+             WHERE workspace_id = ?1 AND dimension = ?2 AND bucket_key = ?3
+             AND occurred_at_ms >= ?4",
+            params![identity.workspace_id, dimension.counter, bucket, start],
+            |row| read_unsigned(row, 0),
+        )
+    };
+    total.map_err(storage)
 }
 
 fn quota_calls(

@@ -13,9 +13,9 @@ Three units define the surface:
 
 | unit | meaning | owned by |
 |---|---|---|
-| **flock** | the scope: one pasture (repository or directory), a team of sheep, one fence (policy) | Sheeps |
-| **session** | one conversation between the human and one sheep, with durable history | Sheeps |
-| **turn** | one delivered message plus everything the sheep did in response | Sheeps, observed through the adapter |
+| **flock** | the scope: one pasture (repository or directory), a team of sheep, one fence (policy) | sheeps |
+| **session** | one conversation between the human and one sheep, with durable history | sheeps |
+| **turn** | one delivered message plus everything the sheep did in response | sheeps, observed through the adapter |
 
 Nothing in the surface is global. There is no "current session" outside a flock, and no message without an author.
 
@@ -273,8 +273,8 @@ Deny is a first-class action. It takes an optional reason, ends the action, info
 
 A gate is a **guardrail, not a sandbox**. The sheep runs with the permissions of the user that started the core, and an arbitrary shell can bypass policy. Therefore:
 
-- gates protect **structured, mediated actions** the adapter asks Sheeps to perform: push, publish, deploy, delete, pay, change permissions, run a command outside the fence;
-- prompts raised inside the sheep's own CLI are shown as `waiting for you in the terminal`, with an attach action; they are not converted into a Sheeps gate and are not approved by the chat;
+- gates protect **structured, mediated actions** the adapter asks sheeps to perform: push, publish, deploy, delete, pay, change permissions, run a command outside the fence;
+- prompts raised inside the sheep's own CLI are shown as `waiting for you in the terminal`, with an attach action; they are not converted into a sheeps gate and are not approved by the chat;
 - `sudo`, merge, deploy, rollback and destructive deletion are always gated, with no reusable rule;
 - real isolation requires a container, VM or separate Unix user. The interface says `trusted local session`, never "secure".
 
@@ -411,14 +411,14 @@ Review rules:
 
 | item | reason |
 |---|---|
-| model, provider, variant or "speed" selection | the sheep is configured outside the conversation; Sheeps orchestrates bots, not models |
+| model, provider, variant or "speed" selection | the sheep is configured outside the conversation; sheeps orchestrates bots, not models |
 | MCP management, JS plugins, code mode | internal to the sheep; a single Rust binary does not host UI plugins |
 | pairing, web, remote sharing | local-first; SSH covers remote access |
 | auto-accept of any permission | contradicts audit and deny-by-default |
 | git snapshot undo as a global mechanism | several sheep share one worktree; global rollback is dangerous |
 | free shell in the composer | risk surface without a clear benefit |
 | right-hand metadata sidebar | competes with the flock sidebar, which is the product |
-| usage plans and billing | Sheeps is not a model subscription client |
+| usage plans and billing | sheeps is not a model subscription client |
 
 ## 14. scope by milestone
 

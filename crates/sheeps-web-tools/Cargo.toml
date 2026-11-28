@@ -27,6 +27,7 @@ unicode-normalization = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+sheeps-store = { workspace = true }
 tempfile = "3"
 wiremock = "0.6.5"
 

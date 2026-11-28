@@ -342,7 +342,7 @@ impl Default for ProxyEgressVerifier {
 impl ProxyEgressVerifier {
     /// Verifier that resolves named namespaces under `root`. Production uses
     /// the default root; tests point it at a directory they control.
-    pub fn with_netns_root(root: impl Into<PathBuf>) -> Self {
+    pub(crate) fn with_netns_root(root: impl Into<PathBuf>) -> Self {
         Self {
             netns_root: root.into(),
         }
