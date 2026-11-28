@@ -1,7 +1,7 @@
-//! Migrations com `rusqlite_migration` — atômicas via `user_version`.
+//! Migrations with `rusqlite_migration` — atomic via `user_version`.
 //!
-//! As migrations são forward-only. Depois de publicadas, um arquivo antigo
-//! nunca deve ser editado: uma correção exige uma migration nova.
+//! Migrations are forward-only. Once published, an old file
+//! must never be edited: a fix requires a new migration.
 
 mod automation_canonical;
 #[cfg(test)]
@@ -13,7 +13,7 @@ mod converter_9b2e6b4;
 
 use rusqlite_migration::{M, Migrations};
 
-/// Número de migrations suportadas por este binário (0001 a 0013).
+/// Number of migrations supported by this binary (0001 to 0013).
 pub const SCHEMA_VERSION: i64 = 13;
 
 /// Single source of the migration list: the SQL of each file, in order.
@@ -33,7 +33,7 @@ const MIGRATION_FILES: &[&str] = &[
     include_str!("migrations/0013_web_accounting.sql"),
 ];
 
-/// Lista de migrations do banco de um rebanho, até [`SCHEMA_VERSION`].
+/// List of migrations for a herd database, up to [`SCHEMA_VERSION`].
 pub fn migrations() -> Migrations<'static> {
     migrations_through(SCHEMA_VERSION as usize)
 }
@@ -130,10 +130,10 @@ mod tests {
     }
 
     #[test]
-    fn migrations_sao_validas() {
+    fn migrations_are_valid() {
         migrations()
             .validate()
-            .expect("migrations devem executar em ordem");
+            .expect("migrations must run in order");
     }
 
     #[test]

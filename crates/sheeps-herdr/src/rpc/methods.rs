@@ -1,4 +1,4 @@
-//! Nomes e parâmetros dos métodos JSON-RPC usados pelo cliente.
+//! Names and parameters of the JSON-RPC methods used by the client.
 
 pub(crate) const HELLO: &str = "hello";
 pub(crate) const TERMINAL_RUN: &str = "terminal.run";
@@ -15,7 +15,7 @@ pub(crate) const EVENTS_SUBSCRIBE: &str = "events.subscribe";
 pub(crate) const MACHINE_LIST: &str = "machine.list";
 pub(crate) const RPC_DISCOVER: &str = "rpc.discover";
 
-/// Métodos seguros para repetir depois de uma falha de transporte.
+/// Methods safe to repeat after a transport failure.
 pub(crate) fn is_safe(method: &str) -> bool {
     matches!(
         method,

@@ -1,13 +1,13 @@
-//! sheeps-core: domínio do Sheeps.
+//! sheeps-core: Sheeps domain.
 //!
-//! Regra estrutural (docs/engineering/foundation.md §13): este crate **não**
-//! depende de `sheeps-herdr` nem de `sheeps-store`, de Tokio, rusqlite,
-//! JSON-RPC ou tipos do `hc`. O composition root é o binário `sheeps`.
-//! Nada aqui executa Herdr, banco ou terminal.
+//! Structural rule (docs/engineering/foundation.md §13): this crate **does not**
+//! depends on neither `sheeps-herdr` nor `sheeps-store`, nor on Tokio, rusqlite,
+//! JSON-RPC or `hc` types. The composition root is the `sheeps` binary.
+//! Nothing here runs Herdr, a database or a terminal.
 //!
-//! A criação de IDs passa por [`ports::IdGenerator`], o tempo por
-//! [`ports::Clock`] e toda mutação persistível passa por uma transação
-//! [`ports::StoreTx`] com outbox de eventos.
+//! ID creation goes through [`ports::IdGenerator`], time through
+//! [`ports::Clock`], and every persistable mutation goes through a transaction
+//! [`ports::StoreTx`] with an event outbox.
 
 pub mod accounting;
 pub mod accounts;

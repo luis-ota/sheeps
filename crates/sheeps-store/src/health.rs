@@ -1,4 +1,4 @@
-//! Health check sem payloads ou conteúdo de terminal.
+//! Health check without payloads or terminal content.
 
 use rusqlite::Connection;
 

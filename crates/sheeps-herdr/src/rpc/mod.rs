@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 em JSONL: IDs, correlação e parser com limite de linha.
+//! JSON-RPC 2.0 over JSONL: IDs, correlation and a parser with a line limit.
 
 mod methods;
 pub mod wire;
@@ -17,31 +17,31 @@ use crate::transport::Transport;
 
 pub(crate) use methods::*;
 
-/// Mensagem recebida do Core.
+/// Message received from the Core.
 #[derive(Debug, Clone)]
 pub(crate) enum InboundMessage {
-    /// Resposta correlacionada a um request.
+    /// Response correlated to a request.
     Response {
-        /// ID do request.
+        /// Request ID.
         id: u64,
-        /// Resultado ou erro.
+        /// Result or error.
         payload: ResponsePayload,
     },
-    /// Notificação sem ID.
+    /// Notification without ID.
     Notification {
-        /// Método, por exemplo `event`, `heartbeat` ou `missed`.
+        /// Method, for example `event`, `heartbeat` or `missed`.
         method: String,
-        /// Parâmetros JSON.
+        /// JSON parameters.
         params: Value,
     },
 }
 
-/// Conteúdo de uma resposta.
+/// Content of a response.
 #[derive(Debug, Clone)]
 pub(crate) enum ResponsePayload {
-    /// Resultado de sucesso.
+    /// Success result.
     Result(Value),
-    /// Erro JSON-RPC.
+    /// JSON-RPC error.
     Error(wire::RpcErrorObject),
 }
 
@@ -49,12 +49,12 @@ impl InboundMessage {
     pub(crate) fn from_value(value: Value) -> Result<Self, HerdrError> {
         let object = value
             .as_object()
-            .ok_or_else(|| HerdrError::Transport("mensagem JSON-RPC não é objeto".into()))?;
+            .ok_or_else(|| HerdrError::Transport("JSON-RPC message is not an object".into()))?;
 
         if let Some(method) = object.get("method").and_then(Value::as_str) {
             if object.contains_key("id") {
                 return Err(HerdrError::Transport(
-                    "notificação JSON-RPC não pode ter id".into(),
+                    "JSON-RPC notification cannot have an id".into(),
                 ));
             }
             return Ok(Self::Notification {
@@ -66,7 +66,7 @@ impl InboundMessage {
         let id = object
             .get("id")
             .and_then(Value::as_u64)
-            .ok_or_else(|| HerdrError::Transport("ID JSON-RPC ausente ou inválido".into()))?;
+            .ok_or_else(|| HerdrError::Transport("JSON-RPC ID missing or invalid".into()))?;
         if let Some(result) = object.get("result") {
             return Ok(Self::Response {
                 id,
@@ -75,22 +75,22 @@ impl InboundMessage {
         }
         if let Some(error) = object.get("error") {
             let error = serde_json::from_value(error.clone())
-                .map_err(|err| HerdrError::Transport(format!("erro JSON-RPC inválido: {err}")))?;
+                .map_err(|err| HerdrError::Transport(format!("invalid JSON-RPC error: {err}")))?;
             return Ok(Self::Response {
                 id,
                 payload: ResponsePayload::Error(error),
             });
         }
         Err(HerdrError::Transport(
-            "resposta JSON-RPC sem result ou error".into(),
+            "JSON-RPC response without result or error".into(),
         ))
     }
 }
 
-/// Decoder incremental de JSONL.
+/// Incremental JSONL decoder.
 ///
-/// O buffer é limitado antes de fazer parse. Uma linha excessiva aborta a
-/// conexão; o protocolo não oferece sincronização segura depois disso.
+/// The buffer is bounded before parsing. An oversized line aborts the
+/// connection; the protocol offers no safe resynchronization after that.
 #[derive(Debug)]
 pub(crate) struct JsonLinesDecoder {
     buffer: Vec<u8>,
@@ -99,7 +99,7 @@ pub(crate) struct JsonLinesDecoder {
 }
 
 impl JsonLinesDecoder {
-    /// Cria um decoder com limite de linha.
+    /// Creates a decoder with a line limit.
     pub(crate) fn new(max_line_bytes: usize) -> Self {
         Self {
             buffer: Vec::new(),
@@ -108,13 +108,13 @@ impl JsonLinesDecoder {
         }
     }
 
-    /// Alimenta bytes; as linhas completas ficam disponíveis em `pop`.
+    /// Feeds bytes; complete lines become available in `pop`.
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), HerdrError> {
         self.buffer.extend_from_slice(bytes);
         while let Some(newline) = self.buffer.iter().position(|byte| *byte == b'\n') {
             if newline > self.max_line_bytes {
                 return Err(HerdrError::Transport(format!(
-                    "linha JSON-RPC excede {} bytes",
+                    "JSON-RPC line exceeds {} bytes",
                     self.max_line_bytes
                 )));
             }
@@ -127,30 +127,30 @@ impl JsonLinesDecoder {
                 continue;
             }
             let value = serde_json::from_slice(&line)
-                .map_err(|err| HerdrError::Transport(format!("JSON-RPC inválido: {err}")))?;
+                .map_err(|err| HerdrError::Transport(format!("invalid JSON-RPC: {err}")))?;
             self.messages.push_back(value);
         }
         if self.buffer.len() > self.max_line_bytes {
             return Err(HerdrError::Transport(format!(
-                "linha JSON-RPC excede {} bytes",
+                "JSON-RPC line exceeds {} bytes",
                 self.max_line_bytes
             )));
         }
         Ok(())
     }
 
-    /// Próxima mensagem completa, se houver.
+    /// Next complete message, if any.
     pub(crate) fn pop(&mut self) -> Option<Value> {
         self.messages.pop_front()
     }
 
-    /// Finaliza o stream; uma linha sem newline é considerada truncada.
+    /// Ends the stream; a line without a newline is considered truncated.
     pub(crate) fn finish(&self) -> Result<(), HerdrError> {
         if self.buffer.is_empty() {
             Ok(())
         } else {
             Err(HerdrError::Transport(
-                "linha JSON-RPC truncada no EOF".into(),
+                "JSON-RPC line truncated at EOF".into(),
             ))
         }
     }
@@ -189,14 +189,14 @@ impl std::fmt::Debug for RpcInner {
     }
 }
 
-/// Conexão JSON-RPC com reader e writer independentes.
+/// JSON-RPC connection with independent reader and writer.
 #[derive(Debug, Clone)]
 pub(crate) struct RpcConnection {
     inner: Arc<RpcInner>,
 }
 
 impl RpcConnection {
-    /// Cria a conexão e inicia o reader.
+    /// Creates the connection and starts the reader.
     pub(crate) fn new(transport: Arc<dyn Transport>, notification_capacity: usize) -> Self {
         let (notifications, notification_rx) = mpsc::channel(notification_capacity.max(1));
         let inner = Arc::new(RpcInner {
@@ -215,7 +215,7 @@ impl RpcConnection {
         connection
     }
 
-    /// Estado atual, útil para testes e diagnóstico.
+    /// Current state, useful for tests and diagnostics.
     pub(crate) async fn state(&self) -> &'static str {
         match *self.inner.state.lock().await {
             ConnectionState::Ready => "ready",
@@ -227,7 +227,7 @@ impl RpcConnection {
         }
     }
 
-    /// Permite apenas requests seguros durante a reconciliação.
+    /// Allows only safe requests during reconciliation.
     pub(crate) async fn begin_reconciliation(&self) {
         let mut state = self.inner.state.lock().await;
         if matches!(*state, ConnectionState::Ambiguous | ConnectionState::Lagged) {
@@ -235,7 +235,7 @@ impl RpcConnection {
         }
     }
 
-    /// Marca a conexão como pronta após um snapshot/leitura autoritativa.
+    /// Marks the connection ready after a snapshot/authoritative read.
     pub(crate) async fn finish_reconciliation(&self) {
         let mut state = self.inner.state.lock().await;
         if *state == ConnectionState::Reconciling {
@@ -243,7 +243,7 @@ impl RpcConnection {
         }
     }
 
-    /// Assume resultado incerto e impede novos requests até reconciliar.
+    /// Assumes an uncertain result and blocks new requests until reconciled.
     pub(crate) async fn mark_ambiguous(&self) {
         let mut state = self.inner.state.lock().await;
         if !matches!(
@@ -254,16 +254,16 @@ impl RpcConnection {
         }
     }
 
-    /// Recebe o canal de notificações. Só pode ser feito uma vez.
+    /// Takes the notifications channel. Can only be done once.
     pub(crate) fn take_notifications(&self) -> Option<mpsc::Receiver<Value>> {
         self.inner
             .notification_rx
             .lock()
-            .expect("notification receiver lock envenenado")
+            .expect("notification receiver lock poisoned")
             .take()
     }
 
-    /// Executa um request sem retry cego.
+    /// Executes a request without blind retry.
     pub(crate) async fn request(
         &self,
         method: &str,
@@ -278,16 +278,16 @@ impl RpcConnection {
                 ConnectionState::Reconciling if safe => {}
                 ConnectionState::Reconciling => {
                     return Err(HerdrError::ReconcileRequired(
-                        "conexão em reconciliação".into(),
+                        "connection under reconciliation".into(),
                     ));
                 }
                 ConnectionState::Ambiguous | ConnectionState::Lagged => {
                     return Err(HerdrError::ReconcileRequired(
-                        "resultado de operação anterior é incerto".into(),
+                        "result of a previous operation is uncertain".into(),
                     ));
                 }
                 ConnectionState::Disconnected | ConnectionState::Closed => {
-                    return Err(HerdrError::Transport("conexão fechada".into()));
+                    return Err(HerdrError::Transport("connection closed".into()));
                 }
             }
         }
@@ -314,7 +314,7 @@ impl RpcConnection {
             self.inner.transport.send(request).await?;
             drop(_writer);
             receiver.await.map_err(|_| {
-                HerdrError::Transport("reader JSON-RPC encerrou antes da resposta".into())
+                HerdrError::Transport("JSON-RPC reader ended before the response".into())
             })?
         })
         .await;
@@ -339,15 +339,15 @@ impl RpcConnection {
         }
     }
 
-    /// Fecha somente o subprocesso/transporte, nunca o servidor Core.
+    /// Closes only the subprocess/transport, never the Core server.
     pub(crate) async fn close(&self) {
         *self.inner.state.lock().await = ConnectionState::Closed;
         let pending = std::mem::take(&mut *self.inner.pending.lock().await);
         for (id, request) in pending {
             let _ = request.sender.send(Err(HerdrError::Transport(
-                "conexão JSON-RPC fechada".into(),
+                "JSON-RPC connection closed".into(),
             )));
-            debug!(request_id = id, method = %request.method, "request encerrado no close");
+            debug!(request_id = id, method = %request.method, "request ended on close");
         }
         let _ = self.inner.transport.close().await;
     }
@@ -375,7 +375,7 @@ impl RpcConnection {
                 InboundMessage::Response { id, payload } => {
                     let pending = inner.pending.lock().await.remove(&id);
                     let Some(pending) = pending else {
-                        debug!(request_id = id, "resposta para ID desconhecido ignorada");
+                        debug!(request_id = id, "response for unknown ID ignored");
                         continue;
                     };
                     let result = match payload {
@@ -398,12 +398,12 @@ impl RpcConnection {
                 }
                 InboundMessage::Notification { method, params } => {
                     if let Err(_err) = inner.notifications.try_send(params) {
-                        warn!(%method, "fila de notificações cheia; reconciliação necessária");
+                        warn!(%method, "notification queue full; reconciliation required");
                         *inner.state.lock().await = ConnectionState::Lagged;
                         Self::fail_pending(
                             &inner,
                             HerdrError::ReconcileRequired(
-                                "fila de notificações excedeu a capacidade".into(),
+                                "notification queue exceeded its capacity".into(),
                             ),
                         )
                         .await;
@@ -459,9 +459,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn decoder_aceita_fragmentos_multiplas_linhas_e_utf8() {
+    fn decoder_accepts_fragments_multiple_lines_and_utf8() {
         let mut decoder = JsonLinesDecoder::new(1024);
-        // "ç" (U+00E7) dividido entre dois pushes: o split é por linha, não por UTF-8.
+        // "ç" (U+00E7) split between two pushes: the split is per line, not per UTF-8.
         decoder.push(b"{\"a\":\"\xc3").unwrap();
         assert!(decoder.pop().is_none());
         decoder.push(b"\xa7\"}\n{\"b\":2}\r\n").unwrap();
@@ -474,11 +474,11 @@ mod tests {
     }
 
     #[test]
-    fn decoder_rejeita_linha_oversized_json_invalido_e_eof_truncado() {
+    fn decoder_rejects_oversized_line_invalid_json_and_truncated_eof() {
         let mut decoder = JsonLinesDecoder::new(8);
         assert!(matches!(
             decoder.push(b"123456789\n"),
-            Err(HerdrError::Transport(message)) if message.contains("excede")
+            Err(HerdrError::Transport(message)) if message.contains("exceeds")
         ));
 
         let mut decoder = JsonLinesDecoder::new(32);
@@ -491,7 +491,7 @@ mod tests {
         decoder.push(b"{}").unwrap();
         assert!(matches!(
             decoder.finish(),
-            Err(HerdrError::Transport(message)) if message.contains("truncada")
+            Err(HerdrError::Transport(message)) if message.contains("truncated")
         ));
     }
 
@@ -506,14 +506,14 @@ mod tests {
             }
         })
         .await
-        .expect("requests enviados a tempo")
+        .expect("requests sent in time")
     }
 
     fn request_id(sent: &[Value], method: &str) -> u64 {
         sent.iter()
             .find(|message| message["method"] == method)
             .and_then(|message| message["id"].as_u64())
-            .expect("request enviado com id")
+            .expect("request sent with id")
     }
 
     #[tokio::test]
@@ -587,7 +587,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timeout_nao_repite_request_nao_idempotente() {
+    async fn timeout_does_not_repeat_non_idempotent_request() {
         let transport = FakeTransport::new();
         let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
         let connection = RpcConnection::new(transport_ref, 8);
@@ -612,7 +612,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn erro_preserva_kind_hint_e_request_id() {
+    async fn error_preserves_kind_hint_and_request_id() {
         let transport = FakeTransport::new();
         let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
         let connection = RpcConnection::new(transport_ref, 8);
@@ -629,7 +629,7 @@ mod tests {
         let id = request_id(&sent, "terminal.send");
         transport.push_inbound(json!({
             "jsonrpc":"2.0","id":id,"error":{
-                "code":-32000,"message":"livre","data":{"kind":"blocked","hint":"humano"}
+                "code":-32000,"message":"free","data":{"kind":"blocked","hint":"human"}
             }
         }));
 
@@ -643,10 +643,10 @@ mod tests {
             } => {
                 assert_eq!(code, -32000);
                 assert_eq!(kind, "blocked");
-                assert_eq!(hint.as_deref(), Some("humano"));
+                assert_eq!(hint.as_deref(), Some("human"));
                 assert_eq!(request_id, id);
             }
-            other => panic!("erro inesperado: {other:?}"),
+            other => panic!("unexpected error: {other:?}"),
         }
         connection.close().await;
     }

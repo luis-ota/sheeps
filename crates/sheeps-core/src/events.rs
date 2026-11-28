@@ -1,4 +1,4 @@
-//! Fatos de domínio append-only, tipados e sem payload livre.
+//! Append-only domain facts, typed and without free-form payload.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,41 +15,41 @@ use crate::model::{HumanId, ReasonCode};
 use crate::policy::{Action, PolicyVersion};
 use crate::time::Timestamp;
 
-/// Metadados fornecidos pelo chamador através do relógio e do gerador de IDs.
+/// Metadata supplied by the caller through the clock and the ID generator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventMeta {
-    /// ID único do fato.
+    /// Unique ID of the fact.
     pub event_id: EventId,
-    /// Instante do fato.
+    /// Instant of the fact.
     pub occurred_at: Timestamp,
-    /// Correlação da operação.
+    /// Correlation of the operation.
     pub correlation_id: CorrelationId,
 }
 
-/// Envelope comum de todos os eventos.
+/// Common envelope of all events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DomainEvent {
-    /// Identidade ordenável do evento.
+    /// Orderable identity of the event.
     pub event_id: EventId,
-    /// Instante em milissegundos desde Unix epoch.
+    /// Instant in milliseconds since the Unix epoch.
     pub occurred_at: Timestamp,
-    /// Correlação da operação que produziu o fato.
+    /// Correlation of the operation that produced the fact.
     pub correlation_id: CorrelationId,
-    /// Bot relacionado ao fato.
+    /// Bot related to the fact.
     pub bot_id: BotId,
-    /// Run relacionado, quando aplicável.
+    /// Related run, when applicable.
     pub run_id: Option<RunId>,
-    /// Attempt relacionado, quando aplicável.
+    /// Related attempt, when applicable.
     pub attempt_id: Option<AttemptId>,
-    /// Versão da política em vigor, quando aplicável.
+    /// Policy version in force, when applicable.
     pub policy_version: Option<PolicyVersion>,
-    /// Conteúdo tipado do fato.
+    /// Typed content of the fact.
     pub payload: EventPayload,
 }
 
 impl DomainEvent {
-    /// Cria um evento de bot com metadados explícitos.
+    /// Creates a bot event with explicit metadata.
     pub fn new(payload: EventPayload, bot_id: BotId, meta: EventMeta) -> Self {
         Self {
             event_id: meta.event_id,
@@ -63,251 +63,251 @@ impl DomainEvent {
         }
     }
 
-    /// Relaciona o evento a um run.
+    /// Links the event to a run.
     pub const fn for_run(mut self, run_id: RunId) -> Self {
         self.run_id = Some(run_id);
         self
     }
 
-    /// Relaciona o evento a um attempt.
+    /// Links the event to an attempt.
     pub const fn for_attempt(mut self, attempt_id: AttemptId) -> Self {
         self.attempt_id = Some(attempt_id);
         self
     }
 
-    /// Registra a versão da política em vigor.
+    /// Records the policy version in force.
     pub const fn with_policy(mut self, version: PolicyVersion) -> Self {
         self.policy_version = Some(version);
         self
     }
 
-    /// Retorna o tipo estável do evento.
+    /// Returns the stable type of the event.
     pub const fn kind(&self) -> EventKind {
         self.payload.kind()
     }
 }
 
-/// Tipo estável de um fato, útil para filtros e métricas.
+/// Stable type of a fact, useful for filters and metrics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
-    /// Bot criado.
+    /// Bot created.
     BotCreated,
-    /// Bot atualizado.
+    /// Bot updated.
     BotUpdated,
-    /// Bot arquivado.
+    /// Bot archived.
     BotArchived,
-    /// Run criado.
+    /// Run created.
     RunCreated,
-    /// Estado do run mudou.
+    /// Run state changed.
     RunStateChanged,
-    /// Run aceito por um humano.
+    /// Run accepted by a human.
     RunAccepted,
     /// Attempt iniciou.
     AttemptStarted,
     /// Attempt terminou.
     AttemptFinished,
-    /// Aprovação solicitada.
+    /// Approval requested.
     ApprovalRequested,
-    /// Aprovação decidida.
+    /// Approval decided.
     ApprovalDecided,
-    /// Aprovação consumida.
+    /// Approval consumed.
     ApprovalConsumed,
-    /// Aprovação expirou.
+    /// Approval expired.
     ApprovalExpired,
-    /// Aprovação substituída por outro payload.
+    /// Approval superseded by another payload.
     ApprovalSuperseded,
-    /// Artefato registrado.
+    /// Artifact recorded.
     ArtifactRecorded,
-    /// Memória registrada.
+    /// Memory recorded.
     MemoryRecorded,
-    /// Memória verificada ou rejeitada.
+    /// Memory verified or rejected.
     MemoryVerified,
-    /// Memória arquivada.
+    /// Memory archived.
     MemoryArchived,
-    /// Schedule criado.
+    /// Schedule created.
     ScheduleCreated,
-    /// Estado do schedule mudou.
+    /// Schedule state changed.
     ScheduleStateChanged,
-    /// Ocorrência de schedule processada.
+    /// Schedule occurrence processed.
     ScheduleFired,
 }
 
-/// Payload tipado. A tag `type` e o campo `data` fecham o schema JSON.
+/// Typed payload. The `type` tag and the `data` field close the JSON schema.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type", content = "data")]
 pub enum EventPayload {
-    /// Bot criado.
+    /// Bot created.
     BotCreated { bot_id: BotId },
-    /// Configuração do bot atualizada.
+    /// Bot configuration updated.
     BotUpdated {
-        /// Bot atualizado.
+        /// Bot updated.
         bot_id: BotId,
-        /// Nova versão da política.
+        /// New policy version.
         policy_version: PolicyVersion,
     },
-    /// Bot arquivado.
+    /// Bot archived.
     BotArchived {
-        /// Bot arquivado.
+        /// Bot archived.
         bot_id: BotId,
     },
-    /// Run criado; registra apenas a spec canônica, nunca a tarefa.
+    /// Run created; records only the canonical spec, never the task.
     RunCreated {
-        /// Run criado.
+        /// Run created.
         run_id: RunId,
-        /// Gatilho sem prompt.
+        /// Trigger without prompt.
         trigger: RunTrigger,
-        /// Hash de tarefa, critérios e snapshot.
+        /// Hash of the task, criteria and snapshot.
         spec_hash: crate::hash::ContentHash,
     },
-    /// Mudança de estado do run.
+    /// Run state change.
     RunStateChanged {
-        /// Estado anterior.
+        /// Previous state.
         from: RunState,
-        /// Novo estado.
+        /// New state.
         to: RunState,
-        /// Código curto de motivo.
+        /// Short reason code.
         reason: ReasonCode,
     },
-    /// Aceitação humana separada da conclusão técnica.
+    /// Human acceptance, separate from technical completion.
     RunAccepted {
         /// Run aceito.
         run_id: RunId,
-        /// Humano que aceitou.
+        /// Human who accepted.
         accepted_by: HumanId,
     },
     /// Attempt iniciou.
     AttemptStarted {
-        /// Attempt iniciado.
+        /// Attempt started.
         attempt_id: AttemptId,
-        /// Número do attempt.
+        /// Attempt number.
         number: u8,
     },
     /// Attempt terminou.
     AttemptFinished {
-        /// Attempt terminado.
+        /// Attempt ended.
         attempt_id: AttemptId,
-        /// Motivo estruturado do término.
+        /// Structured reason for the end.
         finish_reason: FinishReason,
     },
-    /// Pedido de aprovação sem o payload externo.
+    /// Approval request without the external payload.
     ApprovalRequested {
-        /// Aprovação solicitada.
+        /// Approval requested.
         approval_id: ApprovalId,
-        /// Attempt que pediu a ação.
+        /// Attempt that requested the action.
         attempt_id: AttemptId,
-        /// Tipo da ação.
+        /// Action type.
         action: Action,
-        /// Hash do payload exato.
+        /// Hash of the exact payload.
         payload_hash: crate::hash::ContentHash,
-        /// Escopo solicitado.
+        /// Requested scope.
         scope: ApprovalScope,
-        /// Expiração absoluta.
+        /// Absolute expiration.
         expires_at: Timestamp,
-        /// Código curto do motivo.
+        /// Short reason code.
         reason_code: ReasonCode,
-        /// Versão da política.
+        /// Policy version.
         policy_version: PolicyVersion,
     },
-    /// Decisão humana registrada.
+    /// Human decision recorded.
     ApprovalDecided {
-        /// Aprovação decidida.
+        /// Approval decided.
         approval_id: ApprovalId,
-        /// Humano que decidiu.
+        /// Human who decided.
         decided_by: HumanId,
         /// Status resultante.
         status: crate::model::approval::ApprovalStatus,
         /// Justificativa curta.
         decision_reason: ReasonCode,
     },
-    /// Payload aprovado foi consumido.
+    /// Approved payload was consumed.
     ApprovalConsumed {
-        /// Aprovação consumida.
+        /// Approval consumed.
         approval_id: ApprovalId,
-        /// Hash exato consumido.
+        /// Exact hash consumed.
         payload_hash: crate::hash::ContentHash,
-        /// Escopo aplicado.
+        /// Applied scope.
         scope: ApprovalScope,
     },
-    /// Aprovação expirou.
+    /// Approval expired.
     ApprovalExpired {
-        /// Aprovação expirada.
+        /// Approval expired.
         approval_id: ApprovalId,
     },
-    /// Aprovação substituída por um payload diferente.
+    /// Approval superseded by a different payload.
     ApprovalSuperseded {
-        /// Aprovação substituída.
+        /// Approval superseded.
         approval_id: ApprovalId,
-        /// Nova aprovação que a substitui.
+        /// New approval that supersedes it.
         superseded_by: ApprovalId,
     },
-    /// Artefato registrado, sem conteúdo binário.
+    /// Artifact recorded, without binary content.
     ArtifactRecorded {
-        /// Artefato registrado.
+        /// Artifact recorded.
         artifact_id: ArtifactId,
         /// Attempt produtor.
         attempt_id: AttemptId,
-        /// Tipo do artefato.
+        /// Artifact type.
         kind: ArtifactKind,
-        /// Hash do conteúdo.
+        /// Content hash.
         content_hash: crate::hash::ContentHash,
-        /// Tamanho em bytes.
+        /// Size in bytes.
         size_bytes: u64,
     },
-    /// Memória registrada, sem conteúdo.
+    /// Memory recorded, without content.
     MemoryRecorded {
-        /// Memória registrada.
+        /// Memory recorded.
         memory_id: MemoryId,
-        /// Escopo da memória.
+        /// Memory scope.
         scope: MemoryScope,
-        /// Tipo da memória.
+        /// Memory type.
         kind: MemoryKind,
-        /// Origem sem conteúdo.
+        /// Source without content.
         origin: MemoryOrigin,
-        /// Confiança inicial.
+        /// Initial confidence.
         confidence: u8,
-        /// Verificação inicial.
+        /// Initial verification.
         verification: Verification,
     },
-    /// Memória verificada ou rejeitada por humano.
+    /// Memory verified or rejected by a human.
     MemoryVerified {
-        /// Memória revisada.
+        /// Memory reviewed.
         memory_id: MemoryId,
         /// Humano revisor.
         verified_by: HumanId,
-        /// Resultado da revisão.
+        /// Review result.
         verification: Verification,
     },
-    /// Memória arquivada.
+    /// Memory archived.
     MemoryArchived {
-        /// Memória arquivada.
+        /// Memory archived.
         memory_id: MemoryId,
     },
-    /// Schedule criado.
+    /// Schedule created.
     ScheduleCreated {
-        /// Schedule criado.
+        /// Schedule created.
         schedule_id: ScheduleId,
     },
-    /// Estado do schedule mudou.
+    /// Schedule state changed.
     ScheduleStateChanged {
-        /// Schedule alterado.
+        /// Schedule changed.
         schedule_id: ScheduleId,
-        /// Estado anterior.
+        /// Previous state.
         from: ScheduleState,
-        /// Novo estado.
+        /// New state.
         to: ScheduleState,
     },
-    /// Ocorrência de schedule processada.
+    /// Schedule occurrence processed.
     ScheduleFired {
-        /// Chave única da ocorrência.
+        /// Unique key of the occurrence.
         occurrence: crate::model::OccurrenceKey,
-        /// Resultado do processamento.
+        /// Processing result.
         outcome: ScheduleOutcome,
     },
 }
 
 impl EventPayload {
-    /// Retorna o tipo estável do payload.
+    /// Returns the stable type of the payload.
     pub const fn kind(&self) -> EventKind {
         match self {
             Self::BotCreated { .. } => EventKind::BotCreated,
@@ -333,7 +333,7 @@ impl EventPayload {
         }
     }
 
-    /// Retorna o tipo da ação, exclusivamente para eventos de aprovação.
+    /// Returns the action type, exclusively for approval events.
     pub fn approval_action(&self) -> Option<Action> {
         match self {
             Self::ApprovalRequested { action, .. } => Some(*action),
@@ -342,17 +342,17 @@ impl EventPayload {
     }
 }
 
-/// Resultado do processamento de uma ocorrência de schedule.
+/// Result of processing a schedule occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleOutcome {
-    /// Um run deve ser criado para a ocorrência.
+    /// A run must be created for the occurrence.
     Fire,
-    /// A ocorrência foi perdida e ignorada.
+    /// The occurrence was missed and ignored.
     Skip,
 }
 
-/// Helper para testes e adaptadores construírem metadados sem IDs globais.
+/// Helper for tests and adapters to build metadata without global IDs.
 pub fn event_meta(
     event_id: EventId,
     occurred_at: Timestamp,
@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn todos_os_payloads_fazem_roundtrip_json() {
+    fn all_payloads_roundtrip_json() {
         let bot: BotId = id(1);
         let run: RunId = id(2);
         let attempt: AttemptId = id(3);
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_do_evento_nao_vaza_payload_externo() {
+    fn event_debug_does_not_leak_external_payload() {
         let payload = ActionPayload::Push {
             workspace: "/workspace/private".into(),
             remote: "origin".into(),

@@ -1,15 +1,15 @@
-//! Esqueleto do protocolo de plugins subprocess JSONL
+//! Skeleton of the subprocess JSONL plugin protocol
 //! (docs/engineering/foundation.md §9: manifesto, `describe`,
-//! `handle_event`, timeout e limite de saída — tudo em fase futura).
+//! `handle_event`, timeout and output limit — all in a future phase).
 
 use serde::{Deserialize, Serialize};
 
-/// Manifesto placeholder de um plugin (`sheeps-plugin.toml`).
+/// Placeholder manifest of a plugin (`sheeps-plugin.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginManifest {
-    /// Nome único do plugin.
+    /// Unique plugin name.
     pub name: String,
-    /// Versão do protocolo JSONL stdin/stdout.
+    /// Version of the JSONL stdin/stdout protocol.
     pub protocol_version: u32,
 }
 
@@ -20,7 +20,7 @@ mod tests {
     #[test]
     fn manifesto_faz_parse_de_toml() {
         let manifest: PluginManifest =
-            toml::from_str("name = \"eco\"\nprotocol_version = 1\n").expect("manifesto válido");
+            toml::from_str("name = \"eco\"\nprotocol_version = 1\n").expect("valid manifest");
         assert_eq!(manifest.name, "eco");
         assert_eq!(manifest.protocol_version, 1);
     }

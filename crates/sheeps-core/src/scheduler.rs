@@ -1,10 +1,10 @@
-//! Scheduler placeholder — cron, fila durável e rotinas sem sobreposição
-//! chegam junto com o store (docs/architecture/target.md §7).
+//! Scheduler placeholder — cron, durable queue and routines without overlap
+//! arrive together with the store (docs/architecture/target.md §7).
 
-/// Limites de concorrência do coordenador.
+/// Coordinator concurrency limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchedulerLimits {
-    /// Máximo de bots concorrentes (default do doc de fundação: 8).
+    /// Maximum concurrent bots (foundation doc default: 8).
     pub max_concurrent_bots: usize,
 }
 
@@ -21,7 +21,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limite_default_e_oito_bots() {
+    fn default_limit_is_eight_bots() {
         assert_eq!(SchedulerLimits::default().max_concurrent_bots, 8);
     }
 }

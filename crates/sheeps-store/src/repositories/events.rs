@@ -73,7 +73,7 @@ fn duplicate_seq(
     if let Some((seq, kind, hash)) = existing {
         if kind != expected_kind || hash != expected_hash {
             return Err(StoreError::Conflict(
-                "evento duplicado com conteúdo diferente".to_owned(),
+                "duplicate event with different content".to_owned(),
             ));
         }
         return Ok(Some(seq));
@@ -93,14 +93,12 @@ pub(crate) fn insert_event(
     validate_optional_text(input.core_instance_id.as_deref(), "core_instance_id", 256)?;
     if input.core_seq.is_some() != input.core_instance_id.is_some() {
         return Err(StoreError::InvalidValue(
-            "core_instance_id e core_seq devem aparecer juntos".to_owned(),
+            "core_instance_id and core_seq must appear together".to_owned(),
         ));
     }
     if let Some(seq) = input.core_seq {
         if seq < 0 {
-            return Err(StoreError::InvalidValue(
-                "core_seq deve ser >= 0".to_owned(),
-            ));
+            return Err(StoreError::InvalidValue("core_seq must be >= 0".to_owned()));
         }
     }
 
@@ -165,7 +163,7 @@ pub(crate) fn insert_event(
         let attempt_run_id = parse_run_id(&attempt_run_id)?;
         if run_id.is_some_and(|run_id| run_id != attempt_run_id) {
             return Err(StoreError::Conflict(
-                "attempt não pertence ao run do evento".to_owned(),
+                "attempt does not belong to the event's run".to_owned(),
             ));
         }
         run_id = Some(attempt_run_id);
@@ -218,7 +216,7 @@ pub(crate) fn timeline(
     let after_seq = page.after_seq.unwrap_or(0);
     if after_seq < 0 {
         return Err(StoreError::InvalidValue(
-            "after_seq deve ser >= 0".to_owned(),
+            "after_seq must be >= 0".to_owned(),
         ));
     }
     let mut statement = connection.prepare(
@@ -296,7 +294,7 @@ pub(crate) fn insert_audit(
     if let Some((seq, existing_hash)) = existing {
         if existing_hash != hash.as_str() {
             return Err(StoreError::Conflict(
-                "auditoria duplicada com hash diferente".to_owned(),
+                "duplicate audit with different hash".to_owned(),
             ));
         }
         return Ok(seq);
@@ -354,7 +352,7 @@ impl Store {
         if let Some(outbox) = &command.outbox {
             if !outcome.inserted {
                 return Err(StoreError::Conflict(
-                    "evento duplicado não pode gerar nova outbox".to_owned(),
+                    "duplicate event cannot generate a new outbox entry".to_owned(),
                 ));
             }
             let outbox_id = crate::outbox::insert_draft(

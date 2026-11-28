@@ -46,7 +46,7 @@ fn insert_lease(
     crate::validation::validate_timestamp(lease.expires_at_ms, "expires_at_ms")?;
     if lease.expires_at_ms <= lease.acquired_at_ms {
         return Err(StoreError::InvalidValue(
-            "lease deve expirar no futuro".to_owned(),
+            "lease must expire in the future".to_owned(),
         ));
     }
     if lease.fencing_token == 0 || lease.fencing_token > i64::MAX as u64 {
@@ -67,7 +67,7 @@ fn insert_lease(
     .is_some()
     {
         return Err(StoreError::Conflict(
-            "recurso já tem lease ativo".to_owned(),
+            "resource already has an active lease".to_owned(),
         ));
     }
     let max_token: i64 = transaction.query_row(
@@ -78,7 +78,7 @@ fn insert_lease(
     )?;
     if lease.fencing_token <= max_token as u64 {
         return Err(StoreError::InvariantViolation(
-            "fencing_token deve aumentar".to_owned(),
+            "fencing_token must increase".to_owned(),
         ));
     }
     transaction.execute(
@@ -127,15 +127,15 @@ impl Store {
         let current = require_row(current, "lease")?;
         if current.owner != command.owner {
             return Err(StoreError::Conflict(
-                "owner não pode liberar lease".to_owned(),
+                "owner cannot release the lease".to_owned(),
             ));
         }
         if current.released_at_ms.is_some() {
-            return Err(StoreError::Conflict("lease já liberado".to_owned()));
+            return Err(StoreError::Conflict("lease already released".to_owned()));
         }
         if command.released_at_ms < current.acquired_at_ms {
             return Err(StoreError::InvalidValue(
-                "liberação anterior à aquisição".to_owned(),
+                "release earlier than acquisition".to_owned(),
             ));
         }
         transaction.execute(

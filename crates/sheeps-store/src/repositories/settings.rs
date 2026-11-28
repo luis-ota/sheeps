@@ -40,7 +40,7 @@ impl Store {
         if let Some(current) = get_setting(&transaction, &setting.key)? {
             if setting.updated_at_ms < current.updated_at_ms {
                 return Err(StoreError::InvalidValue(
-                    "setting volta no tempo".to_owned(),
+                    "setting goes back in time".to_owned(),
                 ));
             }
         }

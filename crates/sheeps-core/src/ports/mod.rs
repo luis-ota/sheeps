@@ -1,4 +1,4 @@
-//! Portas de domínio: adaptadores ficam fora deste crate.
+//! Domain ports: adapters live outside this crate.
 
 pub mod clock;
 pub mod ids;

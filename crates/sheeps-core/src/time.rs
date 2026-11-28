@@ -1,11 +1,11 @@
-//! Tempo lógico do domínio, sempre em milissegundos desde Unix epoch.
+//! Logical domain time, always in milliseconds since the Unix epoch.
 
 use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Instante em milissegundos desde Unix epoch.
+/// Instant in milliseconds since the Unix epoch.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -13,17 +13,17 @@ use serde::{Deserialize, Serialize};
 pub struct Timestamp(u64);
 
 impl Timestamp {
-    /// Cria um instante a partir de milissegundos.
+    /// Creates an instant from milliseconds.
     pub const fn from_millis(value: u64) -> Self {
         Self(value)
     }
 
-    /// Retorna os milissegundos desde Unix epoch.
+    /// Returns the milliseconds since the Unix epoch.
     pub const fn as_millis(self) -> u64 {
         self.0
     }
 
-    /// Soma milissegundos sem overflow silencioso.
+    /// Adds milliseconds without silent overflow.
     pub const fn checked_add(self, millis: u64) -> Option<Self> {
         match self.0.checked_add(millis) {
             Some(value) => Some(Self(value)),
@@ -31,7 +31,7 @@ impl Timestamp {
         }
     }
 
-    /// Diferença em milissegundos, quando `other` não é posterior.
+    /// Difference in milliseconds, when `other` is not later.
     pub const fn duration_since(self, other: Self) -> Option<u64> {
         self.0.checked_sub(other.0)
     }
@@ -48,7 +48,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timestamp_serializa_como_inteiro() {
+    fn timestamp_serializes_as_integer() {
         let value = Timestamp::from_millis(1_700_000_000_123);
         assert_eq!(serde_json::to_string(&value).unwrap(), "1700000000123");
         assert_eq!(
@@ -58,7 +58,7 @@ mod tests {
     }
 
     #[test]
-    fn operacoes_de_tempo_nao_fazem_overflow() {
+    fn time_operations_do_not_overflow() {
         let value = Timestamp::from_millis(10);
         assert_eq!(value.checked_add(5), Some(Timestamp::from_millis(15)));
         assert_eq!(value.duration_since(Timestamp::from_millis(4)), Some(6));

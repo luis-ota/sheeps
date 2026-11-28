@@ -1,7 +1,7 @@
-//! Teste de contrato com `hc` real, isolado e opt-in.
+//! Contract test with a real `hc`, isolated and opt-in.
 //!
-//! Execute com `HERDR_CONTRACT_HC=/caminho/hc cargo test -p sheeps-herdr
-//! --test integration_hc -- --ignored`. Nunca usa o estado XDG do usuário.
+//! Run with `HERDR_CONTRACT_HC=/path/hc cargo test -p sheeps-herdr
+//! --test integration_hc -- --ignored`. It never uses the user's XDG state.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort, SUPPORTED_CORE_VERSION, 
 #[tokio::test]
 #[ignore = "exige hc 0.1.22 real via HERDR_CONTRACT_HC"]
 async fn contrato_com_hc_real_isolado() {
-    let hc = std::env::var_os("HERDR_CONTRACT_HC").expect("HERDR_CONTRACT_HC define o hc fixado");
+    let hc = std::env::var_os("HERDR_CONTRACT_HC").expect("HERDR_CONTRACT_HC is required");
     let hc = PathBuf::from(hc);
     let scratch = std::env::temp_dir().join(format!("sheeps-hc-contract-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("criar scratch");
@@ -42,11 +42,11 @@ async fn contrato_com_hc_real_isolado() {
     let client = HerdrClient::new(config);
     let capabilities = HerdrPort::connect(&client)
         .await
-        .expect("hello com hc real");
+        .expect("hello with real hc");
     assert_eq!(capabilities.protocol_generation, 1);
     let minimum = semver::Version::parse(SUPPORTED_CORE_VERSION).unwrap();
     let found = semver::Version::parse(&capabilities.core_version).unwrap();
-    assert!(found >= minimum, "hc real está abaixo da versão fixada");
+    assert!(found >= minimum, "real hc is below the pinned version");
     for method in [
         "hello",
         "terminal.run",
@@ -60,7 +60,7 @@ async fn contrato_com_hc_real_isolado() {
         "terminal.label",
         "events.subscribe",
     ] {
-        assert!(capabilities.supports_method(method), "{method} ausente");
+        assert!(capabilities.supports_method(method), "{method} missing");
     }
     client.close().await;
     let _ = std::fs::remove_dir_all(&scratch);

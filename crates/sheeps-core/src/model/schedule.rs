@@ -1,7 +1,7 @@
-//! Schedule: gatilho manual ou cron com timezone explícita.
+//! Schedule: manual trigger or cron with an explicit timezone.
 //!
-//! Cálculo de cron e ocorrências ficam no scheduler externo; o domínio recebe
-//! `due_at` já calculado e decide apenas semântica do MVP.
+//! Cron calculation and occurrences live in the external scheduler; the domain receives
+//! an already computed `due_at` and only decides the MVP semantics.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,13 +11,13 @@ use crate::ids::{BotId, ScheduleId};
 use crate::model::OccurrenceKey;
 use crate::time::Timestamp;
 
-/// Política para ocorrências perdidas.
+/// Policy for missed occurrences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissedPolicy {
-    /// Registra e ignora ocorrências perdidas.
+    /// Records and ignores missed occurrences.
     Skip,
-    /// Cria no máximo um run para a última ocorrência perdida.
+    /// Creates at most one run for the last missed occurrence.
     RunOnce,
 }
 
@@ -25,24 +25,24 @@ pub enum MissedPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum ScheduleTrigger {
-    /// Criação manual de run.
+    /// Manual run creation.
     Manual,
-    /// Expressão cron e timezone IANA obrigatórias.
+    /// Cron expression and IANA timezone are required.
     Cron(CronSpec),
 }
 
-/// Especificação de cron; parsing fica fora do core.
+/// Cron specification; parsing lives outside the core.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CronSpec {
-    /// Expressão cron.
+    /// Cron expression.
     pub expression: String,
-    /// Timezone IANA explícita.
+    /// Explicit IANA timezone.
     pub timezone: String,
 }
 
 impl CronSpec {
-    /// Valida presença, tamanho e forma básica. Não calcula datas.
+    /// Validates presence, size and basic shape. Does not compute dates.
     pub fn new(expression: impl Into<String>, timezone: impl Into<String>) -> DomainResult<Self> {
         let expression = expression.into();
         let timezone = timezone.into();
@@ -67,18 +67,18 @@ impl CronSpec {
     }
 }
 
-/// Template de tarefa de um schedule.
+/// Task template of a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunTemplate {
-    /// Tarefa a criar.
+    /// Task to create.
     pub task: String,
-    /// Critérios de aceite.
+    /// Acceptance criteria.
     pub acceptance_criteria: Vec<String>,
 }
 
 impl RunTemplate {
-    /// Valida o template.
+    /// Validates the template.
     pub fn new(task: String, acceptance_criteria: Vec<String>) -> DomainResult<Self> {
         crate::model::run::Run::validate_task(&task, &acceptance_criteria)?;
         Ok(Self {
@@ -87,25 +87,25 @@ impl RunTemplate {
         })
     }
 
-    /// Valida um registro reidratado.
+    /// Validates a rehydrated record.
     pub fn validate(&self) -> DomainResult<()> {
         crate::model::run::Run::validate_task(&self.task, &self.acceptance_criteria)
     }
 }
 
-/// Estado do schedule.
+/// Schedule state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleState {
-    /// Pode disparar.
+    /// May fire.
     Enabled,
-    /// Não dispara, mas pode voltar.
+    /// Does not fire, but can come back.
     Paused,
-    /// Estado terminal.
+    /// Terminal state.
     Archived,
 }
 
-/// Gatilho recorrente ou eventual de runs.
+/// Recurring or occasional trigger of runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
@@ -113,26 +113,26 @@ pub struct Schedule {
     pub id: ScheduleId,
     /// Bot dono.
     pub bot_id: BotId,
-    /// Nome.
+    /// Name.
     pub name: String,
     /// Gatilho.
     pub trigger: ScheduleTrigger,
-    /// Template do run.
+    /// Run template.
     pub task_template: RunTemplate,
-    /// Política de ocorrências perdidas.
+    /// Policy for missed occurrences.
     pub missed_policy: MissedPolicy,
-    /// Estado.
+    /// State.
     pub state: ScheduleState,
-    /// Próxima ocorrência calculada externamente.
+    /// Next occurrence calculated externally.
     pub next_fire_at: Option<Timestamp>,
-    /// Última ocorrência registrada.
+    /// Last recorded occurrence.
     pub last_fired_at: Option<Timestamp>,
-    /// Criação.
+    /// Creation.
     pub created_at: Timestamp,
 }
 
 impl Schedule {
-    /// Cria um schedule habilitado.
+    /// Creates an enabled schedule.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: ScheduleId,
@@ -175,7 +175,7 @@ impl Schedule {
         Ok((schedule, event))
     }
 
-    /// Valida um schedule reidratado.
+    /// Validates a rehydrated schedule.
     pub fn validate(&self) -> DomainResult<()> {
         crate::model::validate_nonempty("schedule_name", &self.name, 256)?;
         self.task_template.validate()?;
@@ -190,7 +190,7 @@ impl Schedule {
         Ok(())
     }
 
-    /// Verifica se pode processar uma ocorrência e qual seria o resultado.
+    /// Checks whether an occurrence can be processed and what the result would be.
     pub fn plan_occurrence(
         &self,
         occurrence: OccurrenceKey,
@@ -221,7 +221,7 @@ impl Schedule {
         })
     }
 
-    /// Registra uma ocorrência processada e emite o fato correspondente.
+    /// Records a processed occurrence and emits the corresponding fact.
     pub fn record_occurrence(
         &mut self,
         occurrence: OccurrenceKey,
@@ -257,17 +257,17 @@ impl Schedule {
         ))
     }
 
-    /// Pausa o schedule.
+    /// Pauses the schedule.
     pub fn pause(&mut self, meta: EventMeta) -> DomainResult<Option<DomainEvent>> {
         self.change_state(ScheduleState::Paused, meta)
     }
 
-    /// Reativa um schedule pausado.
+    /// Reactivates a paused schedule.
     pub fn resume(&mut self, meta: EventMeta) -> DomainResult<Option<DomainEvent>> {
         self.change_state(ScheduleState::Enabled, meta)
     }
 
-    /// Arquiva de forma terminal.
+    /// Archives terminally.
     pub fn archive(&mut self, meta: EventMeta) -> DomainResult<Option<DomainEvent>> {
         self.change_state(ScheduleState::Archived, meta)
     }
@@ -298,17 +298,17 @@ impl Schedule {
     }
 }
 
-/// Gatilho de criação de um run, usado também em eventos.
+/// Trigger that creates a run, also used in events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum RunTrigger {
     /// Comando manual.
     Manual,
-    /// Ocorrência de schedule.
+    /// Schedule occurrence.
     Schedule {
-        /// Schedule que gerou o run.
+        /// Schedule that generated the run.
         schedule_id: ScheduleId,
-        /// Ocorrência que gerou o run.
+        /// Occurrence that generated the run.
         scheduled_for: Timestamp,
     },
 }
@@ -323,9 +323,9 @@ mod tests {
         Schedule::new(
             ScheduleId::from(Ulid::from_parts(1, 1)),
             BotId::from(Ulid::from_parts(1, 2)),
-            "rotina".into(),
+            "routine".into(),
             ScheduleTrigger::Cron(CronSpec::new("0 9 * * *", "America/Sao_Paulo").unwrap()),
-            RunTemplate::new("Tarefa da rotina".into(), vec!["Critério".into()]).unwrap(),
+            RunTemplate::new("Routine task".into(), vec!["Criterion".into()]).unwrap(),
             MissedPolicy::Skip,
             None,
             Timestamp::from_millis(1),
@@ -351,14 +351,14 @@ mod tests {
     }
 
     #[test]
-    fn cron_sem_timezone_e_rejeitado() {
+    fn cron_without_timezone_is_rejected() {
         assert!(CronSpec::new("0 9 * * *", "").is_err());
         assert!(CronSpec::new("", "America/Sao_Paulo").is_err());
         assert!(CronSpec::new("0 9 * * *", "America/Sao Paulo").is_err());
     }
 
     #[test]
-    fn schedule_pausado_nao_dispara_e_arquivado_e_terminal() {
+    fn paused_schedule_does_not_fire_and_archived_is_terminal() {
         let mut value = cron();
         let key = occurrence(&value, 10);
         assert_eq!(
@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn schedule_nao_sobrepoe_run_ativo_ou_ocorrencia() {
+    fn schedule_does_not_overlap_active_run_or_occurrence() {
         let value = cron();
         let key = occurrence(&value, 10);
         assert_eq!(
@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn mesma_ocorrencia_nao_cria_dois_runs() {
+    fn same_occurrence_does_not_create_two_runs() {
         let mut value = cron();
         let key = occurrence(&value, 10);
         value

@@ -1,9 +1,9 @@
-//! Persistência local durável do Sheeps em SQLite WAL.
+//! Sheeps' durable local persistence in SQLite WAL.
 //!
-//! O [`Store`] é o único writer de um rebanho e mantém um lock de processo. O
-//! [`ReaderStore`] abre conexões read-only curtas e nunca migra. Toda mutação
-//! composta (estado + evento + outbox) usa `BEGIN IMMEDIATE`; efeitos externos
-//! acontecem fora da transação e são confirmados por recibos duráveis.
+//! The [`Store`] is the only writer of a herd and holds a process lock. The
+//! [`ReaderStore`] opens short read-only connections and never migrates. Every mutation
+//! composite (state + event + outbox) uses `BEGIN IMMEDIATE`; external effects
+//! happen outside the transaction and are confirmed by durable receipts.
 
 pub mod account_model;
 pub mod accounting;
@@ -34,7 +34,7 @@ pub use reader::{ReaderStore, probe, with_reader};
 pub use validation::Sha256Hash;
 pub use writer::Store;
 
-/// Versão do SQLite efetivamente embutido no binário.
+/// SQLite version actually embedded in the binary.
 pub fn sqlite_bundled_version() -> &'static str {
     rusqlite::version()
 }
@@ -49,7 +49,7 @@ mod tests {
     }
 
     #[test]
-    fn caminho_vazio_e_rejeitado() {
+    fn empty_path_is_rejected() {
         assert!(matches!(Store::open(""), Err(StoreError::InvalidPath(_))));
     }
 }

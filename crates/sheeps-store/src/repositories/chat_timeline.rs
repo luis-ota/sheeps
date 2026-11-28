@@ -1,4 +1,4 @@
-//! Timeline: mensagens tipadas, partes e eventos de replay.
+//! Timeline: typed messages, parts and replay events.
 
 use sheeps_core::chat::{ChatEventId, MessageId, Origin, SessionId, TurnId};
 use sheeps_core::time::Timestamp;

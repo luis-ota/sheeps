@@ -1,4 +1,4 @@
-//! Serviço transacional do domínio: load-modify-save + eventos em uma transação.
+//! Transactional domain service: load-modify-save + events in one transaction.
 
 use crate::error::{ConflictCode, DomainError, DomainResult};
 use crate::events::{DomainEvent, EventMeta, EventPayload};
@@ -11,21 +11,21 @@ use crate::model::run::{NewRun, Run, RunState};
 use crate::ports::{Clock, IdGenerator, RuntimeObservation, StorePort, TerminalRef};
 use crate::time::Timestamp;
 
-/// Composição de relógio e gerador de IDs injetados pelo binário.
+/// Composition of clock and ID generator injected by the binary.
 pub struct DomainService<'a> {
-    /// Relógio lógico/real.
+    /// Logical/real clock.
     clock: &'a dyn Clock,
-    /// Gerador centralizado de IDs.
+    /// Centralized ID generator.
     ids: &'a mut dyn IdGenerator,
 }
 
 impl<'a> DomainService<'a> {
-    /// Cria o serviço.
+    /// Creates the service.
     pub fn new(clock: &'a dyn Clock, ids: &'a mut dyn IdGenerator) -> Self {
         Self { clock, ids }
     }
 
-    /// Cria um run idempotente; a mesma chave/spec retorna o mesmo run.
+    /// Creates an idempotent run; the same key/spec returns the same run.
     pub fn create_run(
         &mut self,
         store: &mut dyn StorePort,
@@ -85,7 +85,7 @@ impl<'a> DomainService<'a> {
         Ok(RunCreation::Created(run))
     }
 
-    /// Aplica pre-flight aprovado e deixa o run pronto para attempt.
+    /// Applies approved pre-flight and leaves the run ready for an attempt.
     pub fn prepare_run(&mut self, store: &mut dyn StorePort, run_id: RunId) -> DomainResult<()> {
         let now = self.clock.now();
         let correlation_id = self.ids.correlation_id()?;
@@ -131,8 +131,8 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
-    /// Cria o attempt único do run. O binding e o início são confirmados
-    /// depois, quando o runtime já devolveu um terminal.
+    /// Creates the run's single attempt. Binding and start are confirmed
+    /// later, once the runtime has returned a terminal.
     pub fn create_attempt(
         &mut self,
         store: &mut dyn StorePort,
@@ -146,7 +146,7 @@ impl<'a> DomainService<'a> {
         run.validate()?;
         if run.current_attempt_id.is_some() || run.state != RunState::Starting {
             return Err(DomainError::invariant(
-                "MVP cria um attempt apenas com run Starting",
+                "the MVP creates an attempt only with a Starting run",
             ));
         }
         let attempt_id = self.ids.attempt_id()?;
@@ -156,7 +156,7 @@ impl<'a> DomainService<'a> {
         Ok(attempt)
     }
 
-    /// Vincula o terminal e confirma `Starting -> Running` em uma transação.
+    /// Binds the terminal and confirms `Starting -> Running` in one transaction.
     pub fn confirm_attempt_start(
         &mut self,
         store: &mut dyn StorePort,
@@ -174,7 +174,7 @@ impl<'a> DomainService<'a> {
             .load_attempt(attempt_id)?
             .ok_or_else(|| DomainError::not_found("attempt", attempt_id))?;
         if attempt.run_id != run.id {
-            return Err(DomainError::invariant("attempt pertence a outro run"));
+            return Err(DomainError::invariant("attempt belongs to another run"));
         }
         run.validate()?;
         attempt.bind_terminal(terminal)?;
@@ -200,7 +200,7 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
-    /// Aplica uma observação autoritativa do runtime fora da transação.
+    /// Applies an authoritative runtime observation outside the transaction.
     pub fn apply_runtime_observation(
         &mut self,
         store: &mut dyn StorePort,
@@ -231,7 +231,7 @@ impl<'a> DomainService<'a> {
         Ok(disposition)
     }
 
-    /// Cria a aprovação e move `Running -> WaitingApproval` atomicamente.
+    /// Creates the approval and moves `Running -> WaitingApproval` atomically.
     pub fn request_approval(
         &mut self,
         store: &mut dyn StorePort,
@@ -250,7 +250,7 @@ impl<'a> DomainService<'a> {
         run.validate()?;
         let attempt_id = run
             .current_attempt_id
-            .ok_or_else(|| DomainError::invariant("run em execução sem attempt"))?;
+            .ok_or_else(|| DomainError::invariant("running run without attempt"))?;
         let approval_id = self.ids.approval_id()?;
         let request = ApprovalRequest {
             run_id: run.id,
@@ -279,7 +279,7 @@ impl<'a> DomainService<'a> {
         Ok(approval)
     }
 
-    /// Registra decisão humana e resolve o estado do run.
+    /// Records the human decision and resolves the run state.
     pub fn decide_approval(
         &mut self,
         store: &mut dyn StorePort,
@@ -325,7 +325,7 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
-    /// Consome a aprovação antes da ação externa; a transação garante o fato.
+    /// Consumes the approval before the external action; the transaction guarantees the fact.
     pub fn consume_approval(
         &mut self,
         store: &mut dyn StorePort,
@@ -353,7 +353,7 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
-    /// Finaliza um attempt com motivo estruturado.
+    /// Ends an attempt with a structured reason.
     pub fn finish_attempt(
         &mut self,
         store: &mut dyn StorePort,
@@ -371,7 +371,7 @@ impl<'a> DomainService<'a> {
             .load_attempt(attempt_id)?
             .ok_or_else(|| DomainError::not_found("attempt", attempt_id))?;
         if attempt.run_id != run.id {
-            return Err(DomainError::invariant("attempt pertence a outro run"));
+            return Err(DomainError::invariant("attempt belongs to another run"));
         }
         attempt.validate()?;
         let event_id = self.ids.event_id()?;
@@ -389,7 +389,7 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
-    /// Finaliza um run ativo como falha terminal.
+    /// Ends an active run as a terminal failure.
     ///
     /// Used when the runtime cannot start the attempt after the run was
     /// persisted, so the bot is not blocked by a non-terminal run. The attempt
@@ -422,7 +422,7 @@ impl<'a> DomainService<'a> {
         Ok(())
     }
 
-    /// Observa o runtime a partir de um terminal já vinculado.
+    /// Observes the runtime from an already bound terminal.
     pub fn observe_runtime(
         &mut self,
         runtime: &dyn crate::ports::RuntimePort,
@@ -432,33 +432,33 @@ impl<'a> DomainService<'a> {
     }
 }
 
-/// Resultado de criação idempotente de run.
+/// Result of idempotent run creation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunCreation {
-    /// Novo run criado nesta operação.
+    /// New run created in this operation.
     Created(Run),
-    /// Run já existente com a mesma chave e spec.
+    /// Run already existing with the same key and spec.
     Existing(Run),
 }
 
 impl RunCreation {
-    /// Retorna o run, criado ou existente.
+    /// Returns the run, created or existing.
     pub fn into_run(self) -> Run {
         match self {
             Self::Created(run) | Self::Existing(run) => run,
         }
     }
 
-    /// Retorna se foi criado agora.
+    /// Returns whether it was created just now.
     pub const fn is_new(&self) -> bool {
         matches!(self, Self::Created(_))
     }
 }
 
-/// Estado inicial do attempt após criação.
+/// Initial attempt state after creation.
 pub const INITIAL_ATTEMPT_STATE: AttemptState = AttemptState::Starting;
 
-/// Instante inicial conveniente para testes e CLI que não tem relógio.
+/// Convenient initial instant for tests and CLI that have no clock.
 pub const EPOCH: Timestamp = Timestamp::from_millis(0);
 
 #[cfg(test)]
@@ -489,7 +489,7 @@ mod tests {
             bot_id(),
             "helper".into(),
             crate::model::HumanId::new("user-1").unwrap(),
-            "Instruções".into(),
+            "Instructions".into(),
             crate::model::ProviderConfig::new(
                 "generic".into(),
                 vec!["provider".into()],
@@ -509,13 +509,13 @@ mod tests {
         NewRun {
             idempotency_key: IdempotencyKey::new(key).unwrap(),
             trigger: RunTrigger::Manual,
-            task: "Tarefa".into(),
-            acceptance_criteria: vec!["Critério".into()],
+            task: "Task".into(),
+            acceptance_criteria: vec!["Criterion".into()],
         }
     }
 
     #[test]
-    fn cria_run_uma_vez_e_reusa_a_mesma_chave() {
+    fn creates_run_once_and_reuses_same_key() {
         let clock = FixedClock::new(Timestamp::from_millis(10));
         let mut ids = SequentialIdGenerator::new();
         let mut store = store();
@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn chave_com_spec_diferente_e_run_ativo_conflitam() {
+    fn key_with_different_spec_and_active_run_conflict() {
         let clock = FixedClock::new(Timestamp::from_millis(10));
         let mut ids = SequentialIdGenerator::new();
         let mut store = store();
@@ -547,7 +547,7 @@ mod tests {
                     &mut store,
                     bot_id(),
                     NewRun {
-                        task: "Outra tarefa".into(),
+                        task: "Other task".into(),
                         ..new_run("key-1")
                     },
                 )
@@ -564,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn transacao_abortada_nao_persiste_nada() {
+    fn aborted_transaction_persists_nothing() {
         let mut store = store();
         insert_bot(&store);
         let bot = store.load_bot(bot_id()).unwrap().unwrap();
@@ -585,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn observacao_de_runtime_e_aprovacao_segue_fluxo_happy_path() {
+    fn runtime_observation_and_approval_follow_happy_path() {
         let clock = FixedClock::new(Timestamp::from_millis(10));
         let mut ids = SequentialIdGenerator::new();
         let mut store = store();
@@ -654,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn bot_arquivado_nao_recebe_novo_run() {
+    fn archived_bot_does_not_receive_new_run() {
         let clock = FixedClock::new(Timestamp::from_millis(10));
         let mut ids = SequentialIdGenerator::new();
         let mut store = store();
@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn run_criado_registra_hash_e_nao_a_tarefa() {
+    fn created_run_records_hash_and_not_the_task() {
         let clock = FixedClock::new(Timestamp::from_millis(10));
         let mut ids = SequentialIdGenerator::new();
         let mut store = store();
@@ -691,8 +691,8 @@ mod tests {
         let events = store.events();
         assert_eq!(events.len(), 1);
         let encoded = serde_json::to_string(&events[0]).unwrap();
-        assert!(!encoded.contains("Tarefa"));
-        assert!(!encoded.contains("Critério"));
+        assert!(!encoded.contains("Task"));
+        assert!(!encoded.contains("Criterion"));
         assert!(encoded.contains("spec_hash"));
         assert!(matches!(
             created.into_run().trigger,

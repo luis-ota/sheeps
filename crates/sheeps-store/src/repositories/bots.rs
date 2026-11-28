@@ -71,7 +71,7 @@ pub(crate) fn insert_bot_version(
 ) -> Result<BotVersionRecord, StoreError> {
     validate_timestamp(version.created_at_ms, "created_at_ms")?;
     if version.version == 0 {
-        return Err(StoreError::InvalidValue("version deve ser > 0".to_owned()));
+        return Err(StoreError::InvalidValue("version must be > 0".to_owned()));
     }
     connection.execute(
         "INSERT INTO bot_versions(bot_id, version, spec_json, spec_hash,

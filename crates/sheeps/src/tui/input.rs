@@ -1,7 +1,7 @@
-//! Normalização de gestos e hit-testing.
+//! Gesture normalization and hit-testing.
 //!
-//! Crossterm 0.29 não entrega `DoubleClick`. O normalizador atrasa o clique
-//! simples, compara o identificador estável do alvo e cancela o gesto em drag.
+//! Crossterm 0.29 does not deliver `DoubleClick`. The normalizer delays the simple click,
+//! compares the stable identifier of the target and cancels the gesture on drag.
 
 use std::time::{Duration, Instant};
 
@@ -74,7 +74,7 @@ pub struct HitMap {
 }
 
 impl HitMap {
-    /// As áreas são registradas do fundo para a frente e publicadas de uma vez.
+    /// Areas are registered from back to front and published at once.
     pub fn publish(&mut self, areas: Vec<HitArea>) {
         self.generation = self.generation.wrapping_add(1);
         self.areas = areas;
@@ -90,8 +90,8 @@ impl HitMap {
     }
 
     pub fn hit(&self, position: Position) -> Option<&HitArea> {
-        // Overlays ficam acima de tudo; entre iguais vale o último publicado
-        // (o desenho publica do fundo para a frente).
+        // Overlays sit above everything; among equals the last published wins
+        // (drawing publishes from back to front).
         self.areas
             .iter()
             .rev()
@@ -199,8 +199,8 @@ impl GestureNormalizer {
         let target = hits.target_at(position).cloned();
         match mouse.kind {
             MouseEventKind::Moved => {
-                // Caminho mais frequente do mouse (1003h manda cada movimento):
-                // não clona o alvo nem pede redraw se o hit continua o mesmo.
+                // Most frequent mouse path (1003h sends every movement):
+                // does not clone the target nor request a redraw if the hit stays the same.
                 let changed = target.as_ref() != self.hover.as_ref();
                 if changed {
                     self.hover = target;
@@ -268,8 +268,8 @@ impl GestureNormalizer {
     }
 }
 
-/// Converte uma tecla em sequência de bytes para o CLI anexado.
-/// `None` significa que a TUI deve tratar a tecla; nunca engolir `Esc`/`q`.
+/// Converts a key into a byte sequence for the attached CLI.
+/// `None` means the TUI must handle the key; never swallow `Esc`/`q`.
 pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
     use crossterm::event::{KeyCode, KeyModifiers};
     let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
@@ -356,9 +356,9 @@ pub fn key_to_bytes(event: KeyEvent) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Só encaminha ao CLI anexado o que ele pediu no modo de mouse do VT.
-/// Sem isso, movimento de mouse era ecoado (e reprocessado pelo parser) mesmo
-/// quando o CLI não tinha pedido eventos de mouse.
+/// Forwards to the attached CLI only what it requested in the VT mouse mode.
+/// Without this, mouse movement was echoed (and reprocessed by the parser) even
+/// when the CLI had not requested mouse events.
 pub fn mouse_mode_allows(mode: vt100::MouseProtocolMode, kind: MouseEventKind) -> bool {
     use vt100::MouseProtocolMode;
     match mode {
@@ -385,8 +385,8 @@ pub fn mouse_mode_allows(mode: vt100::MouseProtocolMode, kind: MouseEventKind) -
     }
 }
 
-/// Mouse forwarding simples em SGR 1006. O adaptador futuro deve verificar o
-/// modo solicitado pelo CLI antes de habilitar este caminho.
+/// Simple mouse forwarding in SGR 1006. The future adapter must check the
+/// mode requested by the CLI before enabling this path.
 pub fn mouse_to_bytes(event: MouseEvent, origin: Position) -> Vec<u8> {
     let x = event.column.saturating_sub(origin.x).saturating_add(1);
     let y = event.row.saturating_sub(origin.y).saturating_add(1);
@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn mouse_so_e_encaminhado_no_modo_pedido_pelo_cli() {
+    fn mouse_is_only_forwarded_in_the_mode_requested_by_the_cli() {
         use vt100::MouseProtocolMode;
 
         assert!(!mouse_mode_allows(

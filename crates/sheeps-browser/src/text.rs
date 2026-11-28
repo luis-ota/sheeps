@@ -191,8 +191,8 @@ mod tests {
 
     #[test]
     fn truncates_on_a_character_boundary() {
-        let clean = sanitize_text("ação", 1);
-        assert_eq!(clean.text, "a");
+        let clean = sanitize_text("naïve", 1);
+        assert_eq!(clean.text, "n");
         assert!(clean.truncated);
         assert_eq!(clean.bytes, 1);
     }

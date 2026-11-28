@@ -209,6 +209,6 @@ mod tests {
             Some("\"deploy\" AND \"edge\"".to_owned())
         );
         assert_eq!(fts_query("  ***  "), None);
-        assert_eq!(fts_query("ação"), Some("\"ação\"".to_owned()));
+        assert_eq!(fts_query("naïve"), Some("\"naïve\"".to_owned()));
     }
 }

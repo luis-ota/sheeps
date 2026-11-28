@@ -1,4 +1,4 @@
-//! Reducer puro do cache observado.
+//! Pure reducer of the observed cache.
 
 use std::collections::BTreeMap;
 
@@ -6,18 +6,18 @@ use crate::error::HerdrError;
 use crate::events::{EventEnvelope, HerdrEvent, TerminalLoss, apply_loss};
 use crate::model::{EventFilter, TerminalRecord, TerminalRef};
 
-/// Resultado da aplicação de um evento.
+/// Result of applying an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApplyOutcome {
-    /// O cache mudou.
+    /// The cache changed.
     Changed,
-    /// O evento é válido, mas não altera a vista filtrada.
+    /// The event is valid but does not change the filtered view.
     Unchanged,
-    /// Evento desconhecido foi ignorado de forma forward-compatible.
+    /// Unknown event was ignored in a forward-compatible way.
     IgnoredUnknown,
 }
 
-/// Cache observado, reconstruível a partir de snapshots.
+/// Observed cache, rebuildable from snapshots.
 #[derive(Debug, Clone)]
 pub struct ObservedCache {
     core_id: String,
@@ -30,7 +30,7 @@ pub struct ObservedCache {
 }
 
 impl ObservedCache {
-    /// Cria um cache vazio para um Core e filtro.
+    /// Creates an empty cache for a Core and filter.
     pub fn new(core_id: impl Into<String>, filter: EventFilter) -> Self {
         Self {
             core_id: core_id.into(),
@@ -43,37 +43,37 @@ impl ObservedCache {
         }
     }
 
-    /// Época da subscrição atual.
+    /// Current subscription epoch.
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
 
-    /// Última sequência aplicada.
+    /// Last applied sequence.
     pub fn seq(&self) -> Option<u64> {
         self.seq
     }
 
-    /// Se o cache está degradado e exige snapshot novo.
+    /// Whether the cache is degraded and requires a new snapshot.
     pub fn reconciliation_required(&self) -> bool {
         self.reconciliation_required
     }
 
-    /// Motivo da degradação.
+    /// Reason for the degradation.
     pub fn reconciliation_reason(&self) -> Option<&str> {
         self.reconciliation_reason.as_deref()
     }
 
-    /// Terminais atuais na vista filtrada.
+    /// Current terminals in the filtered view.
     pub fn terminals(&self) -> impl Iterator<Item = &TerminalRecord> {
         self.terminals.values()
     }
 
-    /// Busca um terminal pela referência durável.
+    /// Finds a terminal by its durable reference.
     pub fn get(&self, terminal: &TerminalRef) -> Option<&TerminalRecord> {
         self.terminals.get(terminal)
     }
 
-    /// Substitui atomicamente a vista com um snapshot autoritativo.
+    /// Atomically replaces the view with an authoritative snapshot.
     pub fn replace_snapshot(
         &mut self,
         epoch: u64,
@@ -82,14 +82,14 @@ impl ObservedCache {
     ) -> Result<(), HerdrError> {
         if epoch < self.epoch {
             return Err(HerdrError::ReconcileRequired(
-                "snapshot de época regressiva".into(),
+                "snapshot with a regressing epoch".into(),
             ));
         }
         let mut terminals = BTreeMap::new();
         for record in records {
             if record.terminal.core_id != self.core_id {
                 return Err(HerdrError::ReconcileRequired(
-                    "snapshot contém terminal de outro core".into(),
+                    "snapshot contains a terminal from another core".into(),
                 ));
             }
             if self.matches_filter(&record) {
@@ -104,21 +104,21 @@ impl ObservedCache {
         Ok(())
     }
 
-    /// Aplica um evento sequenciado sem preencher lacunas por suposição.
+    /// Applies a sequenced event without filling gaps by assumption.
     pub fn apply(&mut self, envelope: EventEnvelope) -> Result<ApplyOutcome, HerdrError> {
         if self.reconciliation_required {
             return Err(HerdrError::ReconcileRequired(
                 self.reconciliation_reason
                     .clone()
-                    .unwrap_or_else(|| "cache degradado".into()),
+                    .unwrap_or_else(|| "degraded cache".into()),
             ));
         }
         let current = self.seq.ok_or_else(|| {
-            HerdrError::ReconcileRequired("evento recebido antes do snapshot inicial".into())
+            HerdrError::ReconcileRequired("event received before the initial snapshot".into())
         })?;
         if envelope.seq <= current {
             self.degrade(format!(
-                "sequência regressiva ou duplicada: {envelope_seq} <= {current}",
+                "regressing or duplicate sequence: {envelope_seq} <= {current}",
                 envelope_seq = envelope.seq
             ));
             return Err(HerdrError::ReconcileRequired(
@@ -127,7 +127,7 @@ impl ObservedCache {
         }
         if envelope.seq != current + 1 {
             self.degrade(format!(
-                "gap de sequência: esperado {}, recebido {}",
+                "sequence gap: expected {}, received {}",
                 current + 1,
                 envelope.seq
             ));
@@ -137,7 +137,7 @@ impl ObservedCache {
         }
 
         let outcome = self.apply_checked(envelope)?;
-        self.seq = Some(self.seq.expect("seq validado acima") + 1);
+        self.seq = Some(self.seq.expect("seq validated above") + 1);
         Ok(outcome)
     }
 
@@ -156,7 +156,7 @@ impl ObservedCache {
             HerdrEvent::Lost(loss) => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("lost para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired("lost for a terminal outside the cache".into())
                 })?;
                 apply_loss(record, loss, false);
                 Ok(ApplyOutcome::Changed)
@@ -164,7 +164,7 @@ impl ObservedCache {
             HerdrEvent::Keep { keep } => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("keep para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired("keep for a terminal outside the cache".into())
                 })?;
                 record.keep = keep;
                 Ok(ApplyOutcome::Changed)
@@ -172,7 +172,9 @@ impl ObservedCache {
             HerdrEvent::Finished(finish) => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("finished para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired(
+                        "finished for a terminal outside the cache".into(),
+                    )
                 })?;
                 apply_loss(record, TerminalLoss::from(finish), true);
                 Ok(ApplyOutcome::Changed)
@@ -190,7 +192,7 @@ impl ObservedCache {
             } => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("status para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired("status for a terminal outside the cache".into())
                 })?;
                 record.status = status;
                 record.records = records;
@@ -200,7 +202,7 @@ impl ObservedCache {
             HerdrEvent::Turn { turn, .. } => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("turn para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired("turn for a terminal outside the cache".into())
                 })?;
                 record.turn = turn;
                 Ok(ApplyOutcome::Changed)
@@ -208,7 +210,7 @@ impl ObservedCache {
             HerdrEvent::Title { title } => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("title para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired("title for a terminal outside the cache".into())
                 })?;
                 record.title = title;
                 Ok(ApplyOutcome::Changed)
@@ -242,7 +244,7 @@ impl ObservedCache {
             HerdrEvent::Size { cols, rows } => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("size para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired("size for a terminal outside the cache".into())
                 })?;
                 record.cols = cols;
                 record.rows = rows;
@@ -251,7 +253,9 @@ impl ObservedCache {
             HerdrEvent::Foreground { foreground } => {
                 let terminal = Self::require_terminal(&envelope.terminal)?;
                 let record = self.terminals.get_mut(terminal).ok_or_else(|| {
-                    HerdrError::ReconcileRequired("foreground para terminal fora do cache".into())
+                    HerdrError::ReconcileRequired(
+                        "foreground for a terminal outside the cache".into(),
+                    )
                 })?;
                 record.foreground = foreground;
                 Ok(ApplyOutcome::Changed)
@@ -281,7 +285,7 @@ impl ObservedCache {
     fn require_terminal(terminal: &Option<TerminalRef>) -> Result<&TerminalRef, HerdrError> {
         terminal
             .as_ref()
-            .ok_or_else(|| HerdrError::ReconcileRequired("evento sem terminal".into()))
+            .ok_or_else(|| HerdrError::ReconcileRequired("event without terminal".into()))
     }
 
     fn ensure_record_identity(
@@ -291,7 +295,7 @@ impl ObservedCache {
     ) -> Result<(), HerdrError> {
         if envelope_terminal.as_ref() != Some(&record.terminal) {
             return Err(HerdrError::ReconcileRequired(
-                "identidade do registro difere do envelope".into(),
+                "record identity differs from the envelope".into(),
             ));
         }
         Ok(())
@@ -400,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn lost_mantem_vivo_limpa_pid_e_nao_inventa_status() {
+    fn lost_keeps_alive_clears_pid_and_does_not_invent_status() {
         let (mut cache, terminal, seq) = cache_with_record();
         apply(
             &mut cache,
@@ -567,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_rejeita_outro_core_sem_mutar() {
+    fn snapshot_rejects_another_core_without_mutating() {
         let (mut cache, terminal, _) = cache_with_record();
         let mut wrong = record("t2");
         wrong.terminal.core_id = "other".into();

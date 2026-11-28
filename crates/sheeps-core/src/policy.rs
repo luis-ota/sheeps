@@ -1,8 +1,8 @@
-//! Política explícita: permissão antes de autonomia e negação por padrão.
+//! Explicit policy: permission before autonomy and denial by default.
 //!
-//! No MVP todas as ações externas representadas são de alto risco. O core
-//! normaliza o snapshot para sempre exibir aprovação humana, independentemente
-//! de memória, template ou configuração comum.
+//! In the MVP all external actions represented are high risk. The core
+//! normalizes the snapshot so that human approval is always shown, regardless
+//! of memory, template or common configuration.
 
 use std::collections::BTreeSet;
 
@@ -11,28 +11,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{DomainError, DomainResult};
 
-/// Ações sensíveis representadas pelo MVP.
+/// Sensitive actions represented by the MVP.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
-    /// Envio por um conector externo.
+    /// Send through an external connector.
     Send,
-    /// Merge de branches.
+    /// Branch merge.
     Merge,
-    /// Deploy ou rollback.
+    /// Deploy or rollback.
     Deploy,
-    /// Publicação de pacote.
+    /// Package publication.
     Publish,
-    /// Deleção de arquivo/diretório.
+    /// Deletion of a file/directory.
     Delete,
-    /// Push para um remoto.
+    /// Push to a remote.
     Push,
 }
 
 impl Action {
-    /// Ações conhecidas pelo MVP.
+    /// Actions known to the MVP.
     pub const ALL: [Self; 6] = [
         Self::Send,
         Self::Merge,
@@ -42,7 +42,7 @@ impl Action {
         Self::Push,
     ];
 
-    /// Nome estável para eventos, erros e telemetria.
+    /// Stable name for events, errors and telemetry.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Send => "send",
@@ -54,7 +54,7 @@ impl Action {
         }
     }
 
-    /// Ações externas do MVP nunca são liberadas por configuração comum.
+    /// External MVP actions are never released by common configuration.
     pub const fn always_requires_approval(self) -> bool {
         true
     }
@@ -66,22 +66,22 @@ impl std::fmt::Display for Action {
     }
 }
 
-/// Cerca máxima de um bot. Não existe modo irrestrito no MVP.
+/// Maximum fence of a bot. There is no unrestricted mode in the MVP.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Fence {
-    /// Somente leitura.
+    /// Read-only.
     Read,
-    /// Escrita no workspace, sem ações externas.
+    /// Workspace writes, without external actions.
     Write,
-    /// Ações externas continuam sujeitas a aprovação humana.
+    /// External actions remain subject to human approval.
     Act,
 }
 
 impl Fence {
-    /// Nome estável da cerca.
+    /// Stable fence name.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Read => "read",
@@ -91,7 +91,7 @@ impl Fence {
     }
 }
 
-/// Versão imutável de uma política.
+/// Immutable version of a policy.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -99,12 +99,12 @@ impl Fence {
 pub struct PolicyVersion(u64);
 
 impl PolicyVersion {
-    /// Cria uma versão positiva.
+    /// Creates a positive version.
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
-    /// Retorna o número da versão.
+    /// Returns the version number.
     pub const fn as_u64(self) -> u64 {
         self.0
     }
@@ -116,20 +116,20 @@ impl std::fmt::Display for PolicyVersion {
     }
 }
 
-/// Snapshot congelado no run; memória nunca participa desta estrutura.
+/// Snapshot frozen in the run; memory never takes part in this structure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PolicySnapshot {
-    /// Versão da política.
+    /// Policy version.
     pub version: PolicyVersion,
-    /// Cerca do workspace e das capacidades.
+    /// Fence of the workspace and the capabilities.
     pub fence: Fence,
-    /// Ações que sempre exigem aprovação; o MVP normaliza para todas.
+    /// Actions that always require approval; the MVP normalizes to all of them.
     pub always_approve: BTreeSet<Action>,
 }
 
 impl PolicySnapshot {
-    /// Cria um snapshot seguro, completando as aprovações obrigatórias.
+    /// Creates a safe snapshot, filling in the mandatory approvals.
     pub fn new(version: PolicyVersion, fence: Fence, mut always_approve: BTreeSet<Action>) -> Self {
         always_approve.extend(Action::ALL);
         Self {
@@ -139,12 +139,12 @@ impl PolicySnapshot {
         }
     }
 
-    /// Snapshot padrão conservador.
+    /// Conservative default snapshot.
     pub fn conservative() -> Self {
         Self::new(PolicyVersion::new(1), Fence::Act, BTreeSet::new())
     }
 
-    /// Valida um snapshot vindo da persistência.
+    /// Validates a snapshot coming from persistence.
     pub fn validate(&self) -> DomainResult<()> {
         if self.version.as_u64() == 0 {
             return Err(DomainError::invalid_value("policy_version"));
@@ -154,13 +154,13 @@ impl PolicySnapshot {
             .any(|action| !self.always_approve.contains(action))
         {
             return Err(DomainError::invariant(
-                "política não pode remover aprovações obrigatórias",
+                "policy cannot remove mandatory approvals",
             ));
         }
         Ok(())
     }
 
-    /// Decide uma ação conhecida. Ações de alto risco sempre exigem humano.
+    /// Decides a known action. High-risk actions always require a human.
     pub fn decision(&self, action: Action) -> Decision {
         if action.always_requires_approval() || self.always_approve.contains(&action) {
             Decision::NeedsApproval
@@ -170,19 +170,19 @@ impl PolicySnapshot {
     }
 }
 
-/// Decisão de política sobre uma ação.
+/// Policy decision about an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
-    /// Ação permitida pela cerca.
+    /// Action allowed by the fence.
     Allow,
-    /// Ação negada.
+    /// Action denied.
     Deny,
-    /// Ação exige aprovação humana.
+    /// Action requires human approval.
     NeedsApproval,
 }
 
-/// Compatibilidade com o helper inicial: toda ação sensível exige aprovação.
+/// Compatibility with the initial helper: every sensitive action requires approval.
 pub fn decide(action: Action) -> Decision {
     PolicySnapshot::conservative().decision(action)
 }
@@ -192,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toda_acao_sensivel_exige_aprovacao() {
+    fn every_sensitive_action_requires_approval() {
         for action in Action::ALL {
             assert_eq!(decide(action), Decision::NeedsApproval);
             assert!(action.always_requires_approval());
@@ -200,14 +200,14 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_completa_aprovacoes_obrigatorias() {
+    fn snapshot_completes_mandatory_approvals() {
         let policy = PolicySnapshot::new(PolicyVersion::new(2), Fence::Read, BTreeSet::new());
         assert_eq!(policy.always_approve.len(), Action::ALL.len());
         assert_eq!(policy.decision(Action::Push), Decision::NeedsApproval);
     }
 
     #[test]
-    fn persistencia_nao_pode_enfraquecer_politica() {
+    fn persistence_cannot_weaken_policy() {
         let mut policy = PolicySnapshot::conservative();
         policy.always_approve.remove(&Action::Deploy);
         assert!(policy.validate().is_err());

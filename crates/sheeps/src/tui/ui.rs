@@ -1,4 +1,4 @@
-//! Renderização Ratatui da TUI: pastos, header, terminal VT e sobreposições.
+//! Ratatui rendering of the TUI: pastures, header, VT terminal and overlays.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -63,8 +63,8 @@ pub const SIDEBAR_MAX_WIDTH: u16 = 40;
 pub const SIDEBAR_DEFAULT_WIDTH: u16 = 28;
 const SIDEBAR_MAIN_MIN: u16 = 48;
 
-/// Largura efetiva da sidebar. `0` significa oculta; abaixo de 80 colunas a
-/// navegação continua por teclado/palette, mas a sidebar não ocupa espaço.
+/// Effective sidebar width. `0` means hidden; below 80 columns the
+/// navigation still works by keyboard/palette, but the sidebar takes no space.
 pub fn sidebar_width_for(area_width: u16, preferred: u16, visible: bool) -> u16 {
     if !visible || area_width < SIDEBAR_VISIBLE_MIN {
         return 0;
@@ -867,15 +867,15 @@ fn draw_terminal(
     session.set_scrollback(app.terminal_scroll);
     let screen = session.screen();
     let mut cursor = None;
-    // Estilo padrão resolvido uma vez; a maioria das células do VT é "default".
+    // Default style resolved once; most VT cells are "default".
     let default_style = Style::new().fg(p.ink).bg(p.panel);
     for y in 0..viewport_rows {
         for x in 0..inner.width.min(cols) {
             let Some(cell) = screen.cell(y, x) else {
                 continue;
             };
-            // Uma célula continuadora de caractere largo herda o símbolo do
-            // início; escrever apenas " " preserva o alinhamento sem duplicar.
+            // A continuation cell of a wide character inherits the symbol of the
+            // start; writing only " " keeps the alignment without duplicating.
             if cell.is_wide_continuation() {
                 if let Some(target_cell) = buf.cell_mut(Position::new(inner.x + x, inner.y + y)) {
                     target_cell.set_symbol(" ");
@@ -1750,7 +1750,7 @@ mod tests {
                 assert!(text.contains("workspaces"));
                 assert!(text.contains(status.label()));
                 assert!(text.contains("good morning, mimosa"));
-                assert!(text.contains("terminal de teste"));
+                assert!(text.contains("test terminal"));
                 assert_eq!(app.mode, Mode::Navigate);
                 assert_eq!(
                     sidebar_rows(&app)
@@ -1776,12 +1776,12 @@ mod tests {
         let text = buffer_text(terminal.backend().buffer());
         assert!(
             !text.contains("private"),
-            "sidebar deve ficar oculta abaixo de 80 colunas"
+            "sidebar must be hidden below 80 columns"
         );
     }
 
     #[test]
-    fn header_nao_comprime_terminal_em_80x24() {
+    fn header_does_not_compress_terminal_at_80x24() {
         let options = TuiOptions {
             plain: true,
             unicode: false,
@@ -1792,7 +1792,7 @@ mod tests {
         let (_, app) = render(80, 24, BotStatus::Working, options);
         assert!(
             app.terminal_size.0 >= 12,
-            "terminal ficou com {} linhas",
+            "terminal had {} lines",
             app.terminal_size.0
         );
     }
@@ -2121,7 +2121,7 @@ mod tests {
     }
 
     #[test]
-    fn todo_texto_visivel_da_tui_fica_minusculo() {
+    fn every_visible_tui_text_stays_lowercase() {
         for unicode in [false, true] {
             let options = TuiOptions {
                 plain: !unicode,
@@ -2166,9 +2166,9 @@ mod tests {
                         })
                         .unwrap();
                     let text = chrome_text(terminal.backend().buffer(), rendered.terminal_inner);
-                    assert_sem_maiusculas(
+                    assert_no_uppercase(
                         &text,
-                        &format!("estado {status:?} com overlay {overlay:?}"),
+                        &format!("state {status:?} with overlay {overlay:?}"),
                     );
                 }
             }
@@ -2187,8 +2187,8 @@ mod tests {
             })
             .unwrap();
         let text = buffer_text(terminal.backend().buffer());
-        assert_sem_maiusculas(&text, "estado vazio");
-        assert!(text.contains("bento"), "mascote padrão deve ser bento");
+        assert_no_uppercase(&text, "empty state");
+        assert!(text.contains("bento"), "default mascot must be bento");
         assert!(text.contains("foreman"));
     }
 
@@ -2245,18 +2245,18 @@ mod tests {
             for corner in ['╭', '╮', '╰', '╯'] {
                 assert!(
                     !text.contains(corner),
-                    "borda redonda não pode aparecer (unicode={unicode})"
+                    "rounded border must not appear (unicode={unicode})"
                 );
             }
             assert!(
                 text.contains('┌'),
-                "painéis devem usar cantos retos (unicode={unicode})"
+                "panels must use square corners (unicode={unicode})"
             );
         }
     }
 
     #[test]
-    fn no_color_nao_usa_rgb() {
+    fn no_color_does_not_use_rgb() {
         let options = TuiOptions {
             plain: true,
             unicode: false,
@@ -2273,7 +2273,7 @@ mod tests {
     }
 
     #[test]
-    fn estado_vazio_nao_expoe_dados_de_demonstracao() {
+    fn empty_state_does_not_expose_demo_data() {
         let mut app = App::new(
             Box::new(UnavailableRuntime::new(
                 "sheeps-herdr adapter not connected yet",
@@ -2304,12 +2304,12 @@ mod tests {
             "Pudim",
             "cargo test",
             "terminal mock",
-            "terminal de teste",
+            "test terminal",
             "working",
         ] {
             assert!(
                 !text.contains(fake),
-                "estado vazio não pode conter dado fictício: {fake}"
+                "empty state must not contain fictitious data: {fake}"
             );
         }
     }
@@ -2318,7 +2318,7 @@ mod tests {
     fn sidebar_respeita_limites_e_fallback_responsivo() {
         assert_eq!(sidebar_width_for(79, 28, true), 0);
         assert_eq!(sidebar_width_for(80, 28, true), 28);
-        // Em 80 colunas o principal mantém ao menos 48 colunas.
+        // At 80 columns the main area keeps at least 48 columns.
         assert_eq!(sidebar_width_for(80, 99, true), 32);
         assert_eq!(sidebar_width_for(120, 1, true), SIDEBAR_MIN_WIDTH);
         assert_eq!(sidebar_width_for(120, 999, true), SIDEBAR_MAX_WIDTH);
@@ -2426,7 +2426,7 @@ mod tests {
                 .areas()
                 .iter()
                 .all(|area| area.target != HitTarget::SidebarDivider),
-            "sidebar oculta não pode deixar hit area antiga"
+            "hidden sidebar must not leave an old hit area"
         );
     }
 
@@ -2439,8 +2439,8 @@ mod tests {
             .join("\n")
     }
 
-    /// Texto da moldura, sem o conteúdo do terminal embutido: a saída de um
-    /// CLI de verdade não pertence ao contrato lowercase da TUI.
+    /// Frame text, without the embedded terminal content: the output of a
+    /// real CLI is not part of the TUI's lowercase contract.
     fn chrome_text(buffer: &Buffer, terminal: Rect) -> String {
         let mut text = String::new();
         for y in 0..buffer.area.height {
@@ -2457,13 +2457,13 @@ mod tests {
         text
     }
 
-    fn assert_sem_maiusculas(text: &str, context: &str) {
+    fn assert_no_uppercase(text: &str, context: &str) {
         let offending = text
             .lines()
             .find(|line| line.chars().any(char::is_uppercase));
         assert!(
             offending.is_none(),
-            "{context}: texto visível precisa ser minúsculo; achei {offending:?}"
+            "{context}: visible text must be lowercase; found {offending:?}"
         );
     }
 }

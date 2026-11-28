@@ -1,4 +1,4 @@
-//! Run: tarefa com critérios de aceite e máquina de estados explícita.
+//! Run: task with acceptance criteria and an explicit state machine.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,149 +13,149 @@ use crate::policy::PolicyVersion;
 use crate::ports::runtime::{BlockedReason, RuntimeStatus};
 use crate::time::Timestamp;
 
-/// Estados do run, conforme docs/architecture/target.md §3.
+/// Run states, per docs/architecture/target.md §3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
-    /// Criado, aguardando pre-flight.
+    /// Created, waiting for pre-flight.
     Queued,
-    /// Ambiente sendo preparado.
+    /// Environment being prepared.
     Provisioning,
-    /// Ambiente pronto, provider iniciando.
+    /// Environment ready, provider starting.
     Starting,
-    /// Attempt em execução.
+    /// Attempt running.
     Running,
-    /// Aguardando aprovação humana de uma ação.
+    /// Waiting for human approval of an action.
     WaitingApproval,
-    /// Bloqueado por pergunta, autenticação ou bloqueio não estruturado.
+    /// Blocked by a question, authentication or an unstructured block.
     BlockedHuman,
-    /// Execução concluída, aguardando checks de aceite/revisão.
+    /// Execution finished, waiting for acceptance/review checks.
     NeedsReview,
-    /// Execução e checks concluídos com sucesso.
+    /// Execution and checks completed successfully.
     Succeeded,
-    /// Falhou.
+    /// Failed.
     Failed,
-    /// Cancelado por humano.
+    /// Cancelled by a human.
     Cancelled,
-    /// Observação ausente ou não confiável.
+    /// Observation missing or not trustworthy.
     Unknown,
 }
 
 impl RunState {
-    /// Retorna se é estado final.
+    /// Returns whether it is a final state.
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
     }
 
-    /// Retorna se o run ainda pode progredir sem novo run.
+    /// Returns whether the run can still progress without a new run.
     pub const fn is_active(self) -> bool {
         !self.is_terminal()
     }
 
-    /// Consulta a tabela de transições a partir deste estado.
+    /// Queries the transition table from this state.
     pub const fn can_transition_to(self, to: Self) -> bool {
         Run::can_transition(self, to)
     }
 }
 
-/// Motivo estruturado de falha.
+/// Structured failure reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
-    /// Falha da tarefa.
+    /// Task failure.
     Task,
-    /// Falha de infraestrutura.
+    /// Infrastructure failure.
     Infrastructure,
     /// Timeout.
     TimedOut,
-    /// Cancelamento.
+    /// Cancellation.
     Cancelled,
 }
 
-/// Informação de falha, sem prompt nem saída de terminal.
+/// Failure information, without prompt or terminal output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FailureInfo {
-    /// Tipo da falha.
+    /// Failure type.
     pub kind: FailureKind,
-    /// Exit code, quando conhecido.
+    /// Exit code, when known.
     pub exit_code: Option<i32>,
-    /// Código curto sanitizado.
+    /// Short sanitized code.
     pub reason: ReasonCode,
 }
 
-/// Entrada para criar um run a partir de um bot.
+/// Input to create a run from a bot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRun {
-    /// Chave de idempotência única por bot.
+    /// Idempotency key unique per bot.
     pub idempotency_key: IdempotencyKey,
     /// Gatilho.
     pub trigger: RunTrigger,
-    /// Tarefa.
+    /// Task.
     pub task: String,
-    /// Critérios de aceite.
+    /// Acceptance criteria.
     pub acceptance_criteria: Vec<String>,
 }
 
-/// Resultado de uma observação de runtime sobre o run.
+/// Result of a runtime observation about the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeDisposition {
-    /// Uma transição foi aplicada e um evento produzido.
+    /// A transition was applied and an event was produced.
     Transitioned(DomainEvent),
-    /// Ação estruturada exige criação e decisão de approval antes de migrar.
+    /// Structured action requires creating and deciding an approval before migrating.
     ApprovalRequired(ActionNeed),
-    /// Observação não muda o estado atual.
+    /// Observation does not change the current state.
     Unchanged,
 }
 
-/// Ação aprovável solicitada pelo runtime.
+/// Approvable action requested by the runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionNeed {
-    /// Attempt que pediu a ação, quando conhecido.
+    /// Attempt that requested the action, when known.
     pub attempt_id: Option<AttemptId>,
     /// Payload exato.
     pub payload: crate::model::approval::ActionPayload,
 }
 
-/// Run persistente. Snapshot e hash são imutáveis após a criação.
+/// Persistent run. Snapshot and hash are immutable after creation.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
-    /// ID do run.
+    /// Run ID.
     pub id: RunId,
     /// Bot dono.
     pub bot_id: BotId,
-    /// Chave de idempotência.
+    /// Idempotency key.
     pub idempotency_key: IdempotencyKey,
     /// Gatilho.
     pub trigger: RunTrigger,
-    /// Tarefa congelada.
+    /// Frozen task.
     pub task: String,
-    /// Critérios congelados.
+    /// Frozen criteria.
     pub acceptance_criteria: Vec<String>,
-    /// Snapshot do bot e política.
+    /// Bot and policy snapshot.
     pub bot_snapshot: BotSnapshot,
-    /// Hash canônico da spec.
+    /// Canonical hash of the spec.
     pub spec_hash: ContentHash,
-    /// Estado atual.
+    /// Current state.
     pub state: RunState,
-    /// Último estado ativo antes de `Unknown`.
+    /// Last active state before `Unknown`.
     pub state_before_unknown: Option<RunState>,
     /// Attempt atual.
     pub current_attempt_id: Option<AttemptId>,
-    /// Aprovação pendente; só existe em `WaitingApproval`.
+    /// Pending approval; only exists in `WaitingApproval`.
     pub pending_approval_id: Option<ApprovalId>,
-    /// Criação.
+    /// Creation.
     pub created_at: Timestamp,
-    /// Primeira entrada em `Running`.
+    /// First entry into `Running`.
     pub started_at: Option<Timestamp>,
-    /// Entrada em estado terminal.
+    /// Entry into a terminal state.
     pub finished_at: Option<Timestamp>,
-    /// Aceitação humana.
+    /// Human acceptance.
     pub accepted_at: Option<Timestamp>,
-    /// Humano que aceitou.
+    /// Human who accepted.
     pub accepted_by: Option<HumanId>,
-    /// Falha.
+    /// Failure.
     pub failure: Option<FailureInfo>,
 }
 
@@ -185,7 +185,7 @@ impl std::fmt::Debug for Run {
 }
 
 impl Run {
-    /// Cria um run a partir do bot, calculando o snapshot e o hash da spec.
+    /// Creates a run from the bot, computing the snapshot and the spec hash.
     pub fn create(
         id: RunId,
         bot: &Bot,
@@ -211,7 +211,7 @@ impl Run {
         )
     }
 
-    /// Reconstrói/valida um run com snapshot e hash explícitos.
+    /// Rebuilds/validates a run with explicit snapshot and hash.
     #[allow(clippy::too_many_arguments)]
     pub fn from_snapshot(
         id: RunId,
@@ -228,7 +228,7 @@ impl Run {
         bot_snapshot.validate()?;
         if Self::compute_spec_hash(&task, &acceptance_criteria, &bot_snapshot)? != spec_hash {
             return Err(DomainError::invariant(
-                "spec_hash não cobre task/critérios/snapshot",
+                "spec_hash does not cover task/criteria/snapshot",
             ));
         }
         Ok(Self {
@@ -253,50 +253,52 @@ impl Run {
         })
     }
 
-    /// Valida todas as invariantes de um run reidratado.
+    /// Validates all invariants of a rehydrated run.
     pub fn validate(&self) -> DomainResult<()> {
         Self::validate_task(&self.task, &self.acceptance_criteria)?;
         self.bot_snapshot.validate()?;
         if Self::compute_spec_hash(&self.task, &self.acceptance_criteria, &self.bot_snapshot)?
             != self.spec_hash
         {
-            return Err(DomainError::invariant("spec_hash inválido"));
+            return Err(DomainError::invariant("invalid spec_hash"));
         }
         if self.state_before_unknown.is_some() != (self.state == RunState::Unknown) {
-            return Err(DomainError::invariant("estado Unknown inconsistente"));
+            return Err(DomainError::invariant("Unknown state is inconsistent"));
         }
         if self.pending_approval_id.is_some() != (self.state == RunState::WaitingApproval) {
             return Err(DomainError::invariant("pending_approval_id inconsistente"));
         }
         if self.state.is_terminal() {
             if self.finished_at.is_none() {
-                return Err(DomainError::invariant("run terminal sem finished_at"));
+                return Err(DomainError::invariant("terminal run without finished_at"));
             }
         } else if self.finished_at.is_some() || self.failure.is_some() {
-            return Err(DomainError::invariant("run não terminal com término"));
+            return Err(DomainError::invariant("non-terminal run has an end"));
         }
         if self.state == RunState::Queued && self.started_at.is_some() {
-            return Err(DomainError::invariant("run em fila não pode ter iniciado"));
+            return Err(DomainError::invariant("queued run cannot have started"));
         }
         if self.accepted_at.is_some() {
             if self.accepted_by.is_none() || self.state != RunState::Succeeded {
-                return Err(DomainError::invariant("aceitação exige run succeeded"));
+                return Err(DomainError::invariant(
+                    "acceptance requires a succeeded run",
+                ));
             }
         } else if self.accepted_by.is_some() {
-            return Err(DomainError::invariant("aceitação sem instante"));
+            return Err(DomainError::invariant("acceptance without an instant"));
         }
         if let Some(failure) = &self.failure {
             if self.state != RunState::Failed
                 || failure.kind == FailureKind::Cancelled
                 || failure.reason.as_str().is_empty()
             {
-                return Err(DomainError::invariant("falha do run inconsistente"));
+                return Err(DomainError::invariant("run failure is inconsistent"));
             }
         }
         Ok(())
     }
 
-    /// Valida tarefa e critérios.
+    /// Validates task and criteria.
     pub fn validate_task(task: &str, acceptance_criteria: &[String]) -> DomainResult<()> {
         crate::model::validate_nonempty("task", task, 65_536)?;
         if acceptance_criteria.is_empty() || acceptance_criteria.len() > 64 {
@@ -308,7 +310,7 @@ impl Run {
         Ok(())
     }
 
-    /// Hash canônico da spec; qualquer mudança exige novo run.
+    /// Canonical spec hash; any change requires a new run.
     pub fn compute_spec_hash(
         task: &str,
         acceptance_criteria: &[String],
@@ -327,7 +329,7 @@ impl Run {
         })
     }
 
-    /// Aplica uma transição da máquina de estados e emite exatamente um evento.
+    /// Applies a state machine transition and emits exactly one event.
     pub fn transition(
         &mut self,
         to: RunState,
@@ -351,7 +353,7 @@ impl Run {
         let previous_before_unknown = self.state_before_unknown;
         if to == RunState::Running && self.current_attempt_id.is_none() {
             return Err(DomainError::invariant(
-                "Running exige attempt criado e vinculado",
+                "Running requires a created and bound attempt",
             ));
         }
         self.state = to;
@@ -364,7 +366,7 @@ impl Run {
             self.state = from;
             self.state_before_unknown = previous_before_unknown;
             return Err(DomainError::invariant(
-                "WaitingApproval exige approval pendente",
+                "WaitingApproval requires a pending approval",
             ));
         }
         if from == RunState::WaitingApproval {
@@ -389,7 +391,7 @@ impl Run {
         Ok(event)
     }
 
-    /// Tabela explícita de transições.
+    /// Explicit transition table.
     pub const fn can_transition(from: RunState, to: RunState) -> bool {
         use RunState::*;
         matches!(
@@ -438,7 +440,7 @@ impl Run {
         )
     }
 
-    /// Registra o attempt atual quando `Starting -> Running`.
+    /// Records the current attempt when `Starting -> Running`.
     pub fn start_attempt(
         &mut self,
         attempt_id: AttemptId,
@@ -447,7 +449,7 @@ impl Run {
     ) -> DomainResult<DomainEvent> {
         if let Some(current) = self.current_attempt_id {
             if current != attempt_id {
-                return Err(DomainError::invariant("MVP permite um attempt por run"));
+                return Err(DomainError::invariant("the MVP allows one attempt per run"));
             }
         } else {
             self.current_attempt_id = Some(attempt_id);
@@ -463,7 +465,7 @@ impl Run {
         }
     }
 
-    /// Inicia o fluxo de aprovação; o approval já deve existir na transação.
+    /// Starts the approval flow; the approval must already exist in the transaction.
     pub fn begin_approval(
         &mut self,
         approval_id: ApprovalId,
@@ -494,7 +496,7 @@ impl Run {
         }
     }
 
-    /// Retoma o run após decisão ou expiração da aprovação.
+    /// Resumes the run after the approval decision or expiration.
     pub fn resolve_approval(&mut self, meta: EventMeta) -> DomainResult<DomainEvent> {
         self.transition(
             RunState::Running,
@@ -503,12 +505,12 @@ impl Run {
         )
     }
 
-    /// Retoma o run após entrada humana registrada.
+    /// Resumes the run after a human input was recorded.
     pub fn provide_human_input(&mut self, meta: EventMeta) -> DomainResult<DomainEvent> {
         self.transition(RunState::Running, ReasonCode::new("human_input")?, meta)
     }
 
-    /// Retoma o run após revisão pedir mudanças.
+    /// Resumes the run after review requested changes.
     pub fn request_changes(&mut self, meta: EventMeta) -> DomainResult<DomainEvent> {
         self.transition(
             RunState::Running,
@@ -517,12 +519,12 @@ impl Run {
         )
     }
 
-    /// Conclui com sucesso após artefatos e checks passarem.
+    /// Completes successfully after artifacts and checks pass.
     pub fn succeed(&mut self, meta: EventMeta) -> DomainResult<DomainEvent> {
         self.transition(RunState::Succeeded, ReasonCode::new("checks_passed")?, meta)
     }
 
-    /// Falha com tipo e código sanitizado. Timeout usa `TimedOut`.
+    /// Failure with sanitized type and code. Timeout uses `TimedOut`.
     pub fn fail(
         &mut self,
         kind: FailureKind,
@@ -549,7 +551,7 @@ impl Run {
         Ok(event)
     }
 
-    /// Cancelamento humano; o coordenador emite stop do runtime.
+    /// Human cancellation; the coordinator emits a runtime stop.
     pub fn cancel(&mut self, actor: ActorId, meta: EventMeta) -> DomainResult<DomainEvent> {
         if matches!(actor, ActorId::Bot(_)) {
             return Err(DomainError::invalid_value("actor"));
@@ -574,7 +576,7 @@ impl Run {
         Ok(event)
     }
 
-    /// Perda de observação. Nunca é terminal e nunca significa sucesso.
+    /// Loss of observation. Never terminal and never means success.
     pub fn mark_unknown(
         &mut self,
         reason: ReasonCode,
@@ -583,7 +585,7 @@ impl Run {
         self.transition(RunState::Unknown, reason, meta)
     }
 
-    /// Traduz observação tipada do runtime em transição ou pedido de approval.
+    /// Translates a typed runtime observation into a transition or approval request.
     pub fn observe_runtime(
         &mut self,
         observation: RuntimeStatus,
@@ -653,7 +655,7 @@ impl Run {
         }
     }
 
-    /// Timeout observado.
+    /// Observed timeout.
     pub fn timed_out(&mut self, meta: EventMeta) -> DomainResult<DomainEvent> {
         self.fail(
             FailureKind::TimedOut,
@@ -663,8 +665,8 @@ impl Run {
         )
     }
 
-    /// Aceitação humana separada da conclusão técnica. É idempotente quando o
-    /// mesmo humano repete o comando.
+    /// Human acceptance separate from technical completion. It is idempotent when the
+    /// the same human repeats the command.
     pub fn accept(
         &mut self,
         actor: ActorId,
@@ -686,7 +688,7 @@ impl Run {
             }
             return Err(DomainError::Conflict(ConflictCode::ApprovalAlreadyDecided));
         }
-        if now < self.finished_at.expect("succeeded tem término") {
+        if now < self.finished_at.expect("succeeded has an end") {
             return Err(DomainError::invalid_value("accepted_at"));
         }
         self.accepted_at = Some(now);
@@ -705,12 +707,12 @@ impl Run {
         ))
     }
 
-    /// Versão da política congelada.
+    /// Frozen policy version.
     pub const fn policy_version(&self) -> PolicyVersion {
         self.bot_snapshot.policy.version
     }
 
-    /// Limites congelados.
+    /// Frozen limits.
     pub const fn limits(&self) -> &RunLimits {
         &self.bot_snapshot.limits
     }
@@ -730,7 +732,7 @@ mod tests {
             BotId::from(Ulid::from_parts(1, 1)),
             "helper".into(),
             HumanId::new("user-1").unwrap(),
-            "Instruções do bot".into(),
+            "Bot instructions".into(),
             crate::model::ProviderConfig::new(
                 "generic".into(),
                 vec!["provider".into()],
@@ -752,8 +754,8 @@ mod tests {
             NewRun {
                 idempotency_key: IdempotencyKey::new("key-1").unwrap(),
                 trigger: RunTrigger::Manual,
-                task: "Tarefa".into(),
-                acceptance_criteria: vec!["Critério".into()],
+                task: "Task".into(),
+                acceptance_criteria: vec!["Criterion".into()],
             },
             Timestamp::from_millis(2),
         )
@@ -769,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn run_rejeita_tarefa_vazia_e_snapshot_inconsistente() {
+    fn run_rejects_empty_task_and_inconsistent_snapshot() {
         let bot = bot();
         let invalid = Run::create(
             RunId::from(Ulid::from_parts(1, 3)),
@@ -778,13 +780,13 @@ mod tests {
                 idempotency_key: IdempotencyKey::new("key-2").unwrap(),
                 trigger: RunTrigger::Manual,
                 task: " ".into(),
-                acceptance_criteria: vec!["Critério".into()],
+                acceptance_criteria: vec!["Criterion".into()],
             },
             Timestamp::from_millis(2),
         );
         assert!(invalid.is_err());
         let mut inconsistent = run();
-        inconsistent.task = "Outra tarefa".into();
+        inconsistent.task = "Other task".into();
         assert!(inconsistent.validate().is_err());
     }
 
@@ -826,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn fluxo_critico_muda_estado_e_emite_um_evento() {
+    fn critical_flow_changes_state_and_emits_one_event() {
         let mut value = run();
         value
             .transition(
@@ -907,7 +909,7 @@ mod tests {
     }
 
     #[test]
-    fn bloqueio_nao_classificado_vira_blocked_human() {
+    fn unclassified_block_becomes_blocked_human() {
         let mut value = run();
         to_running(&mut value, 3);
         let disposition = value
@@ -918,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn acao_estruturada_exige_aprovacao_sem_transicao_direta() {
+    fn structured_action_requires_approval_without_direct_transition() {
         let mut value = run();
         to_running(&mut value, 3);
         let payload = crate::model::approval::ActionPayload::Push {
@@ -934,7 +936,7 @@ mod tests {
             )
             .unwrap();
         let RuntimeDisposition::ApprovalRequired(need) = disposition else {
-            panic!("ação estruturada deveria pedir approval");
+            panic!("structured action should request an approval");
         };
         assert_eq!(need.payload, payload);
         assert_eq!(value.state, RunState::Running);
@@ -964,11 +966,11 @@ mod tests {
             .unwrap();
         value.timed_out(meta(4)).unwrap();
         assert_eq!(value.state, RunState::Failed);
-        assert_eq!(value.failure.expect("falha").kind, FailureKind::TimedOut);
+        assert_eq!(value.failure.expect("failure").kind, FailureKind::TimedOut);
     }
 
     #[test]
-    fn terminal_nao_muda_e_unknown_nao_e_sucesso() {
+    fn terminal_does_not_change_and_unknown_is_not_success() {
         let mut value = run();
         value
             .transition(

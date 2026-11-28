@@ -1,6 +1,6 @@
-//! Capacidades negociadas em runtime.
+//! Capabilities negotiated at runtime.
 //!
-//! A lista `methods` do `hello` é a autoridade. A versão sozinha não autoriza
+//! The `methods` list of `hello` is the authority. The version alone does not authorize
 //! chamadas opcionais.
 
 use std::collections::BTreeSet;
@@ -9,12 +9,12 @@ use semver::Version;
 
 use crate::error::HerdrError;
 
-/// Versão do core usada como base do contrato.
+/// Core version used as the contract base.
 pub const SUPPORTED_CORE_VERSION: &str = "0.1.22";
-/// Geração do protocolo suportada.
+/// Supported protocol generation.
 pub const PROTOCOL_GENERATION: u32 = 1;
 
-/// Métodos indispensáveis ao MVP.
+/// Methods indispensable to the MVP.
 pub const REQUIRED_METHODS: &[&str] = &[
     "hello",
     "terminal.run",
@@ -29,7 +29,7 @@ pub const REQUIRED_METHODS: &[&str] = &[
     "events.subscribe",
 ];
 
-/// Métodos opcionais, negociados individualmente.
+/// Optional methods, negotiated individually.
 pub const OPTIONAL_METHODS: &[&str] = &[
     "terminal.keep",
     "terminal.rm",
@@ -54,45 +54,45 @@ pub const OPTIONAL_METHODS: &[&str] = &[
     "rpc.discover",
 ];
 
-/// Política para versões acima da versão testada.
+/// Policy for versions above the tested version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidationMode {
-    /// Aceita versões novas na mesma geração, registrando um aviso.
+    /// Accepts new versions in the same generation, recording a warning.
     #[default]
     Compatible,
-    /// Recusa versões fora da matriz testada.
+    /// Refuses versions outside the tested matrix.
     Strict,
 }
 
-/// Identidade permanente do Core.
+/// Permanent identity of the Core.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CoreIdentity {
-    /// ID permanente, resetado apenas quando o estado é apagado.
+    /// Permanent ID, reset only when the state is erased.
     pub id: String,
-    /// Nome de exibição, normalmente o hostname.
+    /// Display name, usually the hostname.
     pub name: String,
 }
 
-/// Capacidades declaradas pelo `hello`.
+/// Capabilities declared by `hello`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrCapabilities {
-    /// Identidade permanente do Core.
+    /// Permanent identity of the Core.
     pub core: CoreIdentity,
-    /// Versão semântica anunciada.
+    /// Advertised semantic version.
     pub core_version: String,
-    /// Geração de protocolo anunciada.
+    /// Advertised protocol generation.
     pub protocol_generation: u32,
-    /// Métodos disponíveis nesta conexão.
+    /// Methods available on this connection.
     pub methods: BTreeSet<String>,
-    /// Features anunciadas; features desconhecidas são preservadas.
+    /// Advertised features; unknown features are preserved.
     pub features: BTreeSet<String>,
-    /// Se o Core oferece modo framed.
+    /// Whether the Core offers framed mode.
     pub framed: bool,
-    /// Proteção contra logout, quando conhecida.
+    /// Protection against logout, when known.
     pub keeps_running_after_logout: Option<bool>,
-    /// Usuário para `loginctl enable-linger`, quando aplicável.
+    /// User for `loginctl enable-linger`, when applicable.
     pub logout_linger_user: Option<String>,
-    /// Avisos de compatibilidade.
+    /// Compatibility warnings.
     pub warnings: Vec<String>,
 }
 
@@ -116,27 +116,27 @@ impl Default for HerdrCapabilities {
 }
 
 impl HerdrCapabilities {
-    /// ID permanente do Core.
+    /// Permanent ID of the Core.
     pub fn core_id(&self) -> &str {
         &self.core.id
     }
 
-    /// Nome de exibição do Core.
+    /// Core display name.
     pub fn core_name(&self) -> &str {
         &self.core.name
     }
 
-    /// Se um método foi anunciado no `hello`.
+    /// Whether a method was advertised in `hello`.
     pub fn supports_method(&self, method: &str) -> bool {
         self.methods.contains(method)
     }
 
-    /// Se uma feature foi anunciada no `hello`.
+    /// Whether a feature was advertised in `hello`.
     pub fn supports_feature(&self, feature: &str) -> bool {
         self.features.contains(feature)
     }
 
-    /// Exige um método antes de montar uma chamada.
+    /// Requires a method before building a call.
     pub fn require_method(&self, method: &str) -> Result<(), HerdrError> {
         if self.supports_method(method) {
             Ok(())
@@ -145,7 +145,7 @@ impl HerdrCapabilities {
         }
     }
 
-    /// Valida geração, versão e métodos obrigatórios.
+    /// Validates generation, version and required methods.
     pub fn validate(&self, mode: ValidationMode) -> Result<(), HerdrError> {
         if self.protocol_generation != PROTOCOL_GENERATION {
             return Err(HerdrError::UnsupportedProtocolGeneration {
@@ -160,7 +160,7 @@ impl HerdrCapabilities {
                 minimum: SUPPORTED_CORE_VERSION.into(),
             })?;
         let minimum =
-            Version::parse(SUPPORTED_CORE_VERSION).expect("versão suportada é semver válida");
+            Version::parse(SUPPORTED_CORE_VERSION).expect("supported version is valid semver");
         if found < minimum {
             return Err(HerdrError::UnsupportedCoreVersion {
                 found: self.core_version.clone(),
@@ -227,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn modo_estrito_recusa_versao_nao_testada() {
+    fn strict_mode_refuses_untested_version() {
         let caps = HerdrCapabilities {
             core_version: "0.2.0".into(),
             ..HerdrCapabilities::default()
@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn feature_desconhecida_nao_quebra_handshake() {
+    fn unknown_feature_does_not_break_handshake() {
         let mut caps = HerdrCapabilities::default();
         caps.features.insert("future-feature".into());
         caps.validate(ValidationMode::Compatible).unwrap();

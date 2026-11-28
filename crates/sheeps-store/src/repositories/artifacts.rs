@@ -35,7 +35,7 @@ fn validate_relative_path(raw: &str) -> Result<(), StoreError> {
         || raw.contains("//")
     {
         return Err(StoreError::InvalidValue(
-            "relative_path inválido".to_owned(),
+            "relative_path is invalid".to_owned(),
         ));
     }
     let path = Path::new(raw);
@@ -48,12 +48,12 @@ fn validate_relative_path(raw: &str) -> Result<(), StoreError> {
         })
     {
         return Err(StoreError::InvalidValue(
-            "relative_path deve ser relativo e sem ..".to_owned(),
+            "relative_path must be relative and without ..".to_owned(),
         ));
     }
     if raw.ends_with('/') {
         return Err(StoreError::InvalidValue(
-            "relative_path deve apontar para arquivo".to_owned(),
+            "relative_path must point to a file".to_owned(),
         ));
     }
     Ok(())
@@ -106,11 +106,11 @@ pub(crate) fn insert_artifact(
     validate_relative_path(&artifact.relative_path)?;
     if artifact.size_bytes > i64::MAX as u64 {
         return Err(StoreError::InvalidValue(
-            "size_bytes excede SQLite INTEGER".to_owned(),
+            "size_bytes exceeds SQLite INTEGER".to_owned(),
         ));
     }
     if artifact.kind.is_empty() || artifact.kind.len() > 128 {
-        return Err(StoreError::InvalidValue("kind inválido".to_owned()));
+        return Err(StoreError::InvalidValue("kind is invalid".to_owned()));
     }
     validate_optional_text(artifact.media_type.as_deref(), "media_type", 255)?;
     connection.execute(
@@ -180,12 +180,12 @@ impl Store {
         let current = get_artifact(&transaction, artifact_id)?;
         if current.verification_state != ArtifactVerificationState::Pending {
             return Err(StoreError::Conflict(
-                "artefato já foi verificado".to_owned(),
+                "artifact has already been verified".to_owned(),
             ));
         }
         if verified_at_ms < current.created_at_ms {
             return Err(StoreError::InvalidValue(
-                "verificação anterior à criação".to_owned(),
+                "verification earlier than creation".to_owned(),
             ));
         }
         let state = if verified {

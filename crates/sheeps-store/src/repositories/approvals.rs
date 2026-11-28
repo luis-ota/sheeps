@@ -75,7 +75,7 @@ fn request_tx(
     if let Some(expires_at_ms) = command.expires_at_ms {
         if expires_at_ms < command.requested_at_ms {
             return Err(StoreError::InvalidValue(
-                "expiração anterior à solicitação".to_owned(),
+                "expiration earlier than the request".to_owned(),
             ));
         }
     }
@@ -89,16 +89,14 @@ fn request_tx(
     if event.run_id != Some(command.run_id)
         || event.kind != crate::model::EventKind::ApprovalRequested
     {
-        return Err(StoreError::Conflict(
-            "evento de aprovação inválido".to_owned(),
-        ));
+        return Err(StoreError::Conflict("invalid approval event".to_owned()));
     }
     if let Some(outbox) = &command.outbox {
         if outbox.aggregate_type != "approval"
             || outbox.aggregate_id != command.approval_id.to_string()
         {
             return Err(StoreError::InvalidValue(
-                "agregado da outbox difere da aprovação".to_owned(),
+                "outbox aggregate differs from the approval".to_owned(),
             ));
         }
     }
@@ -123,7 +121,7 @@ fn request_tx(
     let recorded = insert_event(transaction, &event)?;
     if !recorded.inserted {
         return Err(StoreError::Conflict(
-            "evento de aprovação já existe".to_owned(),
+            "approval event already exists".to_owned(),
         ));
     }
     if let Some(outbox) = &command.outbox {
@@ -153,24 +151,24 @@ impl Store {
         validate_optional_text(command.decision_reason.as_deref(), "decision_reason", 4096)?;
         if command.expected_state != ApprovalState::Pending {
             return Err(StoreError::InvalidValue(
-                "decisão exige estado pending".to_owned(),
+                "decision requires pending state".to_owned(),
             ));
         }
         let transaction = self.transaction()?;
         let current = get_approval(&transaction, command.approval_id)?;
         if current.state != command.expected_state {
-            return Err(StoreError::Conflict("aprovação mudou de estado".to_owned()));
+            return Err(StoreError::Conflict("approval changed state".to_owned()));
         }
         if command.decided_at_ms < current.requested_at_ms {
             return Err(StoreError::InvalidValue(
-                "decisão anterior à solicitação".to_owned(),
+                "decision earlier than the request".to_owned(),
             ));
         }
         if current
             .expires_at_ms
             .is_some_and(|expires| command.decided_at_ms > expires)
         {
-            return Err(StoreError::Conflict("aprovação expirada".to_owned()));
+            return Err(StoreError::Conflict("approval expired".to_owned()));
         }
         let state = if command.approved {
             ApprovalState::Approved
@@ -202,16 +200,14 @@ impl Store {
         let transaction = self.transaction()?;
         let current = get_approval(&transaction, approval_id)?;
         if current.state != ApprovalState::Approved {
-            return Err(StoreError::Conflict(
-                "aprovação não está approved".to_owned(),
-            ));
+            return Err(StoreError::Conflict("approval is not approved".to_owned()));
         }
         if current
             .decided_at_ms
             .is_some_and(|decided| consumed_at_ms < decided)
         {
             return Err(StoreError::InvalidValue(
-                "consumo anterior à decisão".to_owned(),
+                "consumption earlier than the decision".to_owned(),
             ));
         }
         transaction.execute(
@@ -232,13 +228,11 @@ impl Store {
         let transaction = self.transaction()?;
         let current = get_approval(&transaction, approval_id)?;
         if current.state != ApprovalState::Pending {
-            return Err(StoreError::Conflict(
-                "aprovação não está pending".to_owned(),
-            ));
+            return Err(StoreError::Conflict("approval is not pending".to_owned()));
         }
         if current.expires_at_ms.is_none_or(|expires| now_ms < expires) {
             return Err(StoreError::Conflict(
-                "aprovação ainda não expirou".to_owned(),
+                "approval has not expired yet".to_owned(),
             ));
         }
         transaction.execute(

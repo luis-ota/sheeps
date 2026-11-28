@@ -523,7 +523,7 @@ pub fn palette_action(id: &str) -> Option<ComposerAction> {
     }
 }
 
-/// Caminho relativo exibido no header.
+/// Relative path shown in the header.
 pub fn workspace_label(path: &Path) -> String {
     path.display().to_string()
 }

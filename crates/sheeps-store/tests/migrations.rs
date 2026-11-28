@@ -3,7 +3,7 @@ use rusqlite_migration::{M, Migrations};
 use sheeps_store::migrations::{migrations, migrations_through};
 
 #[test]
-fn cada_salto_de_versao_e_reabertura_sao_validos() {
+fn every_version_jump_and_reopen_are_valid() {
     let mut connection = Connection::open_in_memory().unwrap();
     migrations_through(1).to_latest(&mut connection).unwrap();
     let version: i64 = connection
@@ -27,7 +27,7 @@ fn cada_salto_de_versao_e_reabertura_sao_validos() {
 }
 
 #[test]
-fn migration_com_falha_nao_deixa_parcial_da_mesma_versao() {
+fn failed_migration_does_not_leave_partial_same_version() {
     let mut connection = Connection::open_in_memory().unwrap();
     let broken = Migrations::new(vec![
         M::up("CREATE TABLE committed(value INTEGER);"),
@@ -47,7 +47,7 @@ fn migration_com_falha_nao_deixa_parcial_da_mesma_versao() {
 }
 
 #[test]
-fn schema_futuro_e_rejeitado_pela_library() {
+fn future_schema_is_rejected_by_the_library() {
     let mut connection = Connection::open_in_memory().unwrap();
     connection.pragma_update(None, "user_version", 99).unwrap();
     assert!(migrations().to_latest(&mut connection).is_err());

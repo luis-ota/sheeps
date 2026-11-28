@@ -34,7 +34,7 @@ fn validate_draft(draft: &OutboxDraft) -> Result<(), StoreError> {
     validate_timestamp(draft.available_at_ms, "available_at_ms")?;
     if draft.event_version == 0 {
         return Err(StoreError::InvalidValue(
-            "event_version deve ser > 0".to_owned(),
+            "event_version must be > 0".to_owned(),
         ));
     }
     Ok(())
@@ -84,7 +84,7 @@ pub(crate) fn insert_draft(
     validate_timestamp(created_at_ms, "created_at_ms")?;
     if aggregate_seq <= 0 {
         return Err(StoreError::InvalidValue(
-            "aggregate_seq deve ser > 0".to_owned(),
+            "aggregate_seq must be > 0".to_owned(),
         ));
     }
     let hash = payload_hash(&draft.payload)?;
@@ -147,7 +147,7 @@ impl Store {
         get_outbox(self.connection(), outbox_id)
     }
 
-    /// Claim curto e exclusivo. O efeito externo acontece depois do commit.
+    /// Short exclusive claim. The external effect happens after the commit.
     pub fn claim_outbox(&mut self, claim: ClaimOutbox) -> Result<Option<OutboxItem>, StoreError> {
         validate_text(&claim.consumer, "consumer", 128)?;
         validate_text(&claim.owner, "owner", 256)?;
@@ -155,7 +155,7 @@ impl Store {
         validate_timestamp(claim.lease_until_ms, "lease_until_ms")?;
         if claim.lease_until_ms <= claim.now_ms {
             return Err(StoreError::InvalidValue(
-                "lease_until_ms deve ser futuro".to_owned(),
+                "lease_until_ms must be in the future".to_owned(),
             ));
         }
 
@@ -196,7 +196,7 @@ impl Store {
         )?;
         if changed != 1 {
             return Err(StoreError::Conflict(
-                "claim da outbox mudou de estado".to_owned(),
+                "outbox claim changed state".to_owned(),
             ));
         }
         let item = get_outbox(&transaction, parse_ulid(&outbox_id)?)?;
@@ -204,7 +204,7 @@ impl Store {
         Ok(Some(item))
     }
 
-    /// Confirmação e recibo do efeito no mesmo commit.
+    /// Confirmation and receipt of the effect in the same commit.
     pub fn complete_outbox(
         &mut self,
         outbox_id: Ulid,
@@ -217,12 +217,12 @@ impl Store {
         let item = get_outbox(&transaction, outbox_id)?;
         if receipt.consumer != item.consumer || receipt.key != item.idempotency_key {
             return Err(StoreError::Conflict(
-                "recibo não corresponde ao item da outbox".to_owned(),
+                "receipt does not match the outbox item".to_owned(),
             ));
         }
         if receipt.completed_at_ms < item.created_at_ms {
             return Err(StoreError::InvalidValue(
-                "recibo anterior à criação da outbox".to_owned(),
+                "receipt is earlier than the outbox creation".to_owned(),
             ));
         }
         let existing: Option<String> = transaction
@@ -258,7 +258,7 @@ impl Store {
             return Ok(());
         }
         if item.state != OutboxState::Inflight {
-            return Err(StoreError::Conflict("outbox não está inflight".to_owned()));
+            return Err(StoreError::Conflict("outbox is not in flight".to_owned()));
         }
 
         if existing.is_none() {
@@ -293,17 +293,17 @@ impl Store {
         )?;
         if retry.policy.base_delay_ms < 0 || retry.policy.max_delay_ms < 0 {
             return Err(StoreError::InvalidValue(
-                "backoff não pode ser negativo".to_owned(),
+                "backoff cannot be negative".to_owned(),
             ));
         }
         let transaction = self.transaction()?;
         let item = get_outbox(&transaction, retry.outbox_id)?;
         if !matches!(item.state, OutboxState::Pending | OutboxState::Inflight) {
-            return Err(StoreError::Conflict("outbox não é retryável".to_owned()));
+            return Err(StoreError::Conflict("outbox is not retryable".to_owned()));
         }
         if retry.now_ms < item.created_at_ms {
             return Err(StoreError::InvalidValue(
-                "retry anterior à criação da outbox".to_owned(),
+                "retry earlier than the outbox creation".to_owned(),
             ));
         }
         let (state, available_at_ms) = if retry.permanent {
@@ -335,7 +335,7 @@ impl Store {
         Ok(updated)
     }
 
-    /// Timeout/resultado ambíguo nunca volta automaticamente para `pending`.
+    /// Timeout/ambiguous result never returns automatically to `pending`.
     pub fn mark_outbox_unknown(
         &mut self,
         command: MarkOutboxUnknown,
@@ -346,13 +346,11 @@ impl Store {
         let transaction = self.transaction()?;
         let item = get_outbox(&transaction, command.outbox_id)?;
         if !matches!(item.state, OutboxState::Pending | OutboxState::Inflight) {
-            return Err(StoreError::Conflict(
-                "outbox não pode ficar unknown".to_owned(),
-            ));
+            return Err(StoreError::Conflict("outbox cannot be unknown".to_owned()));
         }
         if command.now_ms < item.created_at_ms {
             return Err(StoreError::InvalidValue(
-                "marcação unknown anterior à criação da outbox".to_owned(),
+                "unknown marking earlier than the outbox creation".to_owned(),
             ));
         }
         transaction.execute(

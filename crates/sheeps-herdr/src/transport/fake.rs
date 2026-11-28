@@ -1,4 +1,4 @@
-//! Transporte determinístico para testes.
+//! Deterministic transport for tests.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::error::HerdrError;
 use crate::transport::Transport;
 
-/// Transporte em memória com filas limitadas e registro dos requests.
+/// In-memory transport with bounded queues and a record of requests.
 #[derive(Debug, Clone)]
 pub struct FakeTransport {
     inbound: Arc<Mutex<mpsc::Receiver<Value>>>,
@@ -23,12 +23,12 @@ pub struct FakeTransport {
 }
 
 impl FakeTransport {
-    /// Cria um transporte e seu controlador.
+    /// Creates a transport and its controller.
     pub fn new() -> Self {
         Self::with_capacity(64)
     }
 
-    /// Cria um transporte com capacidade explícita.
+    /// Creates a transport with explicit capacity.
     pub fn with_capacity(capacity: usize) -> Self {
         let (inbound_tx, inbound) = mpsc::channel(capacity.max(1));
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
@@ -42,14 +42,14 @@ impl FakeTransport {
         }
     }
 
-    /// Injeta uma mensagem do Core.
+    /// Injects a message from the Core.
     pub fn push_inbound(&self, message: Value) {
         self.inbound_tx
             .try_send(message)
-            .expect("fila inbound do FakeTransport cheia");
+            .expect("inbound queue of FakeTransport is full");
     }
 
-    /// Requests enviados, na ordem.
+    /// Requests sent, in order.
     pub async fn sent(&self) -> Vec<Value> {
         self.sent.lock().await.clone()
     }
@@ -65,12 +65,12 @@ impl Default for FakeTransport {
 impl Transport for FakeTransport {
     async fn send(&self, message: Value) -> Result<(), HerdrError> {
         if self.closed.load(Ordering::SeqCst) {
-            return Err(HerdrError::Transport("transporte fechado".into()));
+            return Err(HerdrError::Transport("transport closed".into()));
         }
         self.sent.lock().await.push(message.clone());
         self.outbound_tx
             .send(message)
-            .map_err(|_| HerdrError::Transport("saída do FakeTransport fechada".into()))
+            .map_err(|_| HerdrError::Transport("FakeTransport output closed".into()))
     }
 
     async fn recv(&self) -> Result<Value, HerdrError> {

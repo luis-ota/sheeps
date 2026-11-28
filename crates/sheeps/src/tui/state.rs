@@ -1,9 +1,9 @@
-//! View models da TUI.
+//! TUI view models.
 //!
-//! Estes tipos são deliberadamente independentes do domínio e do JSON-RPC.
-//! O serviço de runtime produz `Snapshot`s; a TUI não conhece SQLite,
-//! `herdr-core` ou a forma como um terminal foi criado. Nenhum dado de
-//! demonstração é fabricado fora de `#[cfg(test)]`.
+//! These types are deliberately independent of the domain and of JSON-RPC.
+//! The runtime service produces `Snapshot`s; the TUI does not know SQLite,
+//! `herdr-core` or the way a terminal was created. No data of
+//! demo data is fabricated outside `#[cfg(test)]`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -13,11 +13,11 @@ pub use sheeps_core::model::RunState;
 #[cfg(test)]
 use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
 
-/// Nome padrão do capataz que conduz o rebanho. É um personagem decorativo do
-/// estado vazio/onboarding, nunca um bot ou terminal inventado.
+/// Default name of the capataz that leads the herd. It is a decorative character of the
+/// empty-state/onboarding, never an invented bot or terminal.
 pub const DEFAULT_FOREMAN_NAME: &str = "bento";
 
-/// Estado de apresentação. `Done` significa pronto/não visto, nunca sucesso.
+/// Presentation state. `Done` means ready/not seen, never success.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BotStatus {
     Working,
@@ -88,8 +88,8 @@ impl BotStatus {
         }
     }
 
-    /// `idle`/`done` do Core não são sucesso; só `NeedsReview` ou
-    /// `Succeeded` **com critérios verificados** chegam a `Done`.
+    /// `idle`/`done` from the Core are not success; only `NeedsReview` or
+    /// `Succeeded` **with verified criteria** reach `Done`.
     pub fn from_terminal(
         status: sheeps_herdr::TerminalStatus,
         acceptance_verified: bool,
@@ -236,13 +236,13 @@ pub struct BotView {
     pub run_id: Option<RunId>,
     pub cost_usd: f64,
     pub acceptance_criteria: Vec<String>,
-    /// Aprovação pendente vinda do runtime; `None` quando não há decisão a tomar.
+    /// Pending approval coming from the runtime; `None` when there is no decision to make.
     pub approval: Option<super::runtime::Approval>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ThreadView {
-    /// Agrupamento de apresentação; não é uma entidade canônica nova.
+    /// Presentation grouping; it is not a new canonical entity.
     pub workspace: String,
     pub id: String,
     pub name: String,
@@ -268,7 +268,7 @@ pub struct WorkspaceView {
     pub bot_ids: Vec<BotId>,
 }
 
-/// Fonte autoritativa já agregada para a view.
+/// Authoritative source already aggregated for the view.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub workspaces: Vec<WorkspaceView>,
@@ -277,7 +277,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Estado honesto antes de qualquer leitura do runtime real.
+    /// Honest state before any read from the real runtime.
     pub fn empty() -> Self {
         Self {
             workspaces: Vec::new(),
@@ -315,17 +315,17 @@ pub fn greeting(hour: u32) -> &'static str {
 }
 
 pub fn local_hour() -> u32 {
-    // Hora local direto do fuso do sistema, sem subprocesso: o fork/exec do
-    // `date` era o maior custo de startup da TUI e executava em toda abertura.
+    // Local time directly from the system time zone, without a subprocess: the fork/exec of
+    // `date` was the largest startup cost of the TUI and ran on every open.
     if let Ok(now) = time::OffsetDateTime::now_local() {
         return u32::from(now.hour());
     }
     hour_via_date()
 }
 
-/// Fallback raro quando o fuso é indeterminado (ex.: `TZ` inválido).
+/// Rare fallback when the time zone is indeterminate (e.g. invalid `TZ`).
 fn hour_via_date() -> u32 {
-    // `date +%H` usa o fuso local sem introduzir uma dependência de tempo.
+    // `date +%H` uses the local time zone without introducing a time dependency.
     std::process::Command::new("date")
         .arg("+%H")
         .output()
@@ -335,11 +335,11 @@ fn hour_via_date() -> u32 {
         .unwrap_or(12)
 }
 
-/// Gera um run ID de fixture pela porta canônica de identidades.
+/// Generates a fixture run ID through the canonical identity port.
 #[cfg(test)]
 pub(crate) fn next_run_id() -> RunId {
     let mut ids = UlidIdGenerator;
-    ids.run_id().expect("gerador de ULID")
+    ids.run_id().expect("ULID generator")
 }
 
 #[cfg(test)]
@@ -418,7 +418,10 @@ pub fn mock_snapshot(selected: Option<BotId>) -> Snapshot {
     let mut run_ids = std::collections::HashSet::new();
     for bot in &mut bots {
         let run_id = bot.run_id.get_or_insert_with(next_run_id);
-        assert!(run_ids.insert(*run_id), "cada bot mock deve ter run único");
+        assert!(
+            run_ids.insert(*run_id),
+            "each mock bot must have a unique run"
+        );
     }
 
     Snapshot {
@@ -516,7 +519,7 @@ fn bot(
     }
 }
 
-/// IDs únicos, em ordem de apresentação, para seleção por teclado.
+/// Unique IDs, in presentation order, for keyboard selection.
 pub fn visible_bot_ids(snapshot: &Snapshot) -> Vec<BotId> {
     let mut seen = HashSet::new();
     snapshot
@@ -561,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn agregacao_prioriza_bloqueio_depois_done() {
+    fn aggregation_prioritizes_block_before_done() {
         assert_eq!(
             aggregate_status([BotStatus::Working, BotStatus::Blocked, BotStatus::Done]),
             BotStatus::Blocked
@@ -577,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_e_done_do_core_nao_sao_sucesso() {
+    fn core_idle_and_done_are_not_success() {
         use sheeps_herdr::TerminalStatus;
         assert_eq!(
             BotStatus::from_terminal(TerminalStatus::Idle, true, false),

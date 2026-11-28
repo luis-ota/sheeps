@@ -1,7 +1,7 @@
-//! Subprocesso `hc connect` com JSONL em stdin/stdout.
+//! `hc connect` subprocess with JSONL over stdin/stdout.
 //!
-//! `stderr` é drenado em uma tarefa separada e apenas contado; nunca é
-//! misturado ao protocolo nem registrado como conteúdo.
+//! `stderr` is drained in a separate task and only counted; it is never
+//! mixed into the protocol nor recorded as content.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -21,7 +21,7 @@ use crate::error::HerdrError;
 use crate::rpc::JsonLinesDecoder;
 use crate::transport::Transport;
 
-/// Transporte plain JSONL sobre `hc connect`.
+/// Plain JSONL transport over `hc connect`.
 #[derive(Debug)]
 pub struct StdioTransport {
     child: StdMutex<Option<Child>>,
@@ -32,8 +32,8 @@ pub struct StdioTransport {
 }
 
 impl StdioTransport {
-    /// Inicia `hc connect`. O ambiente do processo é herdado e depois
-    /// sobrescrito pelas opções explícitas.
+    /// Starts `hc connect`. The process environment is inherited and then
+    /// overridden by the explicit options.
     pub fn spawn(
         program: &Path,
         args: &[OsString],
@@ -47,21 +47,21 @@ impl StdioTransport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|err| {
-            HerdrError::Unavailable(format!("não foi possível iniciar hc: {err}"))
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|err| HerdrError::Unavailable(format!("could not start hc: {err}")))?;
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| HerdrError::Internal("hc connect não expôs stdin".into()))?;
+            .ok_or_else(|| HerdrError::Internal("hc connect did not expose stdin".into()))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| HerdrError::Internal("hc connect não expôs stdout".into()))?;
+            .ok_or_else(|| HerdrError::Internal("hc connect did not expose stdout".into()))?;
         let stderr = child
             .stderr
             .take()
-            .ok_or_else(|| HerdrError::Internal("hc connect não expôs stderr".into()))?;
+            .ok_or_else(|| HerdrError::Internal("hc connect did not expose stderr".into()))?;
         let stderr_bytes = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&stderr_bytes);
         tokio::spawn(async move {
@@ -87,7 +87,7 @@ impl StdioTransport {
         })
     }
 
-    /// Quantidade de bytes de stderr drenados, sem revelar conteúdo.
+    /// Number of stderr bytes drained, without revealing content.
     pub fn stderr_bytes(&self) -> u64 {
         self.stderr_bytes.load(Ordering::Relaxed)
     }
@@ -95,7 +95,7 @@ impl StdioTransport {
 
 impl Drop for StdioTransport {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.lock().expect("child lock envenenado").take() {
+        if let Some(mut child) = self.child.lock().expect("child lock poisoned").take() {
             let _ = child.start_kill();
         }
     }
@@ -107,7 +107,7 @@ impl Transport for StdioTransport {
         let mut stdin = self.stdin.lock().await;
         let stdin = stdin
             .as_mut()
-            .ok_or_else(|| HerdrError::Transport("stdin de hc connect fechado".into()))?;
+            .ok_or_else(|| HerdrError::Transport("hc connect stdin closed".into()))?;
         let mut bytes = serde_json::to_vec(&message)
             .map_err(|err| HerdrError::Internal(format!("serializar JSON-RPC: {err}")))?;
         bytes.push(b'\n');
@@ -126,7 +126,7 @@ impl Transport for StdioTransport {
         let mut stdout = self.stdout.lock().await;
         let stdout = stdout
             .as_mut()
-            .ok_or_else(|| HerdrError::Transport("stdout de hc connect fechado".into()))?;
+            .ok_or_else(|| HerdrError::Transport("hc connect stdout closed".into()))?;
         let mut decoder = self.decoder.lock().await;
         loop {
             if let Some(message) = decoder.pop() {
@@ -136,7 +136,7 @@ impl Transport for StdioTransport {
             let read = stdout
                 .read(&mut chunk)
                 .await
-                .map_err(|err| HerdrError::Transport(format!("leitura de hc connect: {err}")))?;
+                .map_err(|err| HerdrError::Transport(format!("hc connect read: {err}")))?;
             if read == 0 {
                 decoder.finish()?;
                 return Err(HerdrError::Transport("hc connect encerrou (EOF)".into()));
@@ -147,7 +147,7 @@ impl Transport for StdioTransport {
 
     async fn close(&self) -> Result<(), HerdrError> {
         *self.stdin.lock().await = None;
-        let child = self.child.lock().expect("child lock envenenado").take();
+        let child = self.child.lock().expect("child lock poisoned").take();
         if let Some(mut child) = child {
             let _ = child.start_kill();
             if tokio::time::timeout(Duration::from_secs(2), child.wait())

@@ -1,4 +1,4 @@
-//! Validação e serialização canônica na fronteira do SQLite.
+//! Validation and canonical serialization at the SQLite boundary.
 
 use std::fmt;
 use std::str::FromStr;
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::StoreError;
 
-/// SHA-256 canônico em hexadecimal minúsculo.
+/// Canonical SHA-256 in lowercase hexadecimal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Sha256Hash(String);
@@ -40,17 +40,17 @@ impl FromStr for Sha256Hash {
 
 pub fn validate_timestamp(value: i64, field: &str) -> Result<(), StoreError> {
     if value < 0 {
-        return Err(StoreError::InvalidValue(format!("{field} deve ser >= 0")));
+        return Err(StoreError::InvalidValue(format!("{field} must be >= 0")));
     }
     Ok(())
 }
 
 pub fn validate_ulid(raw: &str, field: &str) -> Result<(), StoreError> {
     let parsed = ulid::Ulid::from_string(raw)
-        .map_err(|_| StoreError::InvalidValue(format!("{field} não é ULID")))?;
+        .map_err(|_| StoreError::InvalidValue(format!("{field} is not a ULID")))?;
     if parsed.to_string() != raw {
         return Err(StoreError::InvalidValue(format!(
-            "{field} deve ser ULID canônico em maiúsculas"
+            "{field} must be a canonical ULID in uppercase"
         )));
     }
     Ok(())
@@ -63,7 +63,7 @@ pub fn validate_hash(raw: &str, field: &str) -> Result<(), StoreError> {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(StoreError::InvalidValue(format!(
-            "{field} deve ser SHA-256 hexadecimal minúsculo"
+            "{field} must be a lowercase hexadecimal SHA-256"
         )));
     }
     Ok(())
@@ -72,7 +72,7 @@ pub fn validate_hash(raw: &str, field: &str) -> Result<(), StoreError> {
 pub fn validate_text(raw: &str, field: &str, max_len: usize) -> Result<(), StoreError> {
     if raw.is_empty() || raw.len() > max_len || raw.contains('\0') {
         return Err(StoreError::InvalidValue(format!(
-            "{field} deve ter entre 1 e {max_len} bytes e não conter NUL"
+            "{field} must be between 1 and {max_len} bytes and contain no NUL"
         )));
     }
     Ok(())
@@ -86,8 +86,8 @@ pub fn parse_json<T: DeserializeOwned>(raw: &str, field: &str) -> Result<T, Stor
     serde_json::from_str(raw).map_err(|error| StoreError::InvalidJson(format!("{field}: {error}")))
 }
 
-/// Hash de uma representação versionada. `serde_json` ordena as chaves do Map
-/// por padrão; comandos tipados evitam diferenças de formatação e números.
+/// Hash of a versioned representation. `serde_json` sorts the keys of the Map
+/// by default; typed commands avoid formatting and number differences.
 pub fn canonical_hash<T: Serialize>(version: u32, value: &T) -> Result<Sha256Hash, StoreError> {
     #[derive(Serialize)]
     struct Envelope<'a, T> {
@@ -107,8 +107,8 @@ pub fn payload_hash<T: Serialize>(value: &T) -> Result<Sha256Hash, StoreError> {
     canonical_hash(1, value)
 }
 
-/// Backoff exponencial saturado, sem aleatoriedade. O scheduler pode somar
-/// jitter antes de chamar o store; o store nunca consulta o relógio.
+/// Saturated exponential backoff, without randomness. The scheduler may add
+/// jitter before calling the store; the store never reads the clock.
 pub fn exponential_backoff(attempt: u32, base_ms: i64, max_ms: i64) -> i64 {
     if attempt == 0 || base_ms <= 0 || max_ms <= 0 {
         return 0;
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn ulid_exige_canonico() {
         assert!(validate_ulid(&ulid::Ulid::new().to_string(), "id").is_ok());
-        assert!(validate_ulid("nao-e-ulid", "id").is_err());
+        assert!(validate_ulid("not-a-ulid", "id").is_err());
     }
 
     #[test]

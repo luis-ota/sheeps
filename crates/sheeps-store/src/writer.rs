@@ -1,4 +1,4 @@
-//! Handle do writer único. A conexão não é clonada nem compartilhada.
+//! Handle of the single writer. The connection is neither cloned nor shared.
 
 use std::path::{Path, PathBuf};
 
@@ -13,11 +13,11 @@ use crate::connection::{
 use crate::health::{self, HealthReport};
 use crate::model::OpenReport;
 
-/// Dono da conexão read-write e do lock do rebanho.
+/// Owner of the read-write connection and of the herd lock.
 ///
-/// O drop fecha a conexão antes de liberar o lock (ordem dos campos). O handle
-/// deliberadamente não implementa `Clone`; o coordenador deve possuir uma única
-/// thread dona deste valor e receber comandos por um canal.
+/// Drop closes the connection before releasing the lock (field order). The handle
+/// deliberately does not implement `Clone`; the coordinator must own a single
+/// thread that owns this value and receives commands through a channel.
 pub struct Store {
     path: PathBuf,
     connection: Connection,
@@ -35,17 +35,17 @@ impl std::fmt::Debug for Store {
 }
 
 impl Store {
-    /// Abre ou cria o banco, adquire o lock e aplica migrations pendentes.
+    /// Opens or creates the database, acquires the lock and applies pending migrations.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
         Self::open_with_report(path).map(|(store, _)| store)
     }
 
-    /// Abertura com contagens de recuperação para logs/metricas do coordenador.
+    /// Opening with recovery counts for coordinator logs/metrics.
     pub fn open_with_report(path: impl Into<PathBuf>) -> Result<(Self, OpenReport), StoreError> {
         let path = prepare_database_path(&path.into())?;
         let directory = path
             .parent()
-            .ok_or_else(|| StoreError::InvalidPath("banco sem diretório".to_owned()))?;
+            .ok_or_else(|| StoreError::InvalidPath("database has no directory".to_owned()))?;
         let writer_lock = acquire_writer_lock(directory)?;
         prepare_herd_subdirectories(directory)?;
         let mut connection = open_writer_connection(&path)?;
@@ -62,7 +62,7 @@ impl Store {
             path = %path.display(),
             recovered_leases,
             expired_inflight_outbox,
-            "writer do store aberto"
+            "store writer opened"
         );
 
         Ok((

@@ -14,7 +14,7 @@ use ulid::Ulid;
 
 pub fn hash(label: &str) -> Sha256Hash {
     use sha2::{Digest, Sha256};
-    Sha256Hash::parse(&format!("{:x}", Sha256::digest(label.as_bytes()))).expect("hash de teste")
+    Sha256Hash::parse(&format!("{:x}", Sha256::digest(label.as_bytes()))).expect("test hash")
 }
 
 pub fn database_path(directory: &tempfile::TempDir) -> PathBuf {
@@ -75,7 +75,7 @@ pub fn create_bot(store: &mut Store, now: i64) -> BotId {
             policy_hash: hash("policy"),
             created_at_ms: now,
         })
-        .expect("criar versão");
+        .expect("create version");
     bot_id
 }
 

@@ -1,22 +1,22 @@
-//! Reconciliação desejado ↔ observado (placeholder puro, sem Herdr).
+//! Desired ↔ observed reconciliation (pure placeholder, no Herdr).
 //!
-//! Regras da fase de runtime (docs/engineering/foundation.md §6): assinar
-//! eventos antes de ler snapshot, reconhecer `core_id`, reconstruir estado
-//! em `missed` e nunca repetir ação após timeout sem inspecionar o terminal.
+//! Rules of the runtime phase (docs/engineering/foundation.md §6): sign
+//! events before reading the snapshot, recognizing `core_id`, rebuilding state
+//! into `missed` and never repeat an action after a timeout without inspecting the terminal.
 
 use crate::model::RunState;
 
-/// Placeholder do Reconciler do coordenador.
+/// Placeholder of the coordinator's Reconciler.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Reconciler;
 
 impl Reconciler {
-    /// Indica divergência entre o estado desejado e o observado.
+    /// Indicates divergence between the desired and observed state.
     ///
-    /// A reconstrução real (eventos, snapshot autoritativo, `missed`)
-    /// chega na fase de runtime; aqui é só comparação pura.
+    /// Real reconstruction (events, authoritative snapshot, `missed`)
+    /// arrives in the runtime phase; here it is a pure comparison.
     pub fn diverged(&self, desired: RunState, observed: RunState) -> bool {
-        tracing::debug!(?desired, ?observed, "reconciliação placeholder");
+        tracing::debug!(?desired, ?observed, "placeholder reconciliation");
         desired != observed
     }
 }
@@ -26,7 +26,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn estados_iguais_nao_divergem() {
+    fn equal_states_do_not_diverge() {
         assert!(!Reconciler.diverged(RunState::Queued, RunState::Queued));
     }
 

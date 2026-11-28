@@ -1,6 +1,6 @@
-//! Modelos de domínio expostos pela porta Herdr.
+//! Domain models exposed by the Herdr port.
 //!
-//! Os tipos preservam fatos do Core; não inferem sucesso, aprovação ou conclusão.
+//! The types preserve Core facts; they do not infer success, approval or completion.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,22 +10,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::HerdrError;
 
-/// Referência durável a um terminal.
+/// Durable reference to a terminal.
 ///
-/// `terminal_id` é o ID local do Core (`t7`). Para máquinas remotas,
-/// `machine_id` é o ID permanente; o alias atual é resolvido pelo cliente.
+/// `terminal_id` is the Core's local ID (`t7`). For remote machines,
+/// `machine_id` is the permanent ID; the current alias is resolved by the client.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TerminalRef {
-    /// ID permanente do Core agregador.
+    /// Permanent ID of the aggregating Core.
     pub core_id: String,
-    /// ID permanente da máquina remota; `None` para o Core local.
+    /// Permanent ID of the remote machine; `None` for the local Core.
     pub machine_id: Option<String>,
-    /// ID local retornado pelo Core.
+    /// Local ID returned by the Core.
     pub terminal_id: String,
 }
 
 impl TerminalRef {
-    /// Cria uma referência local.
+    /// Creates a local reference.
     pub fn local(core_id: impl Into<String>, terminal_id: impl Into<String>) -> Self {
         Self {
             core_id: core_id.into(),
@@ -34,7 +34,7 @@ impl TerminalRef {
         }
     }
 
-    /// Cria uma referência remota.
+    /// Creates a remote reference.
     pub fn remote(
         core_id: impl Into<String>,
         machine_id: impl Into<String>,
@@ -47,7 +47,7 @@ impl TerminalRef {
         }
     }
 
-    /// Endereço volátil para uma chamada ao Core.
+    /// Volatile address for a call to the Core.
     pub fn address(&self, machine_alias: Option<&str>) -> String {
         match (&self.machine_id, machine_alias) {
             (Some(_), Some(alias)) => format!("{alias}/{}", self.terminal_id),
@@ -55,7 +55,7 @@ impl TerminalRef {
         }
     }
 
-    /// Forma estável para diagnósticos, sem depender de alias.
+    /// Stable form for diagnostics, without depending on the alias.
     pub fn as_display(&self) -> String {
         match &self.machine_id {
             Some(machine) => format!("{}/{}@{}", self.core_id, machine, self.terminal_id),
@@ -66,7 +66,7 @@ impl TerminalRef {
     pub(crate) fn validate(&self) -> Result<(), HerdrError> {
         if self.core_id.trim().is_empty() || self.terminal_id.trim().is_empty() {
             return Err(HerdrError::InvalidParams(
-                "TerminalRef exige core_id e terminal_id não vazios".into(),
+                "TerminalRef requires non-empty core_id and terminal_id".into(),
             ));
         }
         if self
@@ -75,7 +75,7 @@ impl TerminalRef {
             .is_some_and(|machine| machine.trim().is_empty())
         {
             return Err(HerdrError::InvalidParams(
-                "machine_id não pode ser vazio".into(),
+                "machine_id cannot be empty".into(),
             ));
         }
         Ok(())
@@ -88,38 +88,38 @@ impl fmt::Display for TerminalRef {
     }
 }
 
-/// Estado do registro do terminal, não do run.
+/// State of the terminal record, not of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TerminalState {
-    /// Programa vivo, inclusive um shell de recuperação ainda não iniciado.
+    /// Live program, including a recovery shell not yet started.
     Live,
-    /// Programa encerrado.
+    /// Program ended.
     Finished,
-    /// Palavra desconhecida do Core.
+    /// Unknown word from the Core.
     #[default]
     Unknown,
 }
 
-/// Status semântico reportado pelo programa via OSC 7501.
+/// Semantic status reported by the program via OSC 7501.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TerminalStatus {
-    /// Ausente ou palavra desconhecida.
+    /// Missing or unknown word.
     #[default]
     Unknown,
-    /// Programa aguardando; não é sucesso.
+    /// Program waiting; not success.
     Idle,
-    /// Programa trabalhando.
+    /// Program working.
     Working,
-    /// Programa bloqueado.
+    /// Program blocked.
     Blocked,
-    /// Resultado pronto para inspeção; não é sucesso.
+    /// Result ready for inspection; not success.
     Done,
-    /// Erro reportado pelo programa.
+    /// Error reported by the program.
     Error,
 }
 
 impl TerminalStatus {
-    /// Converte a palavra OSC 7501 sem inventar classificação.
+    /// Converts the OSC 7501 word without inventing a classification.
     pub fn from_word(word: &str) -> Self {
         match word {
             "idle" => Self::Idle,
@@ -131,7 +131,7 @@ impl TerminalStatus {
         }
     }
 
-    /// Palavra canônica, quando conhecida.
+    /// Canonical word, when known.
     pub fn as_word(self) -> Option<&'static str> {
         match self {
             Self::Idle => Some("idle"),
@@ -144,21 +144,21 @@ impl TerminalStatus {
     }
 }
 
-/// Classificação de um status `blocked`.
+/// Classification of a `blocked` status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockedKind {
-    /// Permissão do provider.
+    /// Provider permission.
     Permission,
-    /// Pergunta ao humano.
+    /// Question to the human.
     Question,
-    /// Autenticação necessária.
+    /// Authentication required.
     Auth,
-    /// Classificação ausente ou desconhecida.
+    /// Classification missing or unknown.
     Unknown,
 }
 
 impl BlockedKind {
-    /// Converte `kind` sem inferir pela mensagem.
+    /// Converts `kind` without inferring from the message.
     pub fn from_word(word: Option<&str>) -> Self {
         match word {
             Some("permission") => Self::Permission,
@@ -169,110 +169,110 @@ impl BlockedKind {
     }
 }
 
-/// Um registro OSC 7501, preservando a palavra original.
+/// An OSC 7501 record, preserving the original word.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramStatus {
-    /// Estado classificado; `Unknown` para palavras novas.
+    /// Classified state; `Unknown` for new words.
     pub state: TerminalStatus,
-    /// Palavra exata enviada pelo programa.
+    /// Exact word sent by the program.
     pub word: String,
-    /// Classificação de bloqueio, quando presente.
+    /// Block classification, when present.
     pub kind: Option<BlockedKind>,
-    /// Mensagem do programa.
+    /// Program message.
     pub msg: Option<String>,
-    /// Aplicação que reportou.
+    /// Application that reported it.
     pub app: Option<String>,
-    /// Progresso de 0 a 100, quando reportado.
+    /// Progress from 0 to 100, when reported.
     pub progress: Option<u8>,
-    /// Título do registro.
+    /// Record title.
     pub title: Option<String>,
 }
 
 /// Processo em foreground do terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForegroundProcess {
-    /// PID do líder do grupo.
+    /// PID of the group leader.
     pub pid: u32,
-    /// Nome do processo.
+    /// Process name.
     pub name: String,
-    ///argv observado.
+    ///argv observed.
     pub argv: Vec<String>,
-    /// Diretório atual resolvido pelo SO.
+    /// Current directory resolved by the OS.
     pub cwd: String,
 }
 
-/// Registro completo de um terminal.
+/// Full record of a terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalRecord {
-    /// Referência durável.
+    /// Durable reference.
     pub terminal: TerminalRef,
-    /// Estado do registro.
+    /// Record state.
     pub state: TerminalState,
-    /// Palavra original de `state`, para forward compatibility.
+    /// Original word of `state`, for forward compatibility.
     pub state_word: String,
-    /// Status raiz OSC 7501.
+    /// Root OSC 7501 status.
     pub status: Option<ProgramStatus>,
-    /// Outros registros OSC 7501 por ID.
+    /// Other OSC 7501 records by ID.
     pub records: BTreeMap<String, ProgramStatus>,
-    /// Se o programa já reportou algum status.
+    /// Whether the program has reported any status.
     pub reported: bool,
-    /// Contador de turnos do Core.
+    /// Core turn counter.
     pub turn: u64,
-    /// Pai, quando presente.
+    /// Parent, when present.
     pub parent: Option<TerminalRef>,
-    /// Labels atuais; o mapa é completo.
+    /// Current labels; the map is complete.
     pub labels: BTreeMap<String, String>,
-    /// Nome de UX, nunca identidade.
+    /// UX name, never an identity.
     pub name: Option<String>,
-    /// Título atual.
+    /// Current title.
     pub title: String,
-    /// Motivo de fim, perda ou pendência.
+    /// Reason for ending, loss or pending state.
     pub reason: Option<String>,
-    /// Código de saída, quando disponível.
+    /// Exit code, when available.
     pub exit_code: Option<i32>,
-    /// Sinal Unix, quando disponível.
+    /// Unix signal, when available.
     pub signal: Option<i32>,
-    /// PID do programa, quando vivo.
+    /// Program PID, when alive.
     pub pid: Option<u32>,
-    /// Foreground observado.
+    /// Observed foreground.
     pub foreground: Option<ForegroundProcess>,
-    /// Recupera com shell novo após perda; não retoma a tarefa.
+    /// Recovers with a new shell after loss; does not resume the task.
     pub keep: bool,
-    /// Dimensões atuais.
+    /// Current dimensions.
     pub cols: u16,
-    /// Dimensões atuais.
+    /// Current dimensions.
     pub rows: u16,
-    /// Criação em milissegundos desde a época.
+    /// Creation in milliseconds since the epoch.
     pub created_ms: u64,
-    /// Fim em milissegundos desde a época.
+    /// End in milliseconds since the epoch.
     pub finished_ms: Option<u64>,
-    /// Última mudança de status em milissegundos desde a época.
+    /// Last status change in milliseconds since the epoch.
     pub status_ms: Option<u64>,
-    /// `exact` ou `inexact` após crash do Core.
+    /// `exact` or `inexact` after a Core crash.
     pub screen: String,
     ///argv inicial.
     pub argv: Vec<String>,
-    /// Diretório inicial.
+    /// Initial directory.
     pub cwd: String,
 }
 
 impl TerminalRecord {
-    /// Referência durável do registro.
+    /// Durable reference of the record.
     pub fn terminal_ref(&self) -> &TerminalRef {
         &self.terminal
     }
 
-    /// Se o programa está vivo (inclusive recuperação pendente).
+    /// Whether the program is alive (including a pending recovery).
     pub fn is_live(&self) -> bool {
         self.state == TerminalState::Live
     }
 
-    /// Se o spawn inicial ainda está pendente.
+    /// Whether the initial spawn is still pending.
     pub fn is_spawn_pending(&self) -> bool {
         self.reason.as_deref() == Some("spawn_pending")
     }
 
-    /// Se todos os labels do filtro estão presentes.
+    /// Whether all labels of the filter are present.
     pub fn matches_labels(&self, labels: &BTreeMap<String, String>) -> bool {
         labels
             .iter()
@@ -280,27 +280,27 @@ impl TerminalRecord {
     }
 }
 
-/// Tamanho inicial explícito e determinístico.
+/// Explicit and deterministic initial size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSize {
-    /// Colunas, pelo menos 1.
+    /// Columns, at least 1.
     pub cols: u16,
-    /// Linhas, pelo menos 1.
+    /// Rows, at least 1.
     pub rows: u16,
 }
 
 impl TerminalSize {
-    /// Tamanho padrão do Sheeps, sem depender do default headless do Core.
+    /// Default Sheeps size, without depending on the Core's headless default.
     pub const DEFAULT: Self = Self {
         cols: 120,
         rows: 40,
     };
 
-    /// Valida dimensões.
+    /// Validates dimensions.
     pub fn validate(&self) -> Result<(), HerdrError> {
         if self.cols == 0 || self.rows == 0 {
             return Err(HerdrError::InvalidParams(
-                "dimensões iniciais precisam ser maiores que zero".into(),
+                "initial dimensions must be greater than zero".into(),
             ));
         }
         Ok(())
@@ -313,17 +313,17 @@ impl Default for TerminalSize {
     }
 }
 
-/// Filtro de listagem. O Core exige todas as labels.
+/// Listing filter. The Core requires all labels.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TerminalFilter {
-    /// Labels obrigatórias.
+    /// Required labels.
     pub labels: BTreeMap<String, String>,
-    /// Incluir terminais finalizados.
+    /// Include ended terminals.
     pub include_finished: bool,
 }
 
 impl TerminalFilter {
-    /// Filtro canônico de terminais do Sheeps.
+    /// Canonical Sheeps terminal filter.
     pub fn sheeps(herd_id: &str) -> Self {
         Self {
             labels: BTreeMap::from([
@@ -335,50 +335,50 @@ impl TerminalFilter {
     }
 }
 
-/// Vista de uma máquina remota.
+/// View of a remote machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineView {
-    /// ID permanente do Core remoto.
+    /// Permanent ID of the remote Core.
     pub id: String,
-    /// Alias atual, volátil.
+    /// Current alias, volatile.
     pub name: String,
-    /// Hostname anunciado.
+    /// Advertised hostname.
     pub host: String,
-    /// Versão do `hc` quando visto.
+    /// `hc` version when seen.
     pub version: String,
-    /// Estado da conexão.
+    /// Connection state.
     pub state: String,
-    /// Alvo SSH ou comando `via`.
+    /// SSH target or `via` command.
     pub target: String,
-    /// Sessão remota.
+    /// Remote session.
     pub session: Option<String>,
-    /// Marcador de máquina temporária; não a destrói.
+    /// Temporary-machine marker; does not destroy it.
     pub temporary: bool,
-    /// Se `target` é um comando provedor.
+    /// Whether `target` is a provider command.
     pub via: bool,
-    /// Motivo de indisponibilidade.
+    /// Reason for unavailability.
     pub why: Option<String>,
-    /// Desde quando está desconectada, em ms desde a época.
+    /// Since when it has been disconnected, in ms since the epoch.
     pub since_ms: Option<u64>,
-    /// Proteção contra logout, quando conhecida.
+    /// Protection against logout, when known.
     pub keeps_running_after_logout: Option<bool>,
-    /// Usuário de linger remoto.
+    /// Remote linger user.
     pub logout_linger_user: Option<String>,
 }
 
-/// Snapshot autoritativo de terminais.
+/// Authoritative snapshot of terminals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSnapshot {
-    /// Terminais retornados pelo Core.
+    /// Terminals returned by the Core.
     pub terminals: Vec<TerminalRecord>,
-    /// Finalizados omitidos pelo filtro.
+    /// Ended terminals omitted by the filter.
     pub hidden_finished: u64,
-    /// Máquinas agregadas e seus aliases atuais.
+    /// Aggregated machines and their current aliases.
     pub machines: Vec<MachineView>,
 }
 
 impl TerminalSnapshot {
-    /// Substitui o mapa de aliases a partir deste snapshot.
+    /// Replaces the alias map from this snapshot.
     pub fn machine_aliases(&self) -> BTreeMap<String, String> {
         self.machines
             .iter()
@@ -387,33 +387,33 @@ impl TerminalSnapshot {
     }
 }
 
-/// Pedido de criação de terminal.
+/// Terminal creation request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnRequest {
-    /// Programa e argumentos explícitos; nunca `sh -c` por padrão.
+    /// Explicit program and arguments; never `sh -c` by default.
     pub argv: Vec<String>,
-    /// Diretório de trabalho.
+    /// Working directory.
     pub cwd: Option<std::path::PathBuf>,
-    /// Overrides de ambiente do run.
+    /// Environment overrides of the run.
     pub environment: BTreeMap<String, String>,
-    /// Labels aplicadas atomicamente no `terminal.run`.
+    /// Labels applied atomically in `terminal.run`.
     pub labels: BTreeMap<String, String>,
-    /// Pai explícito; `None` cria raiz sem pai.
+    /// Explicit parent; `None` creates a root without a parent.
     pub parent: Option<TerminalRef>,
-    /// Manter shell de recuperação após perda.
+    /// Keep the recovery shell after loss.
     pub keep: bool,
-    /// Tamanho inicial.
+    /// Initial size.
     pub size: TerminalSize,
-    /// ID permanente da máquina alvo; `None` usa o Core local.
+    /// Permanent ID of the target machine; `None` uses the local Core.
     pub machine_id: Option<String>,
-    /// Nome de UX opcional.
+    /// Optional UX name.
     pub name: Option<String>,
-    /// Filho pode sobreviver ao pai.
+    /// Child may survive the parent.
     pub outlive_parent: bool,
 }
 
 impl SpawnRequest {
-    /// Cria um pedido raiz com tamanho determinístico.
+    /// Creates a root request with deterministic size.
     pub fn root(argv: Vec<String>, labels: BTreeMap<String, String>) -> Self {
         Self {
             argv,
@@ -432,7 +432,7 @@ impl SpawnRequest {
     pub(crate) fn validate(&self) -> Result<(), HerdrError> {
         if self.argv.is_empty() || self.argv[0].trim().is_empty() {
             return Err(HerdrError::InvalidParams(
-                "spawn exige argv não vazio".into(),
+                "spawn requires a non-empty argv".into(),
             ));
         }
         self.size.validate()?;
@@ -443,14 +443,14 @@ impl SpawnRequest {
         if let Some(machine_id) = &self.machine_id {
             if machine_id.trim().is_empty() {
                 return Err(HerdrError::InvalidParams(
-                    "machine_id não pode ser vazio".into(),
+                    "machine_id cannot be empty".into(),
                 ));
             }
         }
         if let Some(cwd) = &self.cwd {
             if cwd.to_str().is_none() {
                 return Err(HerdrError::InvalidParams(
-                    "cwd deve ser UTF-8 para JSON-RPC".into(),
+                    "cwd must be UTF-8 for JSON-RPC".into(),
                 ));
             }
         }
@@ -462,7 +462,7 @@ impl SpawnRequest {
                 });
             if !valid {
                 return Err(HerdrError::InvalidParams(
-                    "nome deve ter 1..32 caracteres a-z, 0-9, - _ .".into(),
+                    "name must have 1..32 characters a-z, 0-9, - _ .".into(),
                 ));
             }
         }
@@ -470,43 +470,43 @@ impl SpawnRequest {
     }
 }
 
-/// Pedido de envio de input. `force` não é exposto.
+/// Input send request. `force` is not exposed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendRequest {
     /// Terminal alvo.
     pub terminal: TerminalRef,
-    /// Texto completo; o Core cola e envia Enter.
+    /// Full text; the Core pastes and sends Enter.
     pub text: String,
-    /// Caller opaco e estável para correlacionar wait.
+    /// Opaque and stable caller to correlate wait.
     pub caller: Option<String>,
-    /// Só envia se o status exato for este.
+    /// Only sends if the exact status is this one.
     pub if_status: Option<TerminalStatus>,
 }
 
-/// Resultado de envio de input.
+/// Result of sending input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendOutcome {
-    /// Turno em que o texto entrou.
+    /// Turn in which the text entered.
     pub turn: u64,
-    /// Status exato no momento do envio.
+    /// Exact status at the time of sending.
     pub status: Option<String>,
-    /// `Some(true/false)` quando observado; `None` não prova sucesso.
+    /// `Some(true/false)` when observed; `None` does not prove success.
     pub started: Option<bool>,
 }
 
-/// Pedido de leitura.
+/// Read request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRequest {
     /// Terminal alvo.
     pub terminal: TerminalRef,
-    /// Linhas de histórico acima da tela.
+    /// History lines above the screen.
     pub lines: u64,
-    /// Caller opaco para correlação.
+    /// Opaque caller for correlation.
     pub caller: Option<String>,
 }
 
 impl ReadRequest {
-    /// Leitura da tela sem histórico.
+    /// Screen read without history.
     pub fn screen(terminal: TerminalRef) -> Self {
         Self {
             terminal,
@@ -516,38 +516,38 @@ impl ReadRequest {
     }
 }
 
-/// Leitura pode ser parcial; `text` não é transcrição autoritativa.
+/// A read may be partial; `text` is not an authoritative transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalRead {
-    /// Texto observado.
+    /// Observed text.
     pub text: String,
-    /// Se tudo o que foi pedido está presente.
+    /// Whether everything requested is present.
     pub complete: bool,
-    /// `screen`, `history` ou `stitched`.
+    /// `screen`, `history` or `stitched`.
     pub how: String,
-    /// Por que apenas a tela foi lida.
+    /// Why only the screen was read.
     pub why: Option<String>,
 }
 
-/// Pedido de espera. Não há `after_turn` no protocolo do Core.
+/// Wait request. There is no `after_turn` in the Core protocol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitRequest {
     /// Terminal alvo.
     pub terminal: TerminalRef,
-    /// Caller estável, o mesmo usado no `send`.
+    /// Stable caller, the same one used in `send`.
     pub caller: String,
-    /// Timeout de check-in do Core, em segundos.
+    /// Core check-in timeout, in seconds.
     pub timeout: Duration,
-    /// Texto de output que encerra a espera.
+    /// Output text that ends the wait.
     pub output: Option<String>,
-    /// Esperar filhos em vez do terminal.
+    /// Wait for children instead of the terminal.
     pub children: Option<ChildrenMode>,
-    /// Turno esperado, validado pelo cliente quando presente.
+    /// Expected turn, validated by the client when present.
     pub expected_turn: Option<u64>,
 }
 
 impl WaitRequest {
-    /// Cria uma espera para o turno enviado.
+    /// Creates a wait for the sent turn.
     pub fn for_turn(terminal: TerminalRef, caller: String, turn: u64) -> Self {
         Self {
             terminal,
@@ -560,46 +560,46 @@ impl WaitRequest {
     }
 }
 
-/// Modo de espera por filhos.
+/// Wait mode for children.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChildrenMode {
-    /// Próxima notícia.
+    /// Next notice.
     Any,
-    /// Até nenhum filho estar trabalhando.
+    /// Until no child is working.
     All,
 }
 
-/// Resultado completo de `terminal.wait`.
+/// Full result of `terminal.wait`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitOutcome {
-    /// Terminal relatado pelo Core.
+    /// Terminal reported by the Core.
     pub terminal: TerminalRef,
-    /// `false` em timeout é check-in, não conclusão.
+    /// `false` on timeout is a check-in, not completion.
     pub ended: bool,
-    /// Motivo exato retornado pelo Core.
+    /// Exact reason returned by the Core.
     pub reason: String,
-    /// Turno correlacionado.
+    /// Correlated turn.
     pub turn: u64,
     /// Status exato no check-in.
     pub status: Option<String>,
-    /// Código de saída.
+    /// Exit code.
     pub exit_code: Option<i32>,
-    /// Sinal Unix.
+    /// Unix signal.
     pub signal: Option<i32>,
-    /// Remetente de uma mensagem; `None` significa pessoa.
+    /// Sender of a message; `None` means a person.
     pub from: Option<String>,
-    /// Resultados de filhos, quando pedidos.
+    /// Child results, when requested.
     pub children: Vec<WaitOutcome>,
 }
 
 impl WaitOutcome {
-    /// Timeout e mensagem são check-ins.
+    /// Timeout and message are check-ins.
     pub fn is_check_in(&self) -> bool {
         !self.ended || matches!(self.reason.as_str(), "timeout" | "message" | "not_started")
     }
 }
 
-/// Patch de labels; valor vazio remove a chave.
+/// Label patch; an empty value removes the key.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LabelPatch(pub BTreeMap<String, String>);
 
@@ -610,14 +610,14 @@ impl From<BTreeMap<String, String>> for LabelPatch {
 }
 
 impl LabelPatch {
-    /// Valida chaves e valores sem aceitar segredos ou quebras de linha.
+    /// Validates keys and values without accepting secrets or line breaks.
     pub fn validate(&self) -> Result<(), HerdrError> {
         for (key, value) in &self.0 {
             validate_label_key(key)?;
             if value.is_empty() {
                 if is_ownership_key(key) {
                     return Err(HerdrError::InvalidParams(format!(
-                        "label de ownership {key} não pode ser removida"
+                        "ownership label {key} cannot be removed"
                     )));
                 }
                 continue;
@@ -627,7 +627,7 @@ impl LabelPatch {
         Ok(())
     }
 
-    /// Aplica o patch a um mapa completo.
+    /// Applies the patch to a full map.
     pub fn apply(&self, labels: &mut BTreeMap<String, String>) {
         for (key, value) in &self.0 {
             if value.is_empty() {
@@ -639,7 +639,7 @@ impl LabelPatch {
     }
 }
 
-/// Labels canônicas de ownership do Sheeps.
+/// Canonical Sheeps ownership labels.
 pub const SHEEPS_MARKER: &str = "sheeps";
 pub const HERD_LABEL: &str = "sheeps.herd";
 pub const BOT_LABEL: &str = "sheeps.bot_id";
@@ -670,7 +670,7 @@ fn validate_label_key(key: &str) -> Result<(), HerdrError> {
         Ok(())
     } else {
         Err(HerdrError::InvalidParams(format!(
-            "chave de label inválida: {key}"
+            "invalid label key: {key}"
         )))
     }
 }
@@ -678,26 +678,26 @@ fn validate_label_key(key: &str) -> Result<(), HerdrError> {
 fn validate_label_value(key: &str, value: &str) -> Result<(), HerdrError> {
     if value.len() > 256 || value.chars().any(char::is_control) {
         return Err(HerdrError::InvalidParams(format!(
-            "valor da label {key} excede o limite ou contém controle"
+            "label value {key} exceeds the limit or contains control characters"
         )));
     }
     match key {
         SHEEPS_MARKER if value != "true" => {
             return Err(HerdrError::InvalidParams(
-                "label sheeps deve ser true".into(),
+                "sheeps label must be true".into(),
             ));
         }
         BOT_LABEL | RUN_LABEL | SPAWN_LABEL => {
             ulid::Ulid::from_string(value)
-                .map_err(|_| HerdrError::InvalidParams(format!("{key} deve ser um ULID")))?;
+                .map_err(|_| HerdrError::InvalidParams(format!("{key} must be a ULID")))?;
         }
         ATTEMPT_LABEL => {
             let attempt: u32 = value.parse().map_err(|_| {
-                HerdrError::InvalidParams("sheeps.attempt deve ser inteiro positivo".into())
+                HerdrError::InvalidParams("sheeps.attempt must be a positive integer".into())
             })?;
             if attempt == 0 {
                 return Err(HerdrError::InvalidParams(
-                    "sheeps.attempt deve ser inteiro positivo".into(),
+                    "sheeps.attempt must be a positive integer".into(),
                 ));
             }
         }
@@ -706,10 +706,10 @@ fn validate_label_value(key: &str, value: &str) -> Result<(), HerdrError> {
     Ok(())
 }
 
-/// Ownership completo de um run/tentativa.
+/// Full ownership of a run/attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOwnership {
-    /// Rebanho.
+    /// Herd.
     pub herd_id: String,
     /// Bot ULID.
     pub bot_id: String,
@@ -717,21 +717,21 @@ pub struct RunOwnership {
     pub run_id: String,
     /// Tentativa positiva.
     pub attempt: u32,
-    /// Token ULID de idempotência local do spawn.
+    /// ULID token for the spawn's local idempotency.
     pub spawn_id: String,
 }
 
 impl RunOwnership {
-    /// Valida e produz o mapa canônico de labels.
+    /// Validates and produces the canonical label map.
     pub fn labels(&self) -> Result<BTreeMap<String, String>, HerdrError> {
         if self.herd_id.trim().is_empty() || self.herd_id.len() > 128 {
             return Err(HerdrError::InvalidParams(
-                "herd_id deve ter 1..128 caracteres".into(),
+                "herd_id must have 1..128 characters".into(),
             ));
         }
         if self.herd_id.chars().any(char::is_control) {
             return Err(HerdrError::InvalidParams(
-                "herd_id não pode conter controle".into(),
+                "herd_id cannot contain control characters".into(),
             ));
         }
         let labels = BTreeMap::from([
@@ -746,7 +746,7 @@ impl RunOwnership {
         Ok(labels)
     }
 
-    /// Lê ownership somente se todas as labels canônicas existem.
+    /// Reads ownership only if all canonical labels exist.
     pub fn from_labels(labels: &BTreeMap<String, String>) -> Result<Option<Self>, HerdrError> {
         let required = [HERD_LABEL, BOT_LABEL, RUN_LABEL, ATTEMPT_LABEL, SPAWN_LABEL];
         if !required.iter().all(|key| labels.contains_key(*key)) {
@@ -758,14 +758,14 @@ impl RunOwnership {
             run_id: labels[RUN_LABEL].clone(),
             attempt: labels[ATTEMPT_LABEL]
                 .parse()
-                .map_err(|_| HerdrError::Conflict("attempt inválido".into()))?,
+                .map_err(|_| HerdrError::Conflict("invalid attempt".into()))?,
             spawn_id: labels[SPAWN_LABEL].clone(),
         };
         ownership.labels()?;
         Ok(Some(ownership))
     }
 
-    /// Se o registro carrega exatamente este ownership.
+    /// Whether the record carries exactly this ownership.
     pub fn matches(&self, labels: &BTreeMap<String, String>) -> bool {
         labels.get(SHEEPS_MARKER).map(String::as_str) == Some("true")
             && labels.get(HERD_LABEL) == Some(&self.herd_id)
@@ -776,7 +776,7 @@ impl RunOwnership {
     }
 }
 
-/// Impede sobrescrever ownership já estabelecido.
+/// Prevents overwriting ownership that is already established.
 pub(crate) fn ensure_no_ownership_conflict(
     existing: &BTreeMap<String, String>,
     patch: &LabelPatch,
@@ -786,7 +786,7 @@ pub(crate) fn ensure_no_ownership_conflict(
             if let Some(current) = existing.get(*key) {
                 if current != next {
                     return Err(HerdrError::Conflict(format!(
-                        "label de ownership {key} já pertence a outro run/spawn"
+                        "ownership label {key} already belongs to another run/spawn"
                     )));
                 }
             }
@@ -795,19 +795,19 @@ pub(crate) fn ensure_no_ownership_conflict(
     Ok(())
 }
 
-/// Filtro da subscrição de eventos.
+/// Filter for the event subscription.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct EventFilter {
-    /// Labels obrigatórias.
+    /// Required labels.
     pub labels: BTreeMap<String, String>,
-    /// Terminal específico.
+    /// Specific terminal.
     pub terminal: Option<TerminalRef>,
-    /// Filhos de um terminal.
+    /// Children of a terminal.
     pub children_of: Option<TerminalRef>,
 }
 
 impl EventFilter {
-    /// Filtro canônico de terminais do Sheeps.
+    /// Canonical Sheeps terminal filter.
     pub fn sheeps(herd_id: &str) -> Self {
         Self {
             labels: BTreeMap::from([
@@ -829,43 +829,43 @@ impl EventFilter {
         }
         if self.terminal.is_some() && self.children_of.is_some() {
             return Err(HerdrError::InvalidParams(
-                "event filter não aceita terminal e children_of juntos".into(),
+                "event filter does not accept terminal and children_of together".into(),
             ));
         }
         Ok(())
     }
 }
 
-/// Efeito observado de `terminal.interrupt`.
+/// Observed effect of `terminal.interrupt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InterruptEffect {
-    /// Saiu de working ou voltou ao prompt.
+    /// Left working or returned to the prompt.
     Stopped,
     /// Programa encerrou.
     Exited,
-    /// Continuou trabalhando.
+    /// Kept working.
     StillWorking,
-    /// Programa não reporta status ou palavra desconhecida.
+    /// Program does not report a status or unknown word.
     Unknown(String),
 }
 
-/// Resultado de interrupção, sem escalar para kill.
+/// Interrupt result, without escalating to kill.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptOutcome {
-    /// Tecla enviada (`esc` ou `ctrl+c`).
+    /// Key sent (`esc` or `ctrl+c`).
     pub key: String,
-    /// Efeito observado.
+    /// Observed effect.
     pub outcome: InterruptEffect,
 }
 
-/// Política de cancelamento de uma árvore.
+/// Cancellation policy for a tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelPolicy {
-    /// Tempo de observação após interromper folhas.
+    /// Observation time after interrupting leaves.
     pub interrupt_timeout: Duration,
-    /// Prazo total do cancelamento.
+    /// Total cancellation deadline.
     pub overall_timeout: Duration,
-    /// Número máximo de passagens de listagem/kill.
+    /// Maximum number of list/kill passes.
     pub max_passes: u32,
 }
 
@@ -890,24 +890,24 @@ impl CancelPolicy {
     }
 }
 
-/// Resultado do cancelamento.
+/// Cancellation result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelOutcome {
     /// Raiz pedida.
     pub root: TerminalRef,
     /// Terminais interrompidos.
     pub interrupted: Vec<TerminalRef>,
-    /// Terminais finalizados por kill.
+    /// Terminals ended by kill.
     pub killed: Vec<TerminalRef>,
-    /// Terminais já finalizados.
+    /// Terminals already finished.
     pub already_finished: Vec<TerminalRef>,
-    /// Terminais ainda vivos ou pendentes.
+    /// Terminals still alive or pending.
     pub remaining: Vec<TerminalRef>,
-    /// Se nenhum terminal observado restou.
+    /// Whether no observed terminal remains.
     pub complete: bool,
-    /// Processos destacados podem sobreviver mesmo com a árvore observada vazia.
+    /// Detached processes may survive even when the observed tree is empty.
     pub detached_processes_may_survive: bool,
-    /// Falhas parciais observadas.
+    /// Observed partial failures.
     pub errors: Vec<String>,
 }
 
@@ -933,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn ownership_valida_ulids_e_attempt() {
+    fn ownership_validates_ulids_and_attempt() {
         let owner = ownership();
         let labels = owner.labels().unwrap();
         assert_eq!(
@@ -950,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_nao_sobrescreve_ownership() {
+    fn patch_does_not_overwrite_ownership() {
         let labels = ownership().labels().unwrap();
         let patch = LabelPatch(BTreeMap::from([(
             RUN_LABEL.into(),
@@ -963,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn label_rejeita_controle_e_segredo_longo() {
+    fn label_rejects_control_and_long_secret() {
         let patch = LabelPatch(BTreeMap::from([("note".into(), "a\nb".into())]));
         assert!(patch.validate().is_err());
         let patch = LabelPatch(BTreeMap::from([("note".into(), "x".repeat(257))]));
@@ -971,7 +971,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_timeout_e_message_sao_check_in() {
+    fn wait_timeout_and_message_are_check_in() {
         let mut outcome = WaitOutcome {
             terminal: TerminalRef::local("core", "t1"),
             ended: false,

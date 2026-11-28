@@ -1,6 +1,6 @@
-//! DTOs de wire tolerantes a campos novos.
+//! Wire DTOs tolerant of new fields.
 //!
-//! Nenhum tipo externo usa `deny_unknown_fields`: o protocolo 0.x pode crescer.
+//! No external type uses `deny_unknown_fields`: the 0.x protocol may grow.
 
 use std::collections::BTreeMap;
 

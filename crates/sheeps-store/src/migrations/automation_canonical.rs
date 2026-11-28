@@ -8,7 +8,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 
-/// ULID canônico de 26 caracteres, gerado no próprio SQLite.
+/// Canonical 26-character ULID, generated inside SQLite itself.
 const NEW_ID: &str = "'0' || substr(upper(hex(randomblob(16))), 1, 25)";
 
 const APPROVALS_SCHEMA: &str = "
