@@ -555,7 +555,7 @@ fn messages_from_the_runtime_reach_the_canvas_through_the_tick() {
 }
 
 #[test]
-fn closed_canvas_leaves_messages_in_the_runtime_and_asks_for_nothing() {
+fn events_received_while_closed_do_not_show_up_on_reopen() {
     let snapshot = fixture(3);
     let message = MessageEvent {
         from: Endpoint::Foreman,
@@ -564,13 +564,60 @@ fn closed_canvas_leaves_messages_in_the_runtime_and_asks_for_nothing() {
     };
     let mut app = app_with(snapshot, vec![message], options(true, true));
     app.needs_redraw = false;
+    // Polled while closed: drained and discarded, without a redraw.
     app.tick(Instant::now() + Duration::from_millis(300));
+    assert!(!app.needs_redraw, "no redraw while the canvas is closed");
+    app.show_canvas();
+    app.tick(Instant::now() + Duration::from_millis(700));
     assert_eq!(
         app.canvas.pulse_count(),
         0,
-        "no drain while the canvas is closed"
+        "traffic from while the canvas was closed must not replay on reopen"
     );
-    assert!(!app.needs_redraw, "no redraw while the canvas is closed");
+}
+
+#[test]
+fn paused_paint_is_identical_at_instants_far_apart() {
+    let snapshot = fixture(6);
+    let start = Instant::now();
+    let area = Rect::new(0, 0, 80, 24);
+    let far_apart = [
+        start + Duration::from_secs(1),
+        start + Duration::from_millis(7_300),
+    ];
+
+    // Unpaused, the same two instants draw different poses: the test is
+    // meaningful only if motion actually changes the frame.
+    let mut running = CanvasState::new(start);
+    running.open(&snapshot, None);
+    let moving: Vec<Buffer> = far_apart
+        .iter()
+        .map(|&now| paint(&mut running, &snapshot, true, now, area))
+        .collect();
+    assert_ne!(moving[0], moving[1], "an unpaused canvas moves");
+
+    // Paused at 0.5 s, the same two instants draw the same frame.
+    let mut paused = CanvasState::new(start);
+    paused.open(&snapshot, None);
+    paused.toggle_pause(start + Duration::from_millis(500));
+    let frozen: Vec<Buffer> = far_apart
+        .iter()
+        .map(|&now| paint(&mut paused, &snapshot, true, now, area))
+        .collect();
+    assert_eq!(frozen[0], frozen[1], "a paused canvas draws the same frame");
+    assert!(paused.next_deadline(&snapshot, true).is_none());
+}
+
+#[test]
+fn reload_clears_a_stale_hover() {
+    let mut app = app_with(fixture(4), Vec::new(), options(true, false));
+    app.show_canvas();
+    app.hover = Some(HitTarget::CanvasSheep { index: 1 });
+    app.reload_runtime();
+    assert!(
+        app.hover.is_none(),
+        "reload must not keep a hover from before"
+    );
 }
 
 #[test]

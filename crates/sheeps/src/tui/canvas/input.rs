@@ -79,12 +79,16 @@ impl App {
         }
     }
 
-    /// Frame clock and message intake, called from the reducer tick. Nothing
-    /// happens while the canvas is closed: messages stay in the runtime queue
-    /// and no redraw is requested. `poll` is true on the runtime poll cadence,
-    /// which is when messages are drained.
+    /// Frame clock and message intake, called from the reducer tick. While the
+    /// canvas is closed, queued messages are drained and discarded and no
+    /// redraw is requested. `poll` is true on the runtime poll cadence, which is
+    /// when messages are drained.
     pub(crate) fn canvas_tick(&mut self, now: Instant, poll: bool) {
         if self.overlay != Overlay::Canvas {
+            // Drain and discard: nothing queued while closed is shown later.
+            if poll {
+                let _ = self.runtime.drain_message_events();
+            }
             return;
         }
         if poll {

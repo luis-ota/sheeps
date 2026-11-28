@@ -111,6 +111,14 @@ pub trait RuntimePort: Send {
     /// foreman, for the canvas to animate. Sources that cannot observe
     /// messages keep the empty default, so the canvas draws none rather than
     /// inventing traffic.
+    ///
+    /// Contract for implementors:
+    /// - the source keeps a bounded queue and drops the oldest events when it
+    ///   is full, so an unattended TUI cannot grow memory;
+    /// - each call returns and removes what is queued (drain semantics);
+    /// - the TUI calls this on every poll even while the canvas is closed, and
+    ///   discards the result then, so events never pile up or show up late
+    ///   when the canvas is reopened.
     fn drain_message_events(&mut self) -> Vec<super::canvas::MessageEvent> {
         Vec::new()
     }
