@@ -1,6 +1,6 @@
 # Canvas: the pasture view
 
-**Status:** implemented in the TUI; message traffic waits for a real event source (see [limitations](#9-limitations)).
+**Status:** implemented in the TUI. Message traffic comes from the chat store, but only between endpoints the canvas can name (see [limitations](#9-limitations)).
 **Branch:** `feat/sheeps-canvas`.
 
 The canvas is a full-screen view of the flock. Each sheep is the real `SheepFace`
@@ -32,7 +32,7 @@ view. Attached mode is restored when the canvas closes.
 | activity line | `BotView.task`, or the pending gate's `approval.action` |
 | gate highlight | `BotView.approval` is set, or the status is `Blocked` |
 | accessory | `BotView.accessory` |
-| messages | `RuntimePort::drain_message_events` (empty until a runtime implements it) |
+| messages | `RuntimePort::drain_message_events`, fed by the chat store (see §5 and §9) |
 
 Channels (`ThreadView`) are not drawn as separate pastures. A sheep is placed in
 its workspace pasture, so channel membership is not shown yet.
@@ -78,6 +78,24 @@ The badge text is the authoritative state. Colour and motion only support it.
 - Pulses for endpoints that are not on the canvas are ignored.
 - Gates shown on tiles come from the real snapshot (`approval` or `Blocked`),
   not from messages.
+
+### Where the events come from
+
+The HerdrRuntime reads the chat store (`state.sqlite3`) read-only, in a background
+thread, once per second. It never creates or migrates the store. Each poll reads
+at most 64 new rows per table, by `rowid`, and queues at most 256 events; the
+oldest are dropped first. The UI thread only takes the queue.
+
+| chat record | from | to | gate |
+|---|---|---|---|
+| human message in a session | foreman | the session's sheep | no |
+| sheep reply in a session | the session's sheep | foreman | no |
+| sheep to sheep `{from, to}` | sheep or foreman (`capataz`) | sheep or foreman | no |
+| pending gate in a session | the session's sheep | foreman | yes |
+
+System messages are not traffic and produce nothing. The feed starts from the
+store's end, so history written before the canvas opened is never shown. Only ids
+and kinds are read: no message text, command or reason reaches the canvas.
 
 ## 6. Interaction
 
@@ -136,12 +154,27 @@ keys and says `paused` while the motion is paused.
 
 ## 9. Limitations
 
-- **Message source.** No runtime implements `drain_message_events` yet, so the
-  canvas draws no message traffic in production. The model, the port, routing and
-  animation are implemented and tested with an injected fixture runtime. Wiring
-  real sheep-to-sheep and bento events is a separate piece of work.
-- **Gates** are shown from the snapshot's approvals only. The chat gate queue in
-  the store is not read by the TUI.
+- **Message source: what is covered.** Chat messages (human, sheep reply,
+  sheep to sheep) and pending gates written by `sheeps chat` reach the canvas as
+  pulses. The read is tested against a real store: the events carry the right
+  endpoints, the history before the start is not replayed, the rows per poll are
+  bounded, content never leaves the store read, and an unknown endpoint emits
+  nothing. Closed-canvas drains are discarded.
+- **Message source: what is not covered.** The canvas names sheep by the herd
+  `BotId` from the `sheeps.bot_id` terminal label. Chat sessions are named by a
+  free string (`sheeps chat --bot`, default `mimosa`) and their terminals carry
+  `sheeps.bot` instead. Nothing joins the two, so on a stock install **no event is
+  emitted**: the chat sheep is not a tile. Pulses appear only when a chat session's
+  `--bot` is the canonical ULID of a bot on the canvas roster. Joining the two
+  identities is a producer change, not a reader change. Details and the rejected
+  candidates (herdr events, run approvals, handoffs) are in
+  `docs/architecture/canvas-messages.md`.
+- **No mentions or handoffs.** No store path writes them, so no pulse is drawn for
+  them. `MessageEvent` has only `gate` as a kind, so chat and gate pulses are not
+  told apart beyond the honey colour.
+- **Gates** are shown from the snapshot's approvals only. The gate pulses above
+  come from the chat store, but the gate highlight on a tile still comes from the
+  snapshot.
 - **Channels** are not separate pastures on the canvas.
 - **Wide characters** are truncated by cell count of the text, not by display
   width, so CJK names may clip early.
@@ -160,3 +193,7 @@ keys and says `paused` while the motion is paused.
 - `crates/sheeps/src/tui/canvas/render.rs`: drawing and hit areas.
 - `crates/sheeps/src/tui/canvas/input.rs`: key, click, wheel and tick glue.
 - `crates/sheeps/src/tui/canvas/tests.rs`: layout, motion, degradation and input tests.
+- `crates/sheeps/src/tui/message_feed/mod.rs`: the background reader, the queue and the mapping to endpoints.
+- `crates/sheeps/src/tui/message_feed/tests.rs`: mapping, bounded queue, start-from-end and closed-canvas tests.
+- `crates/sheeps-store/src/chat_traffic.rs`: the read-only, rowid-cursored traffic query (ids and kinds only).
+- `crates/sheeps-store/tests/chat_traffic.rs`: the query against real writes, paging and content isolation.

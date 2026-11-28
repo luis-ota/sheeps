@@ -21,6 +21,7 @@ mod integration_screen;
 mod integration_tests;
 mod integration_view;
 mod leader;
+mod message_feed;
 mod runtime;
 pub(crate) mod sheep;
 pub(crate) mod state;
@@ -640,7 +641,8 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<(
 }
 
 pub fn run(options: TuiOptions) -> Result<ExitAction, String> {
-    let runtime = HerdrRuntime::connect(sheeps_herdr::HerdrConfig::default())?;
+    let mut runtime = HerdrRuntime::connect(sheeps_herdr::HerdrConfig::default())?;
+    runtime.watch_chat_traffic(crate::service::AppContext::default().state_path);
     run_with_runtime(Box::new(runtime), options)
 }
 

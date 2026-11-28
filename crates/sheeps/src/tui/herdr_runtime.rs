@@ -12,6 +12,7 @@
 //!   the rendered grid is the core terminal's — never a fabricated transcript.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -24,6 +25,8 @@ use sheeps_herdr::{
     TerminalFilter, TerminalRecord, TerminalRef, TerminalState, TerminalStatus,
 };
 
+use super::canvas::MessageEvent;
+use super::message_feed::MessageFeed;
 use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding};
 use super::state::{
     Accessory, BotStatus, BotView, ConnectionState, Snapshot, ThreadKind, ThreadView, WorkspaceView,
@@ -64,6 +67,8 @@ enum Request {
 /// Real TUI runtime. See the module docs for the actor design.
 pub struct HerdrRuntime {
     requests: tokio::sync::mpsc::UnboundedSender<Request>,
+    /// Chat traffic for the canvas. Idle until `watch_chat_traffic` is called.
+    messages: MessageFeed,
 }
 
 impl std::fmt::Debug for HerdrRuntime {
@@ -84,9 +89,19 @@ impl HerdrRuntime {
             .spawn(move || worker_main(config, receiver))
             .map_err(|error| format!("herdr-core thread: {error}"))?;
 
-        let runtime = Self { requests: sender };
+        let runtime = Self {
+            requests: sender,
+            messages: MessageFeed::idle(),
+        };
         runtime.call(Request::Connect, ACTOR_TIMEOUT)?;
         Ok(runtime)
+    }
+
+    /// Reads the chat store at `state_path` for canvas message traffic. The
+    /// store is only read, never created or migrated; without it the canvas
+    /// shows no traffic. Starts from the store's end, so history is not replayed.
+    pub fn watch_chat_traffic(&mut self, state_path: PathBuf) {
+        self.messages = MessageFeed::watch(state_path);
     }
 
     fn call<T>(
@@ -112,7 +127,15 @@ impl Drop for HerdrRuntime {
 
 impl RuntimePort for HerdrRuntime {
     fn snapshot(&mut self) -> Result<Snapshot, String> {
-        self.call(Request::Snapshot, ACTOR_TIMEOUT)
+        let snapshot = self.call(Request::Snapshot, ACTOR_TIMEOUT)?;
+        // Messages only name sheep on the roster, so the feed tracks it here.
+        self.messages
+            .set_roster(snapshot.bots.iter().map(|bot| bot.id));
+        Ok(snapshot)
+    }
+
+    fn drain_message_events(&mut self) -> Vec<MessageEvent> {
+        self.messages.drain()
     }
 
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
