@@ -368,6 +368,9 @@ impl App {
             self.overlay_before_attach = Some(overlay);
             self.mode = Mode::Observe;
         }
+        if self.overlay == Overlay::Integrations && overlay != Overlay::Integrations {
+            self.integrations.release();
+        }
         if overlay == Overlay::Integrations {
             self.integrations.open();
         }
@@ -388,6 +391,10 @@ impl App {
 
     pub fn close_overlay(&mut self) {
         let restore_attach = self.overlay_before_attach.take();
+        if self.overlay == Overlay::Integrations {
+            // Leaving the overlay drops every report and pinned handle it holds.
+            self.integrations.release();
+        }
         self.overlay = Overlay::None;
         self.overlay_hit_targets.clear();
         self.menu_commands.clear();

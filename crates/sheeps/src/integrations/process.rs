@@ -22,7 +22,7 @@ use std::process::{Child, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::accounts::{PinnedExecutable, pin_executable};
+use crate::accounts::{PinnedExecutable, pin_executable_resolved};
 
 /// Largest stdout an auth probe may return.
 pub const PROBE_LIMIT: usize = 1024 * 1024;
@@ -183,9 +183,11 @@ pub fn find_in(dirs: impl IntoIterator<Item = PathBuf>, name: &str) -> Found {
         if std::fs::symlink_metadata(&candidate).is_err() {
             continue;
         }
-        match pin_executable(&candidate) {
-            Ok(handle) => {
-                let path = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        // The path returned here is the one the pin walk validated, component by
+        // component. Nothing resolves the name a second time, so a symlink that
+        // is swapped afterwards cannot redirect what sudo is given.
+        match pin_executable_resolved(&candidate) {
+            Ok((handle, path)) => {
                 return Found::Trusted(Trusted {
                     handle: Arc::new(handle),
                     path,
@@ -336,8 +338,13 @@ pub fn probe(
 
 /// Kills the child's whole process group, then the child itself, and reaps it.
 fn finish(child: &mut Child) {
-    let group = rustix::process::Pid::from_child(child);
-    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    #[cfg(unix)]
+    {
+        // The probe is its own process group, so the group kill reaches
+        // background children too.
+        let group = rustix::process::Pid::from_child(child);
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
     let _ = child.kill();
     let _ = child.wait();
 }

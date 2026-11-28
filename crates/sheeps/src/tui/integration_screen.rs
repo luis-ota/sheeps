@@ -210,6 +210,19 @@ impl Screen {
         self.drain = true;
     }
 
+    /// Drops every report, pending confirmation and running command, so the pinned
+    /// handles they hold are closed. Results still in flight stay in the channel
+    /// until the next poll, which drops them without applying them.
+    pub fn release(&mut self) {
+        self.slots.clear();
+        self.pending = None;
+        self.running = None;
+        self.confirm_opened = None;
+        self.view = View::List;
+        self.message = None;
+        while self.inbox.try_recv().is_ok() {}
+    }
+
     /// Checks again: one integration (`Some`), or every integration that is not
     /// checking already (`None`). A row that is checking is never restarted, so
     /// a second `r` cannot stack checks on the same row.

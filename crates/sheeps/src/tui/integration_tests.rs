@@ -420,6 +420,42 @@ fn a_finished_login_checks_only_its_own_integration_again() {
 }
 
 #[test]
+fn closing_the_overlay_drops_its_reports_so_their_handles_are_released() {
+    let mut app = app();
+    open(&mut app);
+    assert!(
+        app.integrations.report(0).is_some(),
+        "reports are held while open"
+    );
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.overlay, Overlay::None);
+    assert!(
+        app.integrations.slots().is_empty(),
+        "no slot keeps a handle"
+    );
+    assert!(app.integrations.report(0).is_none());
+}
+
+#[test]
+fn results_that_arrive_after_close_are_dropped_not_applied() {
+    let mut app = app();
+    app.execute(CommandId::Integrations);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.overlay, Overlay::None);
+    // Let the canned checks finish; their results are still in the channel.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !app.integrations.poll(),
+        "nothing is applied to a closed overlay"
+    );
+    assert!(app.integrations.slots().is_empty());
+
+    // Reopening starts fresh checks, and only those results are applied.
+    open(&mut app);
+    assert!(app.integrations.report(0).is_some());
+}
+
+#[test]
 fn finished_command_with_an_error_reports_it() {
     let mut app = app();
     open(&mut app);

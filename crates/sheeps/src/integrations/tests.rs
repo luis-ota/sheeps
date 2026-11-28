@@ -232,6 +232,63 @@ fn pinned_descriptor_stays_open_while_the_handle_is_held() {
 }
 
 #[test]
+fn the_validated_path_is_fixed_when_the_name_is_swapped_afterwards() {
+    let scratch = Scratch::new("swap-path");
+    let real = scratch.script(&scratch.path().join("real"), "tool", "exit 0", 0o755);
+    let other = scratch.script(&scratch.path().join("other"), "tool", "exit 0", 0o755);
+    let bin = scratch.path().join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("mode");
+    std::os::unix::fs::symlink(&real, bin.join("tool")).expect("link");
+
+    let trusted = trusted_of(find_in(vec![bin.clone()], "tool"));
+    let validated = fs::canonicalize(&real).expect("canonical");
+    assert_eq!(trusted.path(), validated.as_path());
+
+    // Retarget the name after validation: what sudo would be given must not move.
+    fs::remove_file(bin.join("tool")).expect("unlink");
+    std::os::unix::fs::symlink(&other, bin.join("tool")).expect("relink");
+    assert_eq!(
+        trusted.path(),
+        validated.as_path(),
+        "the label was fixed at validation"
+    );
+    assert_ne!(
+        trusted.path(),
+        fs::canonicalize(&other).expect("canonical").as_path()
+    );
+}
+
+#[test]
+fn a_root_owned_system_sudo_and_manager_build_the_privileged_recipe() {
+    // Only fixes the system executables; nothing is run. Skips when the host has
+    // no sudo, no package manager of the privileged kind, or no root-owned pair.
+    let tools = Tools::detect();
+    let (Some(manager), Some(sudo)) = (tools.manager.clone(), tools.sudo.clone()) else {
+        eprintln!("skipped: no system sudo and package manager");
+        return;
+    };
+    if !matches!(manager.kind, Kind::Pacman | Kind::AptGet | Kind::Dnf) {
+        eprintln!("skipped: the system package manager is not privileged-kind");
+        return;
+    }
+    let Some(command) = install_command("rclone", &tools) else {
+        eprintln!("skipped: the system pair is not root-owned on this host");
+        return;
+    };
+    let text = command.display();
+    assert!(
+        text.starts_with(&sudo.path().display().to_string()),
+        "sudo is the program: {text}"
+    );
+    assert!(
+        text.contains(&manager.binary.path().display().to_string()),
+        "the manager runs by its validated path: {text}"
+    );
+    assert!(text.ends_with("rclone"), "the recipe names rclone: {text}");
+}
+
+#[test]
 fn display_removes_control_characters_from_arguments() {
     let scratch = Scratch::new("display-controls");
     let tool = scratch.trusted("tool", "exit 0");

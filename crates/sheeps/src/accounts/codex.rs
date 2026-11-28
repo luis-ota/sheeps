@@ -579,6 +579,15 @@ pub fn find_codex_binary() -> Result<PinnedExecutable, CodexError> {
 /// by group or others, or is a symlink is refused.
 #[cfg(target_os = "linux")]
 pub fn pin_executable(path: &Path) -> Result<PinnedExecutable, CodexError> {
+    pin_executable_resolved(path).map(|(pinned, _)| pinned)
+}
+
+/// Like [`pin_executable`], and also returns the canonical path that the walk
+/// validated component by component. A caller that hands this path to another
+/// program (sudo, for instance) hands over the path that was checked, not a
+/// second resolution of the same name.
+#[cfg(target_os = "linux")]
+pub fn pin_executable_resolved(path: &Path) -> Result<(PinnedExecutable, PathBuf), CodexError> {
     use rustix::fs::{Mode, OFlags, openat};
     use rustix::process::geteuid;
 
@@ -617,11 +626,16 @@ pub fn pin_executable(path: &Path) -> Result<PinnedExecutable, CodexError> {
     )
     .map_err(|_| CodexError::BinaryNotFound)?;
     trusted_handle(&file, false, euid)?;
-    Ok(PinnedExecutable { fd: file })
+    Ok((PinnedExecutable { fd: file }, resolved))
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn pin_executable(_path: &Path) -> Result<PinnedExecutable, CodexError> {
+    Err(CodexError::BinaryNotFound)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn pin_executable_resolved(_path: &Path) -> Result<(PinnedExecutable, PathBuf), CodexError> {
     Err(CodexError::BinaryNotFound)
 }
 

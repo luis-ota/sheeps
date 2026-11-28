@@ -59,7 +59,10 @@ Every program sheeps runs is a `Trusted` executable, validated by
 - a symlink is followed, and its **canonical target** is validated: every
   ancestor directory and the file must be owned by this user (or root) and not
   writable by group or others. Homebrew and the Google Cloud SDK install through
-  symlinks, and the target is what is checked;
+  symlinks, and the target is what is checked. The path that a privileged recipe
+  hands to `sudo` is the canonical path the pin walk itself validated, component
+  by component; the name is never resolved a second time, so a symlink swapped
+  afterwards cannot redirect it;
 - the executable is pinned by descriptor and run as `/proc/self/fd/N`, so the
   inode that was validated is the one that runs, even if the path is replaced
   afterwards. A test replaces the file after validation and checks the pinned
@@ -122,7 +125,9 @@ signed in.
 
 ## 6. background checks and the event loop
 
-Opening the overlay starts one check per integration on its own thread. The
+Closing the overlay drops every report, pending confirmation and running command,
+so the pinned handles they hold are released; results still in flight are dropped
+when they arrive. Opening the overlay starts one check per integration on its own thread. The
 results travel through a channel that the event loop drains on every tick. Rows
 show `checking...` until their result lands. A check still running after 15 s is
 reported as `error` ("the check did not finish in time"), so nothing waits
