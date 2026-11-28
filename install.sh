@@ -12,10 +12,13 @@
 #
 # Requires curl, jq, tar and sha256sum. Nothing is extracted or installed
 # until the archive matches its entry in the release's SHA256SUMS.
+# The animation also uses `date +%s` (GNU, BSD and busybox date); without it
+# the speed and ETA are not shown.
 #
-# The animation runs only on an interactive terminal. It reads local state
-# (the phase text, the archive size from the release metadata and the bytes on
-# disk). It never reads network data and never runs anything from the network.
+# The animation runs only on an interactive terminal and draws only to stderr.
+# It reads no network data. Its inputs are the phase text, the archive size
+# from the release metadata (accepted only as a plain decimal number, 1 to 15
+# digits) and the size of the local download file.
 set -eu
 
 repo=luis-ota/sheeps
@@ -34,6 +37,7 @@ unicode=0
 drawn=0
 stop=0
 sleeper=
+cols=0
 
 # stop_anim ends the animation, if running, and waits until it has cleared its
 # area, so whatever is printed next starts at the top of that area.
@@ -63,7 +67,8 @@ detect_locale() {
   esac
 }
 
-# animation_allowed: true only for an interactive terminal that can draw.
+# animation_allowed: true only for an interactive terminal that can draw. The
+# width check leaves room for the longest progress line (see progress_row).
 animation_allowed() {
   if [ "$quiet" -eq 1 ] || [ ! -t 1 ] || [ ! -t 2 ]; then return 1; fi
   case ${TERM:-} in '' | dumb) return 1 ;; esac
@@ -103,33 +108,34 @@ get() {
 # ---- animation -------------------------------------------------------------
 # Runs in a background subshell and draws only to stderr. Its state comes from
 # files written by the installer ($tmp/phase, $tmp/total) and from the size of
-# $tmp/download. Nothing it reads comes from the network.
+# $tmp/download.
 
 ANIM_ROWS=9
 CARD_COUNT=8
 BAR_W=20
 
-# card_text INDEX: one feature per card, with its real status. Lowercase, as
-# the project's visible text rule asks.
+# card_text INDEX: one feature per card. Each status describes this release:
+# "in this release" is built into it, "experimental" is in it but unfinished,
+# "planned" is not built, "not wired yet" is built but not reachable from sheeps.
 card_text() {
   case $1 in
-    0) card_title='tui: sheep faces that hop and blink'; card_status='in main' ;;
-    1) card_title='onboarding: a guided first run'; card_status='in main' ;;
-    2) card_title='chat: talk to the flock'; card_status='in main' ;;
-    3) card_title='accounts: codex and openai pools'; card_status='in main, not released' ;;
-    4) card_title='install: sha256 checked before extract'; card_status='in main, no release yet' ;;
-    5) card_title='pastures: permission fences'; card_status='proposal' ;;
-    6) card_title='browser and web tools'; card_status='not wired to the binary yet' ;;
-    *) card_title='capataz: proposes, never approves'; card_status='proposal' ;;
+    0) card_title='tui: sheep faces that hop and blink'; card_status='in this release' ;;
+    1) card_title='onboarding: a guided first run'; card_status='in this release' ;;
+    2) card_title='chat: talk to the flock'; card_status='experimental' ;;
+    3) card_title='accounts: codex and openai pools'; card_status='experimental' ;;
+    4) card_title='install: sha256 checked before extract'; card_status='in this release' ;;
+    5) card_title='pastures: permission fences'; card_status='planned' ;;
+    6) card_title='browser and web tools'; card_status='not wired yet' ;;
+    *) card_title='capataz: proposes, never approves'; card_status='planned' ;;
   esac
 }
 
-# accessory_for INDEX: the hat or flower that sits on the sheep (unicode only),
-# taken from crates/sheeps/src/tui/sheep.rs. Each string is 8 columns wide.
+# accessory_for INDEX: the hat or flower on the sheep (unicode only), copied
+# from crates/sheeps/src/tui/sheep.rs and padded to 8 columns, the sheep's width.
 accessory_for() {
   case $(($1 % 6)) in
     0) acc=' ▄ ▄ ▄  '; acc_color=93 ;;
-    1) acc=' ▄▀█▀▄   '; acc_color=95 ;;
+    1) acc=' ▄▀█▀▄  '; acc_color=95 ;;
     2) acc=' ▄▄▄▄▄  '; acc_color=93 ;;
     3) acc='   ▄█   '; acc_color=35 ;;
     4) acc='▄▀▀▀▀▀▀▄'; acc_color=36 ;;
@@ -201,10 +207,11 @@ sprite_row() {
 }
 
 # progress_row: the bar, then bytes, speed and ETA. The ETA is shown only when
-# the archive size is known and a speed has been measured; otherwise it says so.
+# the archive size is known and a speed has been measured. The whole line fits
+# in $cols: the speed and then the ETA are dropped first, then the text is cut.
 progress_row() {
   info='' eta_text='' speed_text='' kind=slide
-  if [ "$downloading" -eq 1 ]; then
+  if [ "$downloading" -eq 1 ] && [ "$speed" -ge 0 ]; then
     fmt_bytes "$speed"
     speed_text="$FMT/s"
   fi
@@ -222,8 +229,10 @@ progress_row() {
     elif [ "$speed" -gt 0 ]; then
       fmt_secs $(((total - bytes) / speed))
       eta_text="eta $FMT"
-    else
+    elif [ "$speed" -eq 0 ]; then
       eta_text='eta --'
+    else
+      eta_text='eta unknown'
     fi
   else
     bar_slide $((frame % (BAR_W - 4)))
@@ -233,34 +242,42 @@ progress_row() {
       eta_text='eta unknown'
     fi
   fi
+  # Row = "  [" + bar + "]" + text: 3 + BAR_W + 1 + text, kept below $cols.
+  limit=$((cols - BAR_W - 5))
+  text="  $info  $speed_text  $eta_text"
+  if [ "${#text}" -gt "$limit" ]; then text="  $info  $eta_text"; fi
+  if [ "${#text}" -gt "$limit" ]; then text="  $info"; fi
+  if [ "${#text}" -gt "$limit" ]; then text=$(printf '%.*s' "$limit" "$text"); fi
   printf '\033[2K  [' >&2
   if [ "$kind" = known ]; then
     printf '\033[92m%s\033[90m%s\033[0m' "$FILLED" "$REST" >&2
   else
     printf '\033[92m%s\033[0m' "$SLIDE" >&2
   fi
-  printf '] %s  %s  %s\n' "$info" "$speed_text" "$eta_text" >&2
+  printf ']%s\n' "$text" >&2
 }
 
-# read_state: reads the phase and total from files, measures the bytes on disk
-# and updates the speed once per second of wall-clock time.
+# read_state: reads the phase and the total from files, measures the bytes on
+# disk and, when date works, updates the speed once per second of wall clock.
 read_state() {
-  phase_text=
+  phase_text=''
   if [ -f "$tmp/phase" ]; then read -r phase_text < "$tmp/phase" || :; fi
-  total=
+  total=''
   if [ -f "$tmp/total" ]; then read -r total < "$tmp/total" || :; fi
   bytes=0
   if [ -f "$tmp/download" ]; then bytes=$(wc -c < "$tmp/download" | tr -d ' ') || bytes=0; fi
   known=0
-  case $total in '' | *[!0-9]*) ;; *) if [ "$total" -gt 0 ]; then known=1; fi ;; esac
+  case $total in '' | 0* | *[!0-9]*) ;; *) if [ "$total" -gt 0 ]; then known=1; fi ;; esac
   downloading=0
   case $phase_text in downloading*) downloading=1 ;; esac
-  now=$(date +%s) || now=$sample_t
-  if [ "$now" -gt "$sample_t" ]; then
-    speed=$(((bytes - sample_b) / (now - sample_t)))
-    if [ "$speed" -lt 0 ]; then speed=0; fi
-    sample_t=$now
-    sample_b=$bytes
+  if [ "$clock_ok" -eq 1 ]; then
+    now=$(date +%s 2>/dev/null) || now=$sample_t
+    if [ "$now" -gt "$sample_t" ]; then
+      speed=$(((bytes - sample_b) / (now - sample_t)))
+      if [ "$speed" -lt 0 ]; then speed=0; fi
+      sample_t=$now
+      sample_b=$bytes
+    fi
   fi
 }
 
@@ -282,7 +299,7 @@ anim_draw() {
   else
     art0='[oooooo]'
     art2='[o____o]'
-    acc=
+    acc=''
     if [ "$blink" -eq 1 ]; then art1='[-]  [-]'; else art1='[o]  [o]'; fi
   fi
   # A hop lifts the whole sheep one row; the card stays on rows 2 and 3.
@@ -299,7 +316,7 @@ anim_draw() {
   printf '\033[2K\n' >&2
   progress_row
   printf '\033[2K  \033[1m%s\033[0m\n' "$phase_text" >&2
-  printf '\033[2K  \033[90m%s\033[0m\n' 'preview: nothing here is released yet' >&2
+  printf '\033[2K  \033[90m%s\033[0m\n' 'status: in this release, experimental, planned, not wired yet' >&2
   printf '\033[?2026l' >&2
 }
 
@@ -311,8 +328,9 @@ anim_clear() {
   drawn=0
 }
 
-# animate OWNER: the loop. A TERM sets stop and kills the sleep, so the loop
-# ends at once, without waiting for the next frame and without leaving a child.
+# animate OWNER: the loop. TERM sets stop and kills the sleep. The flag is
+# checked again after the sleep starts, so a TERM that lands between starting
+# the sleep and recording its pid still ends the loop at once.
 animate() {
   owner=$1
   set +e
@@ -320,16 +338,20 @@ animate() {
   trap - EXIT
   trap 'stop=1; if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || :; fi' TERM
   frame=0
-  sample_t=$(date +%s) || sample_t=0
+  clock_ok=1
+  sample_t=$(date +%s 2>/dev/null) || clock_ok=0
+  case $sample_t in '' | *[!0-9]*) clock_ok=0 ;; esac
+  if [ "$clock_ok" -eq 0 ]; then sample_t=0; fi
   sample_b=0
-  speed=0
+  speed=-1
   while [ "$stop" -eq 0 ] && kill -0 "$owner" 2>/dev/null; do
     anim_draw
     frame=$((frame + 1))
     sleep "$delay" &
     sleeper=$!
+    if [ "$stop" -ne 0 ]; then kill "$sleeper" 2>/dev/null || :; fi
     wait "$sleeper" 2>/dev/null || :
-    sleeper=
+    sleeper=''
   done
   anim_clear
 }
@@ -421,7 +443,7 @@ if animation_allowed; then
   start_anim
 fi
 
-# ---- install ----------------------------------------------------------------
+# ---- download and verify ----------------------------------------------------
 
 meta=$tmp/release.json
 phase 'fetching release metadata'
@@ -435,12 +457,13 @@ if [ "$requested" != latest ] && [ "$requested" != "$tag" ]; then
 fi
 
 archive=sheeps-$tag-x86_64-unknown-linux-gnu.tar.gz
-# The size is only for display: the bar, the bytes and the ETA. A missing or
-# odd value means "unknown", and the animation then shows no ETA.
+# The size is only for display: the bar, the bytes and the ETA. Accepted only
+# as a plain decimal with no leading zero and at most 15 digits; anything else
+# means "unknown", and the animation then shows no ETA.
 size=$(jq -r --arg n "$archive" \
   '[.assets[]? | select(.name == $n) | .size] | if length == 1 then .[0] else empty end' \
   "$meta" 2> /dev/null) || size=
-case $size in '' | *[!0-9]*) size= ;; esac
+case $size in '' | 0* | *[!0-9]*) size= ;; esac
 if [ "${#size}" -gt 15 ]; then size=; fi
 if [ -n "$size" ]; then printf '%s\n' "$size" > "$tmp/total"; else printf 'unknown\n' > "$tmp/total"; fi
 
@@ -448,8 +471,6 @@ phase 'downloading archive'
 get "$downloads/$tag/$archive" "$tmp/download" || fail 'archive download failed'
 phase 'fetching checksums'
 get "$downloads/$tag/SHA256SUMS" "$tmp/SHA256SUMS" || fail 'checksum file download failed'
-
-# ---- verify -----------------------------------------------------------------
 
 phase 'verifying checksum'
 # Find the single SHA256SUMS entry for this exact file name (text or binary mode).
@@ -462,14 +483,16 @@ case $count in
   *) fail "duplicate checksum entries for $archive" ;;
 esac
 printf '%s' "$hashes" | grep -Eq '^[0-9a-fA-F]{64}$' || fail 'invalid checksum entry'
-printf '%s  download\n' "$hashes" > "$tmp/archive.sha256"
+printf '%s  download\n' "$hashes" > "$tmp/archive.sha256" || fail 'cannot write the checksum file'
 (cd "$tmp" && sha256sum -c archive.sha256 > /dev/null 2>&1) \
   || fail 'checksum mismatch: the archive is corrupt or does not belong to this release'
 
-# Only now is the archive opened. It must contain exactly one regular 'sheeps'.
+# ---- install: local work that prints its own errors, so the animation stops first
+
+stop_anim
 phase 'extracting sheeps'
 tar -tzf "$tmp/download" 2> /dev/null | grep -Fxq sheeps || fail 'archive does not contain sheeps'
-mkdir "$tmp/extract"
+mkdir "$tmp/extract" || fail 'cannot create a temporary directory for extraction'
 tar -xzf "$tmp/download" -C "$tmp/extract" sheeps 2> /dev/null || fail 'cannot extract sheeps from archive'
 bin=$tmp/extract/sheeps
 if [ -L "$bin" ] || [ ! -f "$bin" ] || [ ! -s "$bin" ]; then
@@ -483,12 +506,11 @@ target=$dest/sheeps
 phase 'installing'
 # Atomic replace: stage next to the target, then rename over it.
 staged=$(mktemp "$dest/.sheeps.XXXXXXXX") || fail "cannot stage the binary in $dest"
-cat "$bin" > "$staged"
-chmod 755 "$staged"
-mv -f -- "$staged" "$target"
+cat "$bin" > "$staged" || fail "cannot write the binary to $staged"
+chmod 755 "$staged" || fail "cannot set permissions on $staged"
+mv -f -- "$staged" "$target" || fail "cannot install to $target"
 staged=
 
-# The animation clears its area before the result is printed.
 stop_anim
 printf 'Installed %s to %s\n' "$tag" "$target"
 case ":$PATH:" in

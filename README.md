@@ -187,13 +187,18 @@ Piping straight into a shell also works, but runs code you have not read:
 `curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh`.
 
 On an interactive terminal the installer shows a small animation while the
-download and checksum run: the sheep, a few feature cards with their real
-status, and a progress bar with bytes, speed and ETA. The ETA appears only when
-the archive size is known from the release metadata and a speed has been
-measured; otherwise the bar shows progress with no number. The animation reads
-only local state (its phase, the expected size and the bytes on disk), never
-network data. It stops and clears its area before the result is printed, and it
-restores the cursor on success, on error and on Ctrl-C or SIGTERM.
+download and checksum run: the sheep, a few feature cards and a progress bar
+with bytes, speed and ETA. Each card status describes the release being
+installed: `in this release`, `experimental`, `planned` or `not wired yet`.
+The ETA appears only when the archive size is known from the release metadata
+(accepted only as a plain decimal with no leading zero and at most 15 digits)
+and a speed has been measured; otherwise the bar shows progress with no number.
+The animation draws only to stderr and reads no network data: its inputs are
+the phase text, that validated size and the size of the local download file.
+Speed uses `date +%s` (GNU, BSD and busybox); without it no speed or ETA is
+shown. The animation stops before the install step and before any error
+message is printed, and it restores the cursor on success, on error and on
+Ctrl-C, SIGHUP or SIGTERM.
 
 The animation is off when output is redirected or piped, when `TERM` is unset
 or `dumb`, when the terminal is narrower than 70 columns, and when `NO_COLOR`,
