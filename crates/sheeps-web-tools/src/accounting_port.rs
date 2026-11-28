@@ -2,6 +2,6 @@
 //!
 //! The gateway reserves, settles, releases and debits only through this
 //! contract. The implementation is `sheeps-store::accounting::StoreAccounting`,
-//! which the composition root must inject. Migration 0013 is not registered in
-//! production, so the adapter refuses to start on a store without it.
+//! which the composition root must inject. Migration 0013 is registered in
+//! `migrations.rs`; the adapter refuses to start on a store that lacks it.
 pub use sheeps_core::accounting::*;

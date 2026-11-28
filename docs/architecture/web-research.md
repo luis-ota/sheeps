@@ -550,9 +550,11 @@ The gateway is connected to this contract. It is injected by
    window (25) commits atomically. A refused debit releases the reservation.
 2. Dispatch happens only after both succeed. Replay of a terminal operation is
    a collision and fails closed; it never authorizes a second dispatch.
-3. Outcome: a known no-charge refusal (400, 401, 402, 403, 429) releases the
-   reservation. A timeout, 5xx, transport error or unreadable success keeps the
-   reserved estimate. A degraded success that followed an unknown first attempt
+3. Outcome: the adapter reports whether any attempt of the call may have been
+   charged. Only a call whose attempts were all documented no-charge refusals
+   (400, 401, 402, 403, 429) releases the reservation. A timeout, 5xx, transport
+   error, unreadable success or undocumented status keeps the reserved estimate,
+   and so does a later refusal in the same call (retries never clear the flag). A degraded success that followed an unknown first attempt
    settles its actual cost plus that estimate.
 4. `settle` records the actual cost on the reservation's original UTC day.
 5. `web.*` debits the per-minute request window, page counts and crawl jobs

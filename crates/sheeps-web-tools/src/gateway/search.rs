@@ -1,5 +1,7 @@
 //! Search validation, cache, budget, and Exa dispatch.
 
+mod reservation;
+
 use serde::Serialize;
 use serde_json::Value;
 use sheeps_core::hash::ContentHash;
@@ -7,15 +9,9 @@ use sheeps_core::time::Timestamp;
 use time::OffsetDateTime;
 use url::Url;
 
-use sheeps_core::accounting::{
-    BudgetReservation, PROVIDER_SECOND_CALLS, QuotaScope, ReservationStatus, SEARCH_DEEP_CALLS,
-    SEARCH_MINUTE_CALLS, SEARCH_QUERY_CALLS,
-};
-
 use super::{
-    AuditDraft, Authorization, PROVIDER_SECOND_LIMIT, SEARCH_MINUTE_LIMIT, WebToolsGateway,
-    accounting_error, accounting_identity, age_secs, may_have_charged, minute_window,
-    new_operation_id, quota_dimension, saturating_u32, search_timeout, second_window, utc_day,
+    AuditDraft, Authorization, WebToolsGateway, accounting_error, accounting_identity, age_secs,
+    saturating_u32, search_timeout, utc_day,
 };
 use crate::audit::{CacheLayer, Provider};
 use crate::authorization::{ContentTaint, Principal, RequestMeta, SearchRegion};
@@ -31,6 +27,7 @@ use crate::search::adapter::{ExaRequest, ExaResponse};
 use crate::search::cache::{CachedSearch, CachedSearchPayload};
 use crate::search::dlp::{normalize_objective, normalize_query, screen_json, screen_query};
 use crate::web::sanitize::{sanitize_text, truncate_utf8};
+use reservation::SearchReservation;
 
 const ISO_COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
 
@@ -205,81 +202,10 @@ impl WebToolsGateway {
             }
         }
 
-        let run_limit = if prepared.deep {
-            principal.search.deep_run_budget_micros
-        } else {
-            principal.search.run_budget_micros
-        };
-        let identity = accounting_identity(principal);
-        let operation_id = new_operation_id();
-        let day = utc_day(now);
-        // The reservation is committed before anything can reach the provider.
-        match self
-            .accounting
-            .reserve(&BudgetReservation {
-                identity: identity.clone(),
-                operation_id: operation_id.clone(),
-                scope: prepared.scope,
-                utc_day: day,
-                amount_micros: prepared.estimate,
-                run_limit_micros: run_limit,
-                daily_limit_micros: principal.search.daily_budget_micros,
-            })
-            .map_err(accounting_error)?
-        {
-            ReservationStatus::Reserved => {}
-            // Operation IDs are minted per call, so a terminal replay is a collision.
-            ReservationStatus::Settled { .. } | ReservationStatus::Released => {
-                return Err(ToolError::Internal("accounting_replay"));
-            }
-        }
-        let max_queries = principal
-            .search
-            .max_queries_per_run
-            .min(self.limits.max_queries_per_run);
-        let max_deep = principal
-            .search
-            .max_deep_calls_per_run
-            .min(self.limits.max_deep_calls_per_run);
-        let run_dimension = if prepared.deep {
-            quota_dimension(
-                SEARCH_DEEP_CALLS,
-                QuotaScope::Run,
-                0,
-                1,
-                u64::from(max_deep),
-            )
-        } else {
-            quota_dimension(
-                SEARCH_QUERY_CALLS,
-                QuotaScope::Run,
-                0,
-                1,
-                u64::from(max_queries),
-            )
-        };
-        let dimensions = vec![
-            run_dimension,
-            quota_dimension(
-                SEARCH_MINUTE_CALLS,
-                QuotaScope::Bot,
-                minute_window(now),
-                1,
-                SEARCH_MINUTE_LIMIT,
-            ),
-            quota_dimension(
-                PROVIDER_SECOND_CALLS,
-                QuotaScope::Global,
-                second_window(now),
-                1,
-                PROVIDER_SECOND_LIMIT,
-            ),
-        ];
-        if let Err(error) = self.debit_quota(principal, &operation_id, now, dimensions) {
-            // Nothing was dispatched, so this refusal releases the reservation.
-            self.release_if_uncharged(&identity, &operation_id, false);
-            return Err(error);
-        }
+        let SearchReservation {
+            identity,
+            operation_id,
+        } = self.reserve_search(principal, &prepared, now)?;
 
         let timeout = search_timeout(prepared.lite, prepared.deep);
         let first = self.exa.search(prepared.provider.clone(), timeout).await;
@@ -287,8 +213,9 @@ impl WebToolsGateway {
         // lite retry succeeded. Its reserved estimate then stays on the books.
         let (response, degraded, unknown_charge) = match first {
             Ok(response) => (response, false, false),
-            Err(error) => {
-                let ambiguous = may_have_charged(&error);
+            Err(failure) => {
+                let ambiguous = failure.may_have_charged;
+                let error = failure.error;
                 let can_degrade = !prepared.deep
                     && prepared.provider.search_type == "auto"
                     && principal.search.allow_auto_degrade
@@ -302,11 +229,12 @@ impl WebToolsGateway {
                     lite.search_type = "lite".into();
                     match self.exa.search(lite, search_timeout(true, false)).await {
                         Ok(response) => (response, true, ambiguous),
-                        Err(lite_error) => {
+                        Err(lite_failure) => {
+                            let lite_error = lite_failure.error;
                             self.release_if_uncharged(
                                 &identity,
                                 &operation_id,
-                                ambiguous || may_have_charged(&lite_error),
+                                ambiguous || lite_failure.may_have_charged,
                             );
                             if prepared.cacheable
                                 && principal.search.allow_stale

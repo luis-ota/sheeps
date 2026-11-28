@@ -42,7 +42,7 @@
 //!   proves the namespace and the proxy identity, not that configuration.
 //! - the canonical Store adapter itself: [`accounting_port`] re-exports the core
 //!   contract; `sheeps-store::accounting::StoreAccounting` implements it and
-//!   must be injected by the composition root. Migration 0013 is unregistered.
+//!   must be injected by the composition root. Migration 0013 is registered.
 
 pub mod accounting_port;
 pub mod artifact;

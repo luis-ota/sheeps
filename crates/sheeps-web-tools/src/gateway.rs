@@ -687,21 +687,6 @@ fn quota_error(counter: &str) -> ToolError {
     }
 }
 
-/// Whether a failed provider attempt may already have been charged. Only the
-/// refusals below are returned before any charge; every other failure is an
-/// unknown outcome and keeps its reservation.
-pub(crate) fn may_have_charged(error: &ToolError) -> bool {
-    !matches!(
-        error,
-        ToolError::SearchBadRequest
-            | ToolError::SearchAuth
-            | ToolError::SearchDenied
-            | ToolError::SearchRegion
-            | ToolError::Budget("provider")
-            | ToolError::RateLimit(_)
-    )
-}
-
 impl WebToolsGateway {
     /// Debit quota counters in one atomic accounting operation. Nothing is
     /// dispatched unless this returns `Ok`.

@@ -108,8 +108,10 @@ conventions:
   coordinator operation ID by reserving run and bot/day budget before any
   provider request, then debit query, deep, per-minute and store-wide provider
   counters atomically. A refused debit releases its reservation before dispatch.
-  Known no-charge refusals (400, 401, 402, 403, 429) release; timeouts, 5xx,
-  transport errors and unreadable successes keep the reserved estimate.
+  A refusal releases only when every attempt of its call was a documented
+  no-charge refusal (400, 401, 402, 403, 429). Timeouts, 5xx, transport errors,
+  unreadable successes and undocumented statuses keep the reserved estimate,
+  and so does a later refusal in the same call.
   Settlement records the actual cost on the reservation's original UTC day.
   `web.*` debits per-minute requests, pages and crawl jobs through the same
   contract.

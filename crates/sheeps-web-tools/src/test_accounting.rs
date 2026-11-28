@@ -4,9 +4,14 @@
 //! on a private SQLite file. `Store::open` applies the registered migrations,
 //! including 0013, so no in-memory ledger exists anywhere in this crate.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+
+use crate::error::{ToolError, ToolResult};
+use crate::http::{HttpRequest, HttpResponse, HttpTransport};
 use sheeps_core::accounting::{
     AccountingIdentity, AccountingResult, AccountingStore, BudgetReservation, QuotaDebit,
     ReservationStatus, SearchStatus,
@@ -120,4 +125,80 @@ pub(crate) fn spied_accounting() -> (Arc<dyn AccountingStore>, Arc<AccountingCal
         calls: Arc::clone(&calls),
     };
     (Arc::new(spy), calls)
+}
+
+/// One scripted provider reply. Sends past the script fail as transport errors.
+#[derive(Clone)]
+pub(crate) enum Reply {
+    /// HTTP status with an empty body.
+    Status(u16),
+    /// JSON body with status 200, for the given endpoint shape.
+    Json(&'static str),
+    /// A valid Exa search result in the configured region.
+    ExaSuccess,
+    /// A failure before any response.
+    Fail(ToolError),
+}
+
+const EXA_RESULT: &str = r#"{"requestId":"request-1","searchTime":12.5,"results":[{"title":"Official docs","url":"https://example.com/docs","publishedDate":"2026-11-01T00:00:00Z","highlights":["Relevant documentation"]}],"notices":[],"costDollars":{"total":0.007}}"#;
+
+/// Transport that replays a script and counts every send. An optional action
+/// runs before each reply, after the gateway has committed its reservation.
+#[derive(Default)]
+pub(crate) struct ScriptedTransport {
+    replies: Mutex<VecDeque<Reply>>,
+    before_reply: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    sends: AtomicUsize,
+}
+
+impl ScriptedTransport {
+    pub(crate) fn new(replies: impl IntoIterator<Item = Reply>) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(replies.into_iter().collect()),
+            ..Self::default()
+        })
+    }
+
+    /// Requests that reached this transport.
+    pub(crate) fn sends(&self) -> usize {
+        self.sends.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn before_reply(&self, action: impl Fn() + Send + Sync + 'static) {
+        *self.before_reply.lock().unwrap() = Some(Box::new(action));
+    }
+}
+
+#[async_trait]
+impl HttpTransport for ScriptedTransport {
+    async fn send(&self, _request: HttpRequest) -> ToolResult<HttpResponse> {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        if let Some(action) = self.before_reply.lock().unwrap().as_ref() {
+            action();
+        }
+        let reply = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Reply::Fail(ToolError::Http));
+        match reply {
+            Reply::Status(status) => Ok(HttpResponse {
+                status,
+                headers: BTreeMap::new(),
+                body: Vec::new(),
+            }),
+            Reply::Json(body) => Ok(HttpResponse {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: body.as_bytes().to_vec(),
+            }),
+            Reply::ExaSuccess => Ok(HttpResponse {
+                status: 200,
+                headers: BTreeMap::from([("x-exa-processing-region".to_owned(), "us".to_owned())]),
+                body: EXA_RESULT.as_bytes().to_vec(),
+            }),
+            Reply::Fail(error) => Err(error),
+        }
+    }
 }
