@@ -1,8 +1,8 @@
-# Sheeps target architecture
+# sheeps target architecture
 
 **Status:** research proposal, not approved.  
 **Date:** 24/11/2026  
-**Premise:** Sheeps is a local-first control plane on top of `herdr-core`; Herdr runs the terminals, Sheeps decides and records.
+**Premise:** sheeps is a local-first control plane on top of `herdr-core`; Herdr runs the terminals, sheeps decides and records.
 
 Start with the [herdr-core study](../research/herdr-core.md) for verified capabilities and limits.
 
@@ -11,7 +11,7 @@ Start with the [herdr-core study](../research/herdr-core.md) for verified capabi
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ Experience                                                   │
-│ Sheeps TUI · CLI · optional web/desktop · Chat · MCP         │
+│ sheeps TUI · CLI · optional web/desktop · Chat · MCP         │
 └─────────────────────────────┬────────────────────────────────┘
                               │
 ┌─────────────────────────────▼────────────────────────────────┐
@@ -20,7 +20,7 @@ Start with the [herdr-core study](../research/herdr-core.md) for verified capabi
 └─────────────────────────────┬────────────────────────────────┘
                               │
 ┌─────────────────────────────▼────────────────────────────────┐
-│ Sheeps control plane                                         │
+│ sheeps control plane                                         │
 │ Bot Registry · Run Coordinator · Mailbox · Policy Engine     │
 │ Approval Service · Memory · Scheduler · Connector Broker     │
 └───────────┬───────────────────────────────┬──────────────────┘
@@ -47,7 +47,7 @@ Start with the [herdr-core study](../research/herdr-core.md) for verified capabi
 
 ### 2.1 Experience
 
-- **Sheeps TUI:** primary, terminal-native interface.
+- **sheeps TUI:** primary, terminal-native interface.
 - **CLI:** automation and debugging.
 - **Inbox:** states “working”, “needs you”, “ready for review”, “failed”.
 - **Attach:** observe or take over the real terminal.
@@ -69,7 +69,7 @@ Start with the [herdr-core study](../research/herdr-core.md) for verified capabi
 - Wraps the `hc` JSON-RPC.
 - Keeps one event connection per Core.
 - Reconciles snapshots after reconnection.
-- Translates Core status into Sheeps states.
+- Translates Core status into sheeps states.
 - Manages labels such as `sheeps=true`, `bot_id`, `run_id`, `attempt`.
 - Implements cancellation across the child terminal tree.
 - Hides Herdr's volatile details from the domain.
@@ -144,7 +144,7 @@ Rules:
    TUI, CLI, chat or webhook sends the task. The API authenticates and normalizes the request.
 
 2. **Run creation**  
-   Sheeps creates the run with an idempotency key and freezes a snapshot of the bot configuration and policy.
+   sheeps creates the run with an idempotency key and freezes a snapshot of the bot configuration and policy.
 
 3. **Pre-flight**  
    Checks budget, allowed connectors, task risk, executor availability and acceptance criteria.
@@ -172,7 +172,7 @@ Rules:
 
 ### Delegation between agents
 
-Use Herdr's parent-child relationship for lifecycle, but **structured Sheeps messages** for results.
+Use Herdr's parent-child relationship for lifecycle, but **structured sheeps messages** for results.
 
 The model must not receive unrestricted `hc` by default. It should receive a tool such as `delegate_task`, which enforces:
 
@@ -202,7 +202,7 @@ Recommendation: **sandbox as the default**, trusted local as a conscious opt-in.
 - Never run the Core or agents as root.
 - One Core per trust domain; do not share a session between untrusted bots.
 - Workspace mounted read-write; the rest of the filesystem read-only.
-- No Docker socket, host SSH keys, cloud credentials or the Sheeps administrative token inside the sandbox.
+- No Docker socket, host SSH keys, cloud credentials or the sheeps administrative token inside the sandbox.
 - Egress by allowlist; block metadata endpoints and internal networks.
 - Secrets injected per run, short-lived.
 - Connector broker outside the sandbox.
@@ -221,7 +221,7 @@ Therefore:
 - do not use screen parsing as authority to approve commands;
 - do not use `send --force` automatically;
 - provider and sandbox permissions are the first barrier;
-- Sheeps approvals must happen on structured external actions: sending a message, publishing, merging, deploying, paying, deleting;
+- sheeps approvals must happen on structured external actions: sending a message, publishing, merging, deploying, paying, deleting;
 - provider permission prompts must go to humans in the MVP.
 
 ## 6. Memory
@@ -250,7 +250,7 @@ This model follows the public memory, approval and routine patterns of agentes.c
 
 ### Recommended semantics
 
-- Durable queue with states `created`, `active`, `retry`, `completed`, `failed`, `cancelled`;
+- durable queue with states `created`, `active`, `retry`, `completed`, `failed`, `cancelled`;
 - one active run per bot in the MVP;
 - exclusive workspace lock for writes;
 - priority for human interaction over routines;
@@ -392,7 +392,7 @@ Deliver **local autonomous bots, terminal-first, with isolation, approval and pe
 ### Included
 
 - Linux first; macOS later.
-- Sheeps TUI and CLI.
+- sheeps TUI and CLI.
 - One initial provider, preferably OpenCode or Codex, plus a generic terminal adapter.
 - Persistent bots and independent runs/threads.
 - One Herdr terminal per run.
@@ -405,7 +405,7 @@ Deliver **local autonomous bots, terminal-first, with isolation, approval and pe
 - Basic FTS memory and run summaries.
 - Inbox, timeline, logs and attach.
 - One safe integration, for example GitHub read-only + opening a PR upon approval.
-- Limited delegation via a Sheeps tool.
+- Limited delegation via a sheeps tool.
 
 ### Out of scope for the MVP
 
@@ -432,28 +432,28 @@ Deliver **local autonomous bots, terminal-first, with isolation, approval and pe
 
 | Hypothesis | Experiment | Acceptance criterion |
 |---|---|---|
-| Can the provider conversation be resumed after a cold restart | Run a task, capture the session ID, stop the Core and restart the host | Same context recovered, or an explicit fallback without rerun |
-| Is OSC 7501 status reliable in the chosen providers | Test success, blocking, cancellation and error in each CLI | No false `idle` treated as authorization to send input |
-| Does `terminal.wait` distinguish turns correctly | Send several prompts and observe `turn`, `started` and status | Each prompt matches the expected turn |
-| Can approvals be exact enough | Compare provider screens with the available SDK/ACP | Action identifiable without scraping; otherwise approval is always human |
-| Does the sandbox really contain the agent | Try to escape via filesystem, network, child processes and the Core socket | Access only to the workspace and allowed egress |
-| Does cancellation end the whole tree | Create children and detached processes and cancel the run | No process survives sandbox destruction |
-| Does reconciliation cover event loss | Drop the subscriber, delay reading and reconnect | Final state equals the authoritative snapshot |
-| Are simultaneous workspaces safe | Two runs editing the same repo | Lock prevents conflict or worktrees isolate completely |
-| Can usage/cost be accounted for | Compare provider logs with available telemetry | Cost observable or estimate clearly marked |
-| Does the Core work well in a container | Start `hc` and connect via `hc connect`/stdio | Attach, events, upload and cancellation work |
-| Are resources predictable | Benchmark with 1, 4 and 8 bots | CPU/RAM within the defined budget |
-| Do updates not break the adapter | Test minimum, current and preview versions | Contract passes or degrades with an explicit error |
+| The provider conversation can be resumed after a cold restart | Run a task, capture the session ID, stop the Core and restart the host | Same context recovered, or an explicit fallback without rerun |
+| OSC 7501 status is reliable in the chosen providers | Test success, blocking, cancellation and error in each CLI | No false `idle` treated as authorization to send input |
+| `terminal.wait` distinguishes turns correctly | Send several prompts and observe `turn`, `started` and status | Each prompt matches the expected turn |
+| Approvals can be exact enough | Compare provider screens with the available SDK/ACP | Action identifiable without scraping; otherwise approval is always human |
+| The sandbox really contains the agent | Try to escape via filesystem, network, child processes and the Core socket | Access only to the workspace and allowed egress |
+| Cancellation ends the whole tree | Create children and detached processes and cancel the run | No process survives sandbox destruction |
+| Reconciliation covers event loss | Drop the subscriber, delay reading and reconnect | Final state equals the authoritative snapshot |
+| Simultaneous workspaces are safe | Two runs editing the same repo | Lock prevents conflict or worktrees isolate completely |
+| Usage/cost can be accounted for | Compare provider logs with available telemetry | Cost observable or estimate clearly marked |
+| The Core works well in a container | Start `hc` and connect via `hc connect`/stdio | Attach, events, upload and cancellation work |
+| Resources are predictable | Benchmark with 1, 4 and 8 bots | CPU/RAM within the defined budget |
+| Updates do not break the adapter | Test minimum, current and preview versions | Contract passes or degrades with an explicit error |
 
 ## 13. Final recommendation
 
-Build Sheeps as a **local-first orchestrator on top of `herdr-core`**, with these limits:
+Build sheeps as a **local-first orchestrator on top of `herdr-core`**, with these limits:
 
-1. **Herdr runs; Sheeps decides.**
-2. **Terminal and transport are universal, not the source of truth about success.**
+1. **Herdr runs; sheeps decides.**
+2. **The terminal is the universal transport, not the source of truth about success.**
 3. **Sandbox is the default; a Herdr session is not isolation.**
 4. **Human approval protects sensitive external actions.**
-5. **Sheeps' durable database is the source of truth; Core events are signals.**
+5. **sheeps' durable database is the source of truth; Core events are signals.**
 6. **Memory informs, but never expands permissions.**
 7. **A small, verifiable MVP comes before teams, cloud or marketplace.**
 

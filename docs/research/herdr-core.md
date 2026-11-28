@@ -5,25 +5,25 @@
 
 ## 1. Conclusion
 
-Sheeps should use **`herdr-core` (`hc`) as its execution runtime**, not the Herdr TUI.
+sheeps should use **`herdr-core` (`hc`) as its execution runtime**, not the Herdr TUI.
 
 The correct separation is:
 
 - **Herdr Core:** keeps processes, terminals, PTYs, events and communication between agents.
-- **Sheeps:** control plane responsible for bots, runs, queues, permissions, approvals, memory, connectors, audit and the interface.
+- **sheeps:** control plane responsible for bots, runs, queues, permissions, approvals, memory, connectors, audit and the interface.
 - **Agents/providers:** run inside the terminals created by the Core.
 
-The Core is a good foundation, but **it is not a sandbox, permission system, queue, scheduler, memory database or normalizer of agent protocols**. Those responsibilities must exist in Sheeps.
+The Core is a good foundation, but **it is not a sandbox, permission system, queue, scheduler, memory database or normalizer of agent protocols**. Those responsibilities must exist in sheeps.
 
 ## 2. Core, TUI and App are distinct products
 
-| Component | Role | Recommended use in Sheeps |
+| Component | Role | Recommended use in sheeps |
 |---|---|---|
 | `herdr-core` / `hc` | Headless runtime for persistent terminals | **Required foundation** |
 | Herdr TUI / `herdr` | Multiplexer with workspaces, screen-based agent detection and plugins | Optional as a client; avoid as a core dependency |
 | Herdr App | Desktop/mobile client built on the Core | UX reference, not a dependency |
 
-The documentation confirms that the TUI and the App have separate servers and do not share agents started in each other. [10]
+The documentation confirms that the TUI and the App run separate servers, and agents started in one are not shared with the other. [10]
 
 ## 3. Documented Core capabilities
 
@@ -61,7 +61,7 @@ Sources: Core README, commands, API, security and changelog. [1–9]
    `idle`, `done`, `blocked`, `error` and a missing status have different meanings. Exit with code zero also does not prove that the task was completed.
 
 2. **Events are not a durable log.**  
-   The Core may send `missed`/`events_lost`. The sequence restarts when the Core process restarts. Sheeps' database must be the source of truth. [4][5]
+   The Core may send `missed`/`events_lost`. The sequence restarts when the Core process restarts. sheeps' database must be the source of truth. [4][5]
 
 3. **A session is not isolation.**  
    Any process of the same user can select the same session and control its terminals. [3]
@@ -72,21 +72,21 @@ Sources: Core README, commands, API, security and changelog. [1–9]
 5. **The API is a 0.x preview.**  
    The protocol is on generation 1, but methods and fields may evolve. Pinning the version and testing the contract are mandatory. [4][9]
 
-## 6. Implications for Sheeps
+## 6. Implications for sheeps
 
 - The Core adapter must be narrow and replaceable.
 - The canonical state of runs, policies and approvals lives outside Herdr.
-- Sheeps must reconcile snapshots after reconnection.
+- sheeps must reconcile snapshots after reconnection.
 - No automation should infer success from `idle` or exit zero alone.
 - One terminal per run simplifies isolation and audit.
-- Sheeps approvals must protect structured external actions; internal provider prompts go to humans in the MVP.
+- sheeps approvals must protect structured external actions; internal provider prompts go to humans in the MVP.
 - Multiple machines can be added later via SSH, without changing the domain.
 
 ## 7. Required validations
 
 | Hypothesis | Experiment | Acceptance criterion |
 |---|---|---|
-| Resuming the provider conversation after a cold restart | Run a task, capture the session ID, stop the Core and restart the host | Same context recovered, or an explicit fallback without rerun |
+| The provider conversation can be resumed after a cold restart | Run a task, capture the session ID, stop the Core and restart the host | Same context recovered, or an explicit fallback without rerun |
 | OSC 7501 status is reliable in the chosen providers | Test success, blocking, cancellation and error in each CLI | No false `idle` treated as authorization to send input |
 | `terminal.wait` distinguishes turns correctly | Send several prompts and observe `turn`, `started` and status | Each prompt matches the expected turn |
 | The Core works well in a container | Start `hc` and connect via `hc connect`/stdio | Attach, events, upload and cancellation work |

@@ -1,6 +1,6 @@
 # sheeps-herdr
 
-Adapter for `herdr-core` (`hc`) in Sheeps.
+Adapter for `herdr-core` (`hc`) in sheeps.
 
 This is the only crate that knows JSON-RPC, `hc connect`, sockets, machine aliases and Core versions. It delivers **facts** about the runtime (records, events, operation results) and does not decide run success, approval, queueing or policy: `idle`, `done` and exit code `0` are not success.
 
@@ -41,7 +41,7 @@ Canonical labels: `sheeps=true`, `sheeps.herd`, `sheeps.bot_id`, `sheeps.run_id`
 7. **No persistent event log.** A gap or a full queue requires a new snapshot (`ReconcileRequired`); there is no guaranteed replay.
 8. **The machine alias is volatile.** An unknown alias fails closed with `MachineUnknown`; nothing is inferred from the name.
 9. **The Core identity is permanent.** If `core.id` changes (state erased), old `TerminalRef`s are refused with `Conflict` instead of being migrated.
-10. **Composition root pending.** `crates/sheeps` still uses the old synchronous interface (including `use sheeps_herdr::StubHerdr;`) and was not changed by this work; it does not compile, and this crate's validation is `cargo test -p sheeps-herdr`.
+10. **Composition root wired to `HerdrClient`.** `crates/sheeps` reaches the Core through `HerdrClient` behind the `HerdrPort` trait (`src/chat/mod.rs`, `src/tui/herdr_runtime.rs`), and the workspace builds with it. The offline tests in this crate cover the adapter only, not the application wiring.
 
 ## Tests
 

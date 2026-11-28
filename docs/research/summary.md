@@ -1,11 +1,11 @@
-# Sheeps research synthesis
+# sheeps research synthesis
 
 **Date:** 24/11/2026  
 **Nature:** conclusions and recommendations based on public documentation. No practical test of the competitors or of herdr-core was carried out at this stage.
 
 ## 1. Opportunity
 
-The market already has cloud workspace-chat (`agentes.chat`, Grok Bot), local agent apps (OpenBot, MausBot) and a terminal runtime (Herdr). Sheeps' opportunity is not to repeat any of these surfaces.
+The market already has cloud workspace-chat (`agentes.chat`, Grok Bot), local agent apps (OpenBot, MausBot) and a terminal runtime (Herdr). sheeps' opportunity is not to repeat any of these surfaces.
 
 The proposal is a **terminal-native, local-first, policy-first control plane** for people who already run several agents and need:
 
@@ -25,9 +25,9 @@ Details and sources: [competitors](competitors.md).
 
 The recommended separation is:
 
-> **Herdr runs; Sheeps decides, approves and records.**
+> **Herdr runs; sheeps decides, approves and records.**
 
-Sheeps' canonical state lives in SQLite. `hc` is the authority over live processes. Core events are signals and may be lost; the adapter must reconcile snapshots.
+sheeps' canonical state lives in SQLite. `hc` is the authority over live processes. Core events are signals and may be lost; the adapter must reconcile snapshots.
 
 Details and sources: [herdr-core study](herdr-core.md).
 
@@ -45,7 +45,7 @@ An interactive TUI and a local CLI that handle one flow well:
 
 Proposed initial templates: `reviewer`, `test-runner`, `fixer`, `watchdog` and `incident`.
 
-Out of the MVP: team chat, managed cloud, open marketplace, voice, computer use, multiple providers with full parity, and a proprietary sandbox.
+Out of the MVP: team chat, managed cloud, open marketplace, voice, computer use, multiple providers with full parity, and building our own sandbox.
 
 Details: [product and MVP](../product/mvp.md).
 

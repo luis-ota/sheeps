@@ -8,7 +8,7 @@
 
 | Area | OpenCode | Herdr TUI |
 |---|---|---|
-| **Visual hierarchy** | The timeline occupies the main area; the composer is anchored at the bottom, with agent/model on the left and shortcuts on the right. The public code defines a right sidebar of 42 columns, up to 72. [O4][O5] | The left sidebar is the main dashboard: default width of 26 columns, between 18 and 36. Tabs sit above it; panes below. Workspaces and agents appear in compact two-layer rows. [H1][H5][V1] |
+| **Visual hierarchy** | The timeline occupies the main area; the composer is anchored at the bottom, with agent/model on the left and shortcuts on the right. The public code defines a right sidebar of 42 columns, up to 72. [O4][O5] | The left sidebar is the main dashboard: default width of 26 columns, between 18 and 36. Tabs sit at the top; panes below. Workspaces and agents appear in compact two-layer rows. [H1][H5][V1] |
 | **Workspaces and tabs** | Tabs can be automatic, always on or off; horizontal or vertical; per directory or global. Indicators show status or numbers. `Ctrl+Tab`, `Ctrl+1..9`, and closing and reopening the last tab are documented. [O1][O3] | Explicit hierarchy: **workspace -> tab -> pane**. A workspace represents a project/task; a tab represents a layout; a pane is a real terminal. Named sessions are separate namespaces, not substitutes for workspaces. [H2] |
 | **Agents and sessions** | Session list, agent selector, session pinning, navigation between child sessions, and tabs with `!`, `?`, a spinner or an unread marker. [O2][O5] | Five states: `blocked`, `working`, `done`, `idle`, `unknown`. The state propagates to pane, tab and workspace. Precedence observed in the code: blocked -> done/unseen -> working -> idle/seen -> unknown. [H4][H6] |
 | **Input and permissions** | `Enter` sends; while working, it steers the session. `Ctrl+X Enter` queues. `/`, `@` and `!` open commands, mentions and shell. Permission requests appear inline, and the composer stops accepting context while one is pending. [O1][O5] | Explicit modes: **terminal**, **prefix** and **navigate**. In terminal mode, keys go to the pane; the prefix avoids stealing shortcuts from the programs running inside. [H2][H3] |
@@ -17,7 +17,7 @@
 | **Scroll** | Timeline, lists and dialogs have navigation by line, page, start and end. The position after sending can be `bottom` or `keep`; optional scrollbar. [O2][O3] | The wheel moves three lines by default; panes have an interactive scrollbar. In the goto picker, scrolling does not open the destination. Copy mode keeps following output without pausing the process. [H3][H4] |
 | **Feedback** | Permissions, tab state, unread, notifications and sounds are distinct events. The v2.4.0 changelog made the new look the default. [O2][O6] | Toasts may delay notifications and are suppressed on the active tab; there is clipboard feedback, per-event sound and clickable notifications. `Done` is tracked per client: viewing it in one client does not clear another client's badge. [H2][H4] |
 
-## 2. Synthesis for Sheeps
+## 2. Synthesis for sheeps
 
 The recommendations below are syntheses, not literal copies of behavior.
 
@@ -125,7 +125,7 @@ Initial recommendation: **mini sprite in the sidebar and the 8x3 face in the det
 
 ## 4. Implications for the current direction
 
-- The Sheeps TUI should have a left sidebar, central content and an optional inspector.
+- The sheeps TUI should have a left sidebar, central content and an optional inspector.
 - Workspace/Pasture and Session/Tab are real levels, not just filters.
 - The composer must expose Send/Steer/Queue.
 - The palette must be the single source of commands.

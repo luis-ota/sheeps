@@ -14,7 +14,7 @@ The combination recommended by this study is **Ratatui 0.30.2 + Crossterm 0.29.0
 - restoring raw mode and the alternate screen;
 - a custom implementation of single click, double click and hover.
 
-The key point is that **Ratatui does not route events to widgets automatically**. Sheeps needs to keep a map of clickable areas, recompute it on every frame and normalize gestures before dispatching domain actions.
+The key point is that **Ratatui does not route events to widgets automatically**. sheeps needs to keep a map of clickable areas, recompute it on every frame and normalize gestures before dispatching domain actions.
 
 The Context7 quota was unavailable at the time of the content lookup. Validation was done against the official docs.rs documentation and the official source of the versions.
 
@@ -69,9 +69,9 @@ impl Drop for MouseCaptureGuard {
 
 The guard is dropped before `ratatui::run()` restores the terminal. On panic, Ratatui's hook restores raw mode/alternate screen, and `Drop` disables the mouse during unwinding.
 
-### Implication for Sheeps
+### Implication for sheeps
 
-- Mouse capture must be a concern of the experience layer;
+- mouse capture must be a concern of the experience layer;
 - the domain must not know terminal details;
 - tests must verify disable/restore on normal exit, error and panic;
 - offer a shortcut to toggle the mouse and allow keyboard-only operation.
