@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::accounts::{AccountsCommand, PoolsCommand};
 use crate::integrations::cli::IntegrationsCommand;
@@ -117,10 +117,64 @@ pub enum Command {
     },
 }
 
+/// Help layout for every command: clap's default structure, with a lowercase
+/// `usage:` line (clap hard-codes the `Usage:` title outside templates).
+const HELP_TEMPLATE: &str =
+    "{before-help}{about-with-newline}\nusage: {usage}\n\n{all-args}{after-help}";
+
+/// The command tree `sheeps` parses with. The generated `-h`, `-V` and `help`
+/// keep their behaviour; only their texts and the group headings change.
+pub fn localized_command() -> clap::Command {
+    let mut command = Cli::command();
+    // The generated flags and the `help` subcommand exist only after `build`.
+    command.build();
+    localize(command)
+}
+
+fn localize(command: clap::Command) -> clap::Command {
+    let mut command = command
+        .help_template(HELP_TEMPLATE)
+        .subcommand_help_heading("commands")
+        .mut_args(|arg| {
+            let heading = if arg.is_positional() {
+                "arguments"
+            } else {
+                "options"
+            };
+            arg.help_heading(heading)
+        });
+    if has_arg(&command, "help") {
+        command = command.mut_arg("help", |arg| {
+            arg.help("print help")
+                .long_help("print help (see a summary with '-h')")
+        });
+    }
+    if has_arg(&command, "version") {
+        command = command.mut_arg("version", |arg| arg.help("print version"));
+    }
+    if has_arg(&command, "subcommand") {
+        let help = "print help for the subcommand(s)";
+        command = command.mut_arg("subcommand", |arg| arg.help(help));
+    }
+    if has_subcommand(&command, "help") {
+        command = command.mut_subcommand("help", |sub| {
+            sub.about("print this message or the help of the given subcommand(s)")
+        });
+    }
+    command.mut_subcommands(localize)
+}
+
+fn has_arg(command: &clap::Command, id: &str) -> bool {
+    command.get_arguments().any(|arg| arg.get_id() == id)
+}
+
+fn has_subcommand(command: &clap::Command, name: &str) -> bool {
+    command.get_subcommands().any(|sub| sub.get_name() == name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
     use clap::error::ErrorKind;
 
     #[test]
@@ -181,7 +235,7 @@ mod tests {
 
     #[test]
     fn help_lists_every_command_and_the_default() {
-        let help = Cli::command().render_long_help().to_string();
+        let help = localized_command().render_long_help().to_string();
         for expected in [
             "init",
             "onboarding",
@@ -197,44 +251,104 @@ mod tests {
             assert!(help.contains(expected), "help misses {expected}: {help}");
         }
 
-        let error = Cli::try_parse_from(["sheeps", "--help"]).expect_err("--help exits early");
+        let error = localized_command()
+            .try_get_matches_from(["sheeps", "--help"])
+            .expect_err("--help exits early");
         assert_eq!(error.kind(), ErrorKind::DisplayHelp);
         assert!(error.to_string().contains("tui"));
     }
 
-    /// Every about, long_about and argument help we define starts lowercase.
-    /// clap's own `help`/`version` texts are excluded: they are not ours.
-    #[test]
-    fn every_help_text_starts_lowercase() {
-        fn assert_lowercase(label: &str, text: &str) {
-            if let Some(first) = text.chars().next() {
-                assert!(!first.is_uppercase(), "{label} starts uppercase: {text}");
-            }
+    fn assert_lowercase(label: &str, text: &str) {
+        if let Some(first) = text.chars().next() {
+            assert!(!first.is_uppercase(), "{label} starts uppercase: {text}");
         }
+    }
 
+    /// Every about, help text and heading we define, the generated `help`,
+    /// `-h`, `-V` included, starts lowercase.
+    #[test]
+    fn every_help_text_and_heading_starts_lowercase() {
         fn check(command: &clap::Command, path: &str) {
             let about = [command.get_about(), command.get_long_about()];
             for text in about.into_iter().flatten() {
                 assert_lowercase(path, &text.to_string());
             }
+            if let Some(heading) = command.get_subcommand_help_heading() {
+                assert_lowercase(path, heading);
+            }
             for arg in command.get_arguments() {
-                if matches!(arg.get_long(), Some("help" | "version")) {
-                    continue;
-                }
                 let label = format!("{path} --{}", arg.get_long().unwrap_or("arg"));
                 let help = [arg.get_help(), arg.get_long_help()];
                 for text in help.into_iter().flatten() {
                     assert_lowercase(&label, &text.to_string());
                 }
+                if let Some(heading) = arg.get_help_heading() {
+                    assert_lowercase(&label, heading);
+                }
             }
             for sub in command.get_subcommands() {
-                if sub.get_name() == "help" {
-                    continue;
-                }
                 check(sub, &format!("{path} {}", sub.get_name()));
             }
         }
 
-        check(&Cli::command(), "sheeps");
+        check(&localized_command(), "sheeps");
+    }
+
+    /// What a user reads: no unindented line (heading or about) and no
+    /// generated text starts with a capital, in any command's `--help`.
+    #[test]
+    fn every_rendered_help_is_lowercase() {
+        fn check(command: &clap::Command, path: &str) {
+            let mut command = command.clone();
+            let help = command.render_long_help().to_string();
+            for line in help.lines() {
+                if !line.is_empty() && !line.starts_with(' ') {
+                    assert_lowercase(path, line);
+                }
+            }
+            for generated in ["Usage", "Options", "Commands", "Arguments", "Print"] {
+                assert!(
+                    !help.contains(generated),
+                    "{path} shows {generated}: {help}"
+                );
+            }
+            for sub in command.get_subcommands() {
+                check(sub, &format!("{path} {}", sub.get_name()));
+            }
+        }
+
+        check(&localized_command(), "sheeps");
+    }
+
+    /// `-h`, `--help`, `-V` and `sheeps help <cmd>` keep their behaviour; only
+    /// their texts changed.
+    #[test]
+    fn help_and_version_keep_their_behaviour() {
+        let short = localized_command()
+            .try_get_matches_from(["sheeps", "-h"])
+            .expect_err("-h displays help");
+        assert_eq!(short.kind(), ErrorKind::DisplayHelp);
+        assert!(short.to_string().contains("usage: sheeps"));
+
+        let long = localized_command()
+            .try_get_matches_from(["sheeps", "--help"])
+            .expect_err("--help displays help");
+        assert_eq!(long.kind(), ErrorKind::DisplayHelp);
+        assert!(
+            long.to_string()
+                .contains("print help (see a summary with '-h')")
+        );
+
+        let version = localized_command()
+            .try_get_matches_from(["sheeps", "-V"])
+            .expect_err("-V displays the version");
+        assert_eq!(version.kind(), ErrorKind::DisplayVersion);
+        assert!(version.to_string().starts_with("sheeps "));
+
+        let chat = localized_command()
+            .try_get_matches_from(["sheeps", "help", "chat"])
+            .expect_err("help chat displays the chat help");
+        assert_eq!(chat.kind(), ErrorKind::DisplayHelp);
+        assert!(chat.to_string().contains("usage: sheeps chat"));
     }
 }
