@@ -494,6 +494,19 @@ fn tiny_terminals_show_a_resize_hint_instead_of_clipping() {
     assert!(text_of(&buffer).contains("resize to at least"));
 }
 
+/// Prints the canvas as text at the two reference sizes, for review. It is not
+/// a check: `cargo test -p sheeps canvas_frame_dump -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints frames for review; not a check"]
+fn canvas_frame_dump() {
+    for (width, height) in [(80, 24), (120, 32)] {
+        let mut app = app_with(fixture(8), Vec::new(), options(true, false));
+        app.show_canvas();
+        let buffer = render(&mut app, width, height);
+        println!("--- canvas {width}x{height} ---\n{}", text_of(&buffer));
+    }
+}
+
 #[test]
 fn frame_render_stays_within_the_budget() {
     // Only meaningful with optimisations; debug builds run several times slower.
