@@ -382,6 +382,15 @@ hostile_run() {
   [ -z "$(ls -A "$CASE/install-tmp")" ] || { ls -A "$CASE/install-tmp" >&2; fail "$name: left files in its temporary directory"; }
 }
 
+# A symlink member named sheeps to an existing regular file (the canary). Only
+# the -L check refuses it: -f and -s would both accept the target.
+new_case hostile_symlink_existing
+rm -f "$CASE/src/sheeps"
+ln -s "$CASE/canary" "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
+seal_hostile
+hostile_run 'refuses a sheeps symlink to an existing file' 'not a regular non-empty file'
+
 # A symlink member named sheeps, absolute target.
 new_case hostile_symlink_abs
 rm -f "$CASE/src/sheeps"
@@ -399,13 +408,23 @@ seal_hostile
 hostile_run 'refuses a sheeps symlink climbing out with ../' 'not a regular non-empty file'
 
 # A hardlink member named sheeps to a member that the install does not extract.
+# The extra member is refused before extraction.
 new_case hostile_hardlink
 rm -f "$CASE/src/sheeps"
 printf 'payload\n' > "$CASE/src/payload"
 ln "$CASE/src/payload" "$CASE/src/sheeps"
 "$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" payload sheeps
 seal_hostile
-hostile_run 'refuses a sheeps hardlink' 'cannot extract sheeps from archive'
+hostile_run 'refuses a sheeps hardlink with an extra member' 'archive has members other than sheeps'
+
+# A valid sheeps member next to a ../ member. Only sheeps would be extracted,
+# but the archive is not the one the release publishes, so it is refused.
+new_case hostile_mixed_dotdot
+printf 'payload\n' > "$CASE/src/payload"
+"$REAL_TAR" -P --transform='s,^payload$,../../../escaped,' -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps payload
+"$REAL_TAR" -tzf "$CASE/dl_$ARCHIVE" | grep -Fxq '../../../escaped' || fail 'fixture lost its ../ member name'
+seal_hostile
+hostile_run 'refuses a valid sheeps archive with an extra ../ member' 'archive has members other than sheeps'
 
 # No sheeps member; the only member has a ../ name that would escape the
 # extraction directory. The installer must not extract it.

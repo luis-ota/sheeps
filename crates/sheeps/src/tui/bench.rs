@@ -73,7 +73,7 @@ pub fn run(config: BenchConfig) -> Result<(), String> {
                 over += 1;
             }
             println!(
-                "{:>4}x{:<4} {:<17} p50 {:>9.3}  p95 {:>9.3}  p99 {:>9.3}  max {:>9.3} ms  \
+                "{:>4}x{:<4} {:<19} p50 {:>9.3}  p95 {:>9.3}  p99 {:>9.3}  max {:>9.3} ms  \
                  meta p99 <= {:.0}  {}",
                 width,
                 height,
