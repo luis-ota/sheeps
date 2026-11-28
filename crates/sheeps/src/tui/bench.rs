@@ -1,8 +1,8 @@
-//! Benchmark de latência da TUI.
+//! TUI latency benchmark.
 //!
 //! Mede render/frame, input-to-render e startup com o `TestBackend` do
-//! Ratatui (determinístico, sem TTY). O runtime aqui é um fixture sintético
-//! exclusivo deste subcomando — a TUI interativa não usa nada deste módulo.
+//! Ratatui (deterministic, no TTY). The runtime here is a synthetic fixture
+//! exclusive to this subcommand — the interactive TUI does not use anything from this module.
 
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -28,10 +28,10 @@ const STARTUP_P99_TARGET_MS: f64 = 150.0;
 
 const SIZES: [(u16, u16); 3] = [(80, 24), (120, 40), (200, 60)];
 
-/// Run ID sintético criado pela porta canônica de identidades.
+/// Synthetic run ID created by the canonical identity port.
 fn next_run_id() -> RunId {
     let mut ids = UlidIdGenerator;
-    ids.run_id().expect("gerador de ULID")
+    ids.run_id().expect("ULID generator")
 }
 
 #[derive(Debug, Clone)]
@@ -103,7 +103,7 @@ pub struct Stats {
     pub max: f64,
 }
 
-/// Percentis pelo método nearest-rank; entrada em `Duration`, saída em ms.
+/// Percentiles by the nearest-rank method; input in `Duration`, output in ms.
 pub fn stats(mut samples: Vec<Duration>) -> Stats {
     samples.sort();
     let n = samples.len();
@@ -125,7 +125,7 @@ fn make_options(config: &BenchConfig) -> TuiOptions {
         plain: config.plain,
         unicode: !config.plain,
         animation: false,
-        // `None` força `App::new` a resolver a hora local — parte real do startup.
+        // `None` forces `App::new` to resolve the local time — a real part of startup.
         hour: None,
         color_level: ColorLevel::NoColor,
     }
@@ -142,7 +142,7 @@ fn setup(
     );
     app.select_first();
     let terminal = Terminal::new(TestBackend::new(width, height))
-        .map_err(|error| format!("backend de teste: {error}"))?;
+        .map_err(|error| format!("test backend: {error}"))?;
     Ok((terminal, app))
 }
 
@@ -185,7 +185,7 @@ fn time_draws(
 
 fn bench_input_to_render(width: u16, height: u16, config: &BenchConfig) -> Result<Stats, String> {
     let (mut terminal, mut app) = setup(width, height, config)?;
-    // Warmup: sessão/terminal já vinculados pelo setup.
+    // Warmup: session/terminal already bound by setup.
     terminal
         .draw(|frame| {
             let _ = ui::draw(&mut app, frame);
@@ -225,7 +225,7 @@ fn bench_startup(width: u16, height: u16, config: &BenchConfig) -> Result<Stats,
     Ok(stats(samples))
 }
 
-/// Runtime sintético do benchmark. Nenhum dado daqui aparece na TUI real.
+/// Synthetic benchmark runtime. No data from here appears in the real TUI.
 pub struct BenchRuntime {
     bots: usize,
 }
@@ -258,7 +258,7 @@ impl RuntimePort for BenchRuntime {
     }
 
     fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String> {
-        Err("bench não consome canal de eventos".into())
+        Err("bench does not consume an event channel".into())
     }
 
     fn send_input(&mut self, _bot_id: BotId, _bytes: Vec<u8>) -> Result<(), String> {
@@ -285,9 +285,7 @@ impl RuntimePort for BenchRuntime {
 fn synthetic_snapshot(bots: usize) -> Snapshot {
     let total = bots.max(1);
     let ids: Vec<BotId> = (0..total)
-        .map(|index| {
-            BotId::parse(&format!("01K46BENCH{index:016X}")).expect("id sintético do bench")
-        })
+        .map(|index| BotId::parse(&format!("01K46BENCH{index:016X}")).expect("synthetic bench id"))
         .collect();
     let statuses = [
         BotStatus::Working,
@@ -308,14 +306,14 @@ fn synthetic_snapshot(bots: usize) -> Snapshot {
                 provider: "bench".into(),
                 workspace: "bench".into(),
                 status,
-                task: format!("tarefa sintética {index:02}"),
+                task: format!("synthetic task {index:02}"),
                 elapsed: Duration::from_secs(60 * index as u64 + 13),
                 accessory: Accessory::None,
                 unread: matches!(status, BotStatus::Blocked | BotStatus::Done),
                 seen: false,
                 run_id: Some(next_run_id()),
                 cost_usd: 0.01 * (index % 90) as f64,
-                acceptance_criteria: vec!["critério sintético do bench".into()],
+                acceptance_criteria: vec!["synthetic bench criterion".into()],
                 approval: (status == BotStatus::Blocked).then(|| Approval {
                     id: format!("apr-bench-{index}"),
                     action: "synthetic benchmark action".into(),
@@ -380,7 +378,7 @@ fn synthetic_screen(bots: usize) -> Vec<u8> {
     for index in 0..lines {
         let color = 31 + (index % 6) as u8;
         out.push_str(&format!(
-            "\x1b[{color}mlinha {index:03}\x1b[0m \x1b[1mdados do run\x1b[0m\x1b[0m\r\n"
+            "\x1b[{color}mline {index:03}\x1b[0m \x1b[1mrun data\x1b[0m\x1b[0m\r\n"
         ));
     }
     out.push_str("\x1b[36m>\x1b[0m ");
@@ -410,6 +408,6 @@ mod tests {
             bots: 2,
             plain: true,
         };
-        run(config).expect("bench curto deve passar");
+        run(config).expect("short bench must pass");
     }
 }
