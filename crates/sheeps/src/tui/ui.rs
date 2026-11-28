@@ -1023,6 +1023,25 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     // Menus are cards drawn over the live frame, like Herdr: the background is
     // never dimmed or cleared. The full-screen backdrop only captures clicks
     // outside the card so they close it.
+    if overlay == Overlay::Canvas {
+        // The canvas owns the whole overlay area and registers its own hits.
+        let look = super::canvas::Look {
+            palette: app.palette,
+            unicode: app.options.unicode,
+            motion: app.options.animation,
+            now: std::time::Instant::now(),
+        };
+        super::canvas::draw(
+            &mut app.canvas,
+            &app.snapshot,
+            look,
+            app.hover.as_ref(),
+            area,
+            buf,
+            hits,
+        );
+        return;
+    }
     let card_only = matches!(overlay, Overlay::Menu | Overlay::AppMenu);
     hits.push(HitArea {
         rect: area,
@@ -1077,6 +1096,7 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::Quit => ("quit sheeps?", p.honey),
         Overlay::Settings => ("settings", p.lavender),
         Overlay::About => ("about", p.lavender),
+        Overlay::Canvas => ("canvas", p.mint),
         Overlay::None => ("", p.mint),
     };
     if card_only {
@@ -1107,6 +1127,7 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::Quit => draw_quit(app, inner, buf, hits),
         Overlay::Settings => draw_settings(app, inner, buf, hits),
         Overlay::About => draw_about(app, inner, buf, hits),
+        Overlay::Canvas => {}
         Overlay::None => {}
     }
 }

@@ -61,10 +61,12 @@ pub fn run(config: BenchConfig) -> Result<(), String> {
         let frame = bench_frame(width, height, &config)?;
         let input = bench_input_to_render(width, height, &config)?;
         let startup = bench_startup(width, height, &config)?;
+        let canvas = bench_canvas(width, height, &config)?;
         for (metric, stats, target) in [
             ("render/frame", frame, FRAME_P99_TARGET_MS),
             ("input-to-render", input, INPUT_P99_TARGET_MS),
             ("startup/1o frame", startup, STARTUP_P99_TARGET_MS),
+            ("canvas/frame", canvas, FRAME_P99_TARGET_MS),
         ] {
             let ok = stats.p99 <= target;
             if !ok {
@@ -146,10 +148,25 @@ fn setup(
 
 fn bench_frame(width: u16, height: u16, config: &BenchConfig) -> Result<Stats, String> {
     let (mut terminal, mut app) = setup(width, height, config)?;
+    time_draws(&mut terminal, &mut app, config)
+}
+
+/// Same fixture as `bench_frame`, with the canvas overlay open.
+fn bench_canvas(width: u16, height: u16, config: &BenchConfig) -> Result<Stats, String> {
+    let (mut terminal, mut app) = setup(width, height, config)?;
+    app.show_canvas();
+    time_draws(&mut terminal, &mut app, config)
+}
+
+fn time_draws(
+    terminal: &mut Terminal<TestBackend>,
+    app: &mut App,
+    config: &BenchConfig,
+) -> Result<Stats, String> {
     for _ in 0..25 {
         terminal
             .draw(|frame| {
-                let _ = ui::draw(&mut app, frame);
+                let _ = ui::draw(app, frame);
             })
             .map_err(|error| format!("draw: {error}"))?;
     }
@@ -158,7 +175,7 @@ fn bench_frame(width: u16, height: u16, config: &BenchConfig) -> Result<Stats, S
         let start = Instant::now();
         terminal
             .draw(|frame| {
-                let _ = ui::draw(&mut app, frame);
+                let _ = ui::draw(app, frame);
             })
             .map_err(|error| format!("draw: {error}"))?;
         samples.push(start.elapsed());

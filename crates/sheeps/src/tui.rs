@@ -10,6 +10,7 @@
 
 pub(crate) mod animation;
 mod app;
+pub(crate) mod canvas;
 mod commands;
 mod herdr_runtime;
 mod input;

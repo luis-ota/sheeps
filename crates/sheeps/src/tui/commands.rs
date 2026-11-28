@@ -39,6 +39,7 @@ pub enum CommandId {
     Quit,
     RetryConnection,
     MarkSeen,
+    Canvas,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +60,7 @@ pub struct Command {
     pub context: CommandContext,
 }
 
-pub const COMMANDS: [Command; 35] = [
+pub const COMMANDS: [Command; 36] = [
     Command {
         id: CommandId::NavigateDown,
         category: "navigation",
@@ -305,16 +306,24 @@ pub const COMMANDS: [Command; 35] = [
         shortcut: "m",
         context: CommandContext::Navigate,
     },
+    Command {
+        id: CommandId::Canvas,
+        category: "navigation",
+        label: "open canvas",
+        shortcut: "{leader} c",
+        context: CommandContext::Global,
+    },
 ];
 
 /// Visible top menu, in presentation order. Detach is the primary action.
-pub const APP_MENU_COMMANDS: [CommandId; 6] = [
+pub const APP_MENU_COMMANDS: [CommandId; 7] = [
     CommandId::DetachTui,
     CommandId::Quit,
     CommandId::Settings,
     CommandId::Reload,
     CommandId::Help,
     CommandId::About,
+    CommandId::Canvas,
 ];
 
 pub fn command(id: CommandId) -> &'static Command {
@@ -393,6 +402,7 @@ pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
         KeyCode::Char('[') => Some(CommandId::SidebarNarrower),
         KeyCode::Char(']') => Some(CommandId::SidebarWider),
         KeyCode::Char('\\') => Some(CommandId::SidebarReset),
+        KeyCode::Char('c') => Some(CommandId::Canvas),
         KeyCode::Char('q') => Some(CommandId::Quit),
         KeyCode::Char('d') => Some(CommandId::DetachTui),
         KeyCode::Char(',') => Some(CommandId::Settings),
