@@ -1,158 +1,158 @@
-# Padroes de UX observados em OpenCode e Herdr TUI
+# UX patterns observed in OpenCode and Herdr TUI
 
-**Data:** 24/11/2026  
-**Escopo:** OpenCode v2.4.1 e Herdr TUI v0.9.5. O Herdr analisado e o cliente terminal que organiza workspaces, tabs, panes e agentes — nao o `herdr-core`.  
-**Metodo:** documentacao oficial, repositorios publicos e demonstracoes visuais. Nao houve teste pratico nem instalacao dos produtos.
+**Date:** 24/11/2026  
+**Scope:** OpenCode v2.4.1 and Herdr TUI v0.9.5. The Herdr analyzed is the terminal client that organizes workspaces, tabs, panes and agents — not `herdr-core`.  
+**Method:** official documentation, public repositories and visual demonstrations. No practical test or installation of the products was carried out.
 
-## 1. Fatos observados
+## 1. Observed facts
 
 | Area | OpenCode | Herdr TUI |
 |---|---|---|
-| **Hierarquia visual** | Timeline ocupa a area principal; composer ancorado embaixo, com agente/modelo a esquerda e atalhos a direita. O codigo publico define sidebar direita de 42 colunas, ate 72. [O4][O5] | Sidebar esquerda e o dashboard principal: largura padrao de 26 colunas, entre 18 e 36. Acima ficam as tabs; abaixo, os panes. Workspaces e agentes aparecem em linhas compactas de duas camadas. [H1][H5][V1] |
-| **Workspaces e tabs** | Tabs podem ser automaticas, sempre ligadas ou desligadas; horizontais ou verticais; por diretorio ou globais. Indicadores mostram status ou numeros. `Ctrl+Tab`, `Ctrl+1..9`, fechar e reabrir ultima aba estao documentados. [O1][O3] | Hierarquia explicita: **workspace -> tab -> pane**. Workspace representa projeto/tarefa; tab representa um layout; pane e um terminal real. Sessoes nomeadas sao namespaces separados, nao substitutos de workspaces. [H2] |
-| **Agentes e sessoes** | Lista de sessoes, seletor de agentes, fixacao de sessao, navegacao entre sessoes filhas e tabs com `!`, `?`, spinner ou marcador de nao lido. [O2][O5] | Cinco estados: `blocked`, `working`, `done`, `idle`, `unknown`. O estado se propaga para pane, tab e workspace. Precedencia observada no codigo: blocked -> done/nao visto -> working -> idle/visto -> unknown. [H4][H6] |
-| **Input e permissoes** | `Enter` envia; durante trabalho, direciona a sessao. `Ctrl+X Enter` enfileira. `/`, `@` e `!` abrem comandos, mencoes e shell. A permissao aparece inline e o composer deixa de aceitar contexto enquanto pendente. [O1][O5] | Modos explicitos: **terminal**, **prefix** e **navigate**. No modo terminal, as teclas vao ao pane; o prefixo evita roubar atalhos dos programas internos. [H2][H3] |
-| **Palette e ajuda** | `Ctrl+P` abre palette pesquisavel com comandos da view, incluindo configuracoes; sugestoes primeiro e cada item mostra grupo/atalho. Leader padrao `Ctrl+X`, com painel which-key. [O1][O2][O5] | `Ctrl+B` e o prefixo; `prefix+?` lista bindings ativos e permite filtrar por `/`. Goto picker `prefix+g` agrupa agentes e terminais por workspace, mostra destino e oferece filtros `b/w/i/d/a`. [H3] |
-| **Mouse** | Captura configuravel. Diff viewer permite clicar em arquivos/pastas e usar roda na arvore; selecao pode copiar automaticamente. [O3] | Mouse e superficie principal: clicar em pane/tab/workspace/agente, arrastar divisores, menu com botao direito, selecao por arraste, duplo clique em palavra e `Ctrl+click` em links. [H1] |
-| **Scroll** | Timeline, listas e dialogos tem navegacao por linha, pagina, inicio e fim. Posicao apos enviar pode ser `bottom` ou `keep`; scrollbar opcional. [O2][O3] | Roda move tres linhas por padrao; panes tem scrollbar interativa. No Goto picker, rolar nao abre destino. Copy mode continua acompanhando output sem pausar processo. [H3][H4] |
-| **Feedback** | Permissoes, estado da aba, nao lido, notificacoes e sons sao eventos distintos. Changelog v2.4.0 tornou o novo visual padrao. [O2][O6] | Toasts podem atrasar notificacao e sao suprimidos na aba ativa; ha feedback de clipboard, som por evento e notificacoes clicaveis. `Done` e acompanhado por cliente: ver em um cliente nao limpa o badge de outro. [H2][H4] |
+| **Visual hierarchy** | The timeline occupies the main area; the composer is anchored at the bottom, with agent/model on the left and shortcuts on the right. The public code defines a right sidebar of 42 columns, up to 72. [O4][O5] | The left sidebar is the main dashboard: default width of 26 columns, between 18 and 36. Tabs sit at the top; panes below. Workspaces and agents appear in compact two-layer rows. [H1][H5][V1] |
+| **Workspaces and tabs** | Tabs can be automatic, always on or off; horizontal or vertical; per directory or global. Indicators show status or numbers. `Ctrl+Tab`, `Ctrl+1..9`, and closing and reopening the last tab are documented. [O1][O3] | Explicit hierarchy: **workspace -> tab -> pane**. A workspace represents a project/task; a tab represents a layout; a pane is a real terminal. Named sessions are separate namespaces, not substitutes for workspaces. [H2] |
+| **Agents and sessions** | Session list, agent selector, session pinning, navigation between child sessions, and tabs with `!`, `?`, a spinner or an unread marker. [O2][O5] | Five states: `blocked`, `working`, `done`, `idle`, `unknown`. The state propagates to pane, tab and workspace. Precedence observed in the code: blocked -> done/unseen -> working -> idle/seen -> unknown. [H4][H6] |
+| **Input and permissions** | `Enter` sends; while working, it steers the session. `Ctrl+X Enter` queues. `/`, `@` and `!` open commands, mentions and shell. Permission requests appear inline, and the composer stops accepting context while one is pending. [O1][O5] | Explicit modes: **terminal**, **prefix** and **navigate**. In terminal mode, keys go to the pane; the prefix avoids stealing shortcuts from the programs running inside. [H2][H3] |
+| **Palette and help** | `Ctrl+P` opens a searchable palette with the view's commands, including settings; suggestions come first and each item shows its group/shortcut. Default leader `Ctrl+X`, with a which-key panel. [O1][O2][O5] | `Ctrl+B` is the prefix; `prefix+?` lists active bindings and allows filtering with `/`. The goto picker `prefix+g` groups agents and terminals by workspace, shows the destination and offers filters `b/w/i/d/a`. [H3] |
+| **Mouse** | Configurable capture. The diff viewer lets you click files/folders and use the wheel on the tree; selection can be copied automatically. [O3] | The mouse is the main surface: click a pane/tab/workspace/agent, drag dividers, right-click menu, selection by dragging, double-click on a word and `Ctrl+click` on links. [H1] |
+| **Scroll** | Timeline, lists and dialogs have navigation by line, page, start and end. The position after sending can be `bottom` or `keep`; optional scrollbar. [O2][O3] | The wheel moves three lines by default; panes have an interactive scrollbar. In the goto picker, scrolling does not open the destination. Copy mode keeps following output without pausing the process. [H3][H4] |
+| **Feedback** | Permissions, tab state, unread, notifications and sounds are distinct events. The v2.4.0 changelog made the new look the default. [O2][O6] | Toasts may delay notifications and are suppressed on the active tab; there is clipboard feedback, per-event sound and clickable notifications. `Done` is tracked per client: viewing it in one client does not clear another client's badge. [H2][H4] |
 
-## 2. Sintese para o Sheeps
+## 2. Synthesis for sheeps
 
-As recomendacoes abaixo sao sinteses, nao copias literais de comportamento.
+The recommendations below are syntheses, not literal copies of behavior.
 
-### 2.1 Tres niveis espaciais
+### 2.1 Three spatial levels
 
 ```text
-Workspace/Pasto -> Sessao/Tab -> Ovelha/Bot
+Workspace/Pasture -> Session/Tab -> Sheep/Bot
 ```
 
-- sidebar esquerda para navegacao;
-- timeline/composer no centro;
-- inspector de detalhes a direita somente sob demanda;
-- telas largas: sidebar + conteudo;
-- telas medias: sidebar em overlay;
-- abaixo de ~80 colunas: alternar lista e detalhe em coluna unica.
+- left sidebar for navigation;
+- timeline/composer in the center;
+- details inspector on the right, on demand only;
+- wide screens: sidebar + content;
+- medium screens: sidebar as an overlay;
+- below ~80 columns: switch between list and detail in a single column.
 
-### 2.2 Linhas de duas camadas
+### 2.2 Two-layer rows
 
-- linha primaria: ovelha, nome e estado;
-- linha secundaria: workspace, tarefa/tab e idade;
-- ordem estavel por workspace;
-- filtro **Needs you** prioriza blocked e done sem reordenar continuamente a lista principal.
+- primary line: sheep, name and state;
+- secondary line: workspace, task/tab and age;
+- stable order per workspace;
+- the **Needs you** filter prioritizes blocked and done without continuously reordering the main list.
 
-### 2.3 Estados explicitos
+### 2.3 Explicit states
 
 - `working`, `blocked`, `done`, `idle`, `unknown`;
-- propagar agregacao para workspace;
-- combinar **cor + forma + texto**;
-- `done` so limpa apos inspecao;
-- animacao nunca e a unica evidencia de estado.
+- propagate the aggregation to the workspace;
+- combine **color + shape + text**;
+- `done` clears only after inspection;
+- animation is never the only evidence of state.
 
-### 2.4 Sessao persistente versus aba
+### 2.4 Persistent session versus tab
 
-- aba e apenas uma view de uma sessao;
-- fechar aba nao encerra o bot;
-- workspace agrupa projetos;
-- tab agrupa sessoes abertas;
-- reabrir ultima sessao e fixar sessoes frequentes.
+- a tab is only a view of a session;
+- closing a tab does not end the bot;
+- a workspace groups projects;
+- a tab groups open sessions;
+- reopen the last session and pin frequent sessions.
 
-### 2.5 Composer ancorado
+### 2.5 Anchored composer
 
-- `Enter` envia;
-- `Shift+Enter` quebra linha;
-- se o bot estiver trabalhando, mostrar seletor explicito **Send / Steer / Queue**;
-- nao mudar silenciosamente o significado de `Enter`;
-- permissao assume foco inline e bloqueia o composer ate a decisao;
-- acoes: **Allow once / Always / Reject**.
+- `Enter` sends;
+- `Shift+Enter` inserts a newline;
+- if the bot is working, show an explicit **Send / Steer / Queue** selector;
+- do not silently change the meaning of `Enter`;
+- a permission request takes focus inline and blocks the composer until a decision is made;
+- actions: **Allow once / Always / Reject**.
 
-### 2.6 Registry unica de comandos
+### 2.6 Single command registry
 
-- palette, `/comandos`, menus de contexto e atalhos chamam os mesmos comandos;
-- agrupar por categoria;
-- destacar sugestoes;
-- exibir atalhos;
-- busca fuzzy;
-- usar prefixo quando houver terminal embutido para nao roubar teclas.
+- the palette, `/commands`, context menus and shortcuts call the same commands;
+- group by category;
+- highlight suggestions;
+- show shortcuts;
+- fuzzy search;
+- use a prefix when there is an embedded terminal, so keys are not stolen.
 
-### 2.7 Paridade mouse e teclado
+### 2.7 Mouse and keyboard parity
 
-- clique seleciona;
-- `Enter` abre detalhes;
-- botao direito abre contexto;
-- roda rola apenas a regiao sob o cursor;
-- scrollbar aceita clique e arraste;
-- selecao de texto copia sem acionar a linha;
-- toda acao de mouse tem equivalente por teclado.
+- click selects;
+- `Enter` opens details;
+- right-click opens the context menu;
+- the wheel scrolls only the region under the cursor;
+- the scrollbar accepts click and drag;
+- text selection copies without triggering the row;
+- every mouse action has a keyboard equivalent.
 
-### 2.8 Contrato de scroll
+### 2.8 Scroll contract
 
-- timeline acompanha o fim enquanto o usuario nao rolar para cima;
-- ao rolar, mostrar `↓ N novas`;
-- `End` retoma acompanhamento;
-- sidebar, detalhes e timeline tem scroll independente;
-- atualizacoes nao deslocam selecao nem movem linhas sob o cursor.
+- the timeline follows the end while the user does not scroll up;
+- when scrolling, show `↓ N new`;
+- `End` resumes following;
+- sidebar, details and timeline have independent scroll;
+- updates do not shift the selection or move rows under the cursor.
 
-### 2.9 Feedback nao bloqueante
+### 2.9 Non-blocking feedback
 
-- notificar somente eventos em background;
-- atraso curto de ~300–1000 ms evita flashes;
-- toast clicavel leva ao bot;
-- sprite de ovelha de largura fixa;
-- evitar varios emojis ou ASCII grande em todas as linhas;
-- animar no maximo working ou selecao;
-- permitir desligar movimento.
+- notify only background events;
+- a short delay of ~300–1000 ms avoids flashes;
+- a clickable toast leads to the bot;
+- fixed-width sheep sprite;
+- avoid multiple emojis or large ASCII art on every row;
+- animate at most working or selection;
+- allow motion to be turned off.
 
-### 2.10 Detalhes progressivos
+### 2.10 Progressive details
 
-- sidebar: identidade, estado e localizacao;
-- inspector: modelo, tarefa atual, ultima atividade, custos, erros e acoes;
-- `Esc` volta preservando posicao e scroll;
-- erros oferecem **Details / Copy / Retry**.
+- sidebar: identity, state and location;
+- inspector: model, current task, last activity, costs, errors and actions;
+- `Esc` returns, preserving position and scroll;
+- errors offer **Details / Copy / Retry**.
 
-## 3. Tensao de design: ovelha 8x3 versus lista compacta
+## 3. Design tension: 8x3 sheep versus compact list
 
-O usuario forneceu uma face de **8 colunas por 3 linhas**, com acessorios. O padrao observado em OpenCode/Herdr favorece linhas compactas de uma ou duas camadas.
+The user provided a face of **8 columns by 3 rows**, with accessories. The pattern observed in OpenCode/Herdr favors compact one- or two-layer rows.
 
-Opcoes a estudar:
+Options to study:
 
-1. **Sprite mini na sidebar:** representacao de 1–2 celulas, com nome e estado textual.
-2. **Face completa em cartoes/detalhe:** usar a arte 8x3 e os acessorios.
-3. **Face compacta de duas linhas:** derivacao da face original, preservando olhos e contorno.
-4. **Expansao sob selecao:** linha mini na sidebar; face completa no inspector.
+1. **Mini sprite in the sidebar:** a 1–2 cell representation, with name and text state.
+2. **Full face in cards/detail:** use the 8x3 art and the accessories.
+3. **Compact two-row face:** derived from the original face, preserving eyes and outline.
+4. **Expansion on selection:** mini row in the sidebar; full face in the inspector.
 
-Recomendacao inicial: **mini sprite na sidebar e face 8x3 no detalhe/cartao**. A decisao final depende de teste de legibilidade em 80 colunas.
+Initial recommendation: **mini sprite in the sidebar and the 8x3 face in the detail/card**. The final decision depends on a readability test at 80 columns.
 
-## 4. Implicacoes para a direcao atual
+## 4. Implications for the current direction
 
-- A TUI do Sheeps deve ter sidebar esquerda, conteudo central e inspector opcional.
-- Workspace/Pasto e Sessao/Tab sao niveis reais, nao apenas filtros.
-- O composer deve expor Send/Steer/Queue.
-- A palette deve ser a fonte unica de comandos.
-- Mouse inclui clique, duplo clique, arraste de divisor, menu de contexto e scroll regional.
-- Estados done/unknown precisam de semantica propria, independente do `idle` do Core.
-- A ovelha e identidade; o badge textual e estado.
+- The sheeps TUI should have a left sidebar, central content and an optional inspector.
+- Workspace/Pasture and Session/Tab are real levels, not just filters.
+- The composer must expose Send/Steer/Queue.
+- The palette must be the single source of commands.
+- Mouse includes click, double click, divider dragging, context menu and regional scroll.
+- The done/unknown states need their own semantics, independent of the Core's `idle`.
+- The sheep is the identity; the text badge is the state.
 
-## 5. Fontes
+## 5. Sources
 
-Todas acessadas em **24/11/2026**.
+All accessed on **24/11/2026**.
 
 ### OpenCode
 
-- [O1] [TUI e fluxos de input](https://opencode.ai/docs/tui/)
-- [O2] [Keybinds, tabs, scroll e which-key](https://opencode.ai/docs/keybinds/)
-- [O3] [Configuracao de sidebar, tabs, mouse e scroll](https://opencode.ai/docs/cli/config/)
-- [O4] [Pagina oficial Terminal](https://opencode.ai/terminal)
-- [O5] Repositorio publico: [layout](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/ui/layout.ts), [sidebar](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/routes/session/sidebar.tsx), [tabs](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/component/session-tabs.tsx), [palette](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/component/command-palette.tsx)
+- [O1] [TUI and input flows](https://opencode.ai/docs/tui/)
+- [O2] [Keybinds, tabs, scroll and which-key](https://opencode.ai/docs/keybinds/)
+- [O3] [Configuration of sidebar, tabs, mouse and scroll](https://opencode.ai/docs/cli/config/)
+- [O4] [Official Terminal page](https://opencode.ai/terminal)
+- [O5] Public repository: [layout](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/ui/layout.ts), [sidebar](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/routes/session/sidebar.tsx), [tabs](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/component/session-tabs.tsx), [palette](https://github.com/anomalyco/opencode/blob/dev/packages/tui/src/component/command-palette.tsx)
 - [O6] [Changelog v2.4.0](https://opencode.ai/changelog/v2.4.0)
-- [O7] [Stills oficiais](https://opencode.ai/press)
+- [O7] [Official stills](https://opencode.ai/press)
 
 ### Herdr TUI
 
-- [H1] [Quick start e mouse](https://herdr.dev/tui/docs/quick-start/)
-- [H2] [Conceitos e estados](https://herdr.dev/tui/docs/concepts/)
-- [H3] [Teclado, Goto picker e copy mode](https://herdr.dev/tui/docs/keyboard/)
-- [H4] [Agentes](https://herdr.dev/tui/docs/agents/) e [configuracao](https://herdr.dev/tui/docs/configuration/)
+- [H1] [Quick start and mouse](https://herdr.dev/tui/docs/quick-start/)
+- [H2] [Concepts and states](https://herdr.dev/tui/docs/concepts/)
+- [H3] [Keyboard, goto picker and copy mode](https://herdr.dev/tui/docs/keyboard/)
+- [H4] [Agents](https://herdr.dev/tui/docs/agents/) and [configuration](https://herdr.dev/tui/docs/configuration/)
 - [H5] [Release v0.9.5](https://github.com/herdrdev/herdr/releases/tag/v0.9.5)
-- [H6] Repositorio publico: [sidebar](https://github.com/herdrdev/herdr/blob/master/src/ui/sidebar.rs) e [agregacao de estado](https://github.com/herdrdev/herdr/blob/master/src/workspace/aggregate.rs)
-- [V1] [Demonstracao visual oficial](https://herdr.dev/tui/)
+- [H6] Public repository: [sidebar](https://github.com/herdrdev/herdr/blob/master/src/ui/sidebar.rs) and [state aggregation](https://github.com/herdrdev/herdr/blob/master/src/workspace/aggregate.rs)
+- [V1] [Official visual demo](https://herdr.dev/tui/)

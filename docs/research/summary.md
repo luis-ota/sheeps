@@ -1,102 +1,102 @@
-# Sintese da pesquisa do Sheeps
+# sheeps research synthesis
 
-**Data:** 24/11/2026  
-**Natureza:** conclusoes e recomendacoes baseadas em documentacao publica. Nao houve teste pratico dos concorrentes nem do herdr-core nesta fase.
+**Date:** 24/11/2026  
+**Nature:** conclusions and recommendations based on public documentation. No practical test of the competitors or of herdr-core was carried out at this stage.
 
-## 1. Oportunidade
+## 1. Opportunity
 
-O mercado ja tem workspace-chat na nuvem (`agentes.chat`, Grok Bot), apps locais de agentes (OpenBot, MausBot) e runtime de terminais (Herdr). A oportunidade do Sheeps nao e repetir nenhuma dessas superficies.
+The market already has cloud workspace-chat (`agentes.chat`, Grok Bot), local agent apps (OpenBot, MausBot) and a terminal runtime (Herdr). sheeps' opportunity is not to repeat any of these surfaces.
 
-A proposta e um **plano de controle terminal-native, local-first e policy-first** para pessoas que ja executam varios agentes e precisam de:
+The proposal is a **terminal-native, local-first, policy-first control plane** for people who already run several agents and need:
 
-- permissoes explicitas;
-- aprovacao de acoes concretas;
-- missoes reproduziveis;
-- memoria versionavel;
-- custo e auditoria por execucao;
-- retomada confiavel;
-- prova do trabalho entregue.
+- explicit permissions;
+- approval of concrete actions;
+- reproducible missions;
+- versionable memory;
+- cost and audit per execution;
+- reliable resumption;
+- proof of the delivered work.
 
-Detalhes e fontes: [concorrentes](competitors.md).
+Details and sources: [competitors](competitors.md).
 
-## 2. Papel do herdr-core
+## 2. Role of herdr-core
 
-O `herdr-core` e o runtime certo para manter processos e terminais persistentes. Ele nao e sandbox, permission broker, fila, scheduler ou banco de memoria.
+`herdr-core` is the right runtime for keeping processes and terminals persistent. It is not a sandbox, permission broker, queue, scheduler or memory database.
 
-A separacao recomendada e:
+The recommended separation is:
 
-> **Herdr executa; Sheeps decide, aprova e registra.**
+> **Herdr runs; sheeps decides, approves and records.**
 
-O estado canonical do Sheeps fica em SQLite. O `hc` e a autoridade sobre processos vivos. Eventos do Core sao sinais e podem ser perdidos; o adaptador precisa reconciliar snapshots.
+sheeps' canonical state lives in SQLite. `hc` is the authority over live processes. Core events are signals and may be lost; the adapter must reconcile snapshots.
 
-Detalhes e fontes: [estudo do herdr-core](herdr-core.md).
+Details and sources: [herdr-core study](herdr-core.md).
 
-## 3. MVP recomendado
+## 3. Recommended MVP
 
-Uma TUI interativa e uma CLI local que resolvem bem um fluxo:
+An interactive TUI and a local CLI that handle one flow well:
 
-1. criar uma ovelha a partir de um template;
-2. aponta-la para um pasto e uma cerca;
-3. executar uma tarefa em um terminal Herdr;
-4. mostrar trabalho, bloqueios e resultados;
-5. exigir aprovacao humana para acoes sensiveis;
-6. preservar artefatos, checks e auditoria;
-7. permitir reutilizar o processo como template ou rotina.
+1. create a sheep from a template;
+2. point it at a pasture and a fence;
+3. run a task in a Herdr terminal;
+4. show work, blocks and results;
+5. require human approval for sensitive actions;
+6. preserve artifacts, checks and audit;
+7. allow reusing the process as a template or routine.
 
-Templates iniciais propostos: `reviewer`, `test-runner`, `fixer`, `watchdog` e `incident`.
+Proposed initial templates: `reviewer`, `test-runner`, `fixer`, `watchdog` and `incident`.
 
-Fora do MVP: chat de equipe, nuvem gerenciada, marketplace aberto, voz, computer use, multiplos providers com paridade total e sandbox proprio.
+Out of the MVP: team chat, managed cloud, open marketplace, voice, computer use, multiple providers with full parity, and building our own sandbox.
 
-Detalhes: [produto e MVP](../product/mvp.md).
+Details: [product and MVP](../product/mvp.md).
 
-## 4. Arquitetura recomendada
+## 4. Recommended architecture
 
-- TUI interativa como superficie principal; CLI e JSON para automacao.
-- Ratatui/Crossterm sao a recomendacao de stack para a TUI, com hit-testing, scroll e mouse proprios.
-- A organizacao segue padroes observados em OpenCode/Herdr: workspace/tab/bot, sidebar, composer ancorado, palette unica e detalhes progressivos.
-- Coordenador local single-writer.
-- `HerdrPort` isolando JSON-RPC e capacidades do Core.
-- SQLite WAL com outbox e reconciliacao.
-- Policy Engine e Approval Service fora do terminal.
-- Provider Adapters para CLIs/ACP/SDKs.
-- Connector Broker para acoes externas.
-- Plugins por subprocesso com protocolo versionado.
-- Sandbox/VM externo para trabalho nao confiavel.
+- Interactive TUI as the main surface; CLI and JSON for automation.
+- Ratatui/Crossterm is the recommended stack for the TUI, with its own hit-testing, scrolling and mouse handling.
+- The layout follows patterns observed in OpenCode/Herdr: workspace/tab/bot, sidebar, anchored composer, single palette and progressive details.
+- Local single-writer coordinator.
+- `HerdrPort` isolating JSON-RPC and Core capabilities.
+- SQLite WAL with outbox and reconciliation.
+- Policy Engine and Approval Service outside the terminal.
+- Provider Adapters for CLIs/ACP/SDKs.
+- Connector Broker for external actions.
+- Plugins as subprocesses with a versioned protocol.
+- External sandbox/VM for untrusted work.
 
-Detalhes: [arquitetura alvo](../architecture/target.md).
+Details: [target architecture](../architecture/target.md).
 
-## 5. Stack recomendada
+## 5. Recommended stack
 
-Rust + Clap + Tokio + rusqlite, com `hc` como dependencia externa. Go e a segunda opcao; TypeScript/Bun fica mais natural para plugins e tooling.
+Rust + Clap + Tokio + rusqlite, with `hc` as an external dependency. Go is the second option; TypeScript/Bun is a more natural fit for plugins and tooling.
 
-A decisao final deve considerar a experiencia da equipe e um spike real de integracao. As versoes observadas das bibliotecas nao devem ser tratadas como contrato antes desse teste.
+The final decision must consider the team's experience and a real integration spike. The observed library versions must not be treated as a contract before that test.
 
-Detalhes: [fundacao de engenharia](../engineering/foundation.md).
+Details: [engineering foundation](../engineering/foundation.md).
 
-## 6. Riscos principais
+## 6. Main risks
 
-1. **Seguranca:** politica de orquestracao nao substitui isolamento.
-2. **Estado:** `idle`, `done` e exit zero nao provam sucesso.
-3. **API preview:** o protocolo do Core pode mudar.
-4. **Efeitos externos:** exactly-once nao existe; idempotencia e obrigatoria.
-5. **Escopo:** nao transformar a CLI em outro chat ou marketplace.
-6. **Adocao:** depender de `hc` e de CLIs autenticados ainda exige onboarding cuidadoso.
-7. **Distribuicao:** macOS/Windows precisam de assinatura e smoke nativo.
+1. **Security:** orchestration policy does not replace isolation.
+2. **State:** `idle`, `done` and exit zero do not prove success.
+3. **API preview:** the Core protocol may change.
+4. **External effects:** exactly-once does not exist; idempotency is mandatory.
+5. **Scope:** do not turn the CLI into another chat or marketplace.
+6. **Adoption:** depending on `hc` and authenticated CLIs still requires careful onboarding.
+7. **Distribution:** macOS/Windows need signing and native smoke tests.
 
-## 7. Decisoes necessarias
+## 7. Decisions needed
 
-As recomendacoes ainda nao estao aprovadas. As principais escolhas estao em [questoes em aberto](../open-questions.md); o processo de ADR esta em [decises arquiteturais](../decisions/README.md).
+The recommendations are not yet approved. The main choices are in [open questions](../open-questions.md); the ADR process is in [architecture decisions](../decisions/README.md).
 
-## 8. Proximo passo recomendado
+## 8. Recommended next step
 
-Executar um spike tecnico, sem construir o produto completo:
+Run a technical spike, without building the full product:
 
-- subir `hc` isolado;
-- criar e observar terminais;
-- validar OSC 7501, eventos e `missed`;
-- testar restart e cancelamento;
-- verificar container/devcontainer;
-- medir reconciliação e custo;
-- fechar as primeiras decisoes arquiteturais.
+- start an isolated `hc`;
+- create and observe terminals;
+- validate OSC 7501, events and `missed`;
+- test restart and cancellation;
+- check container/devcontainer;
+- measure reconciliation and cost;
+- settle the first architecture decisions.
 
-Somente depois iniciar o codigo do MVP.
+Only then start the MVP code.

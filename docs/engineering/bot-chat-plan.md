@@ -525,7 +525,7 @@ This is at-most-once dispatch, at-least-once intent. That is the only honest mod
 
 ### 6.6 relation to the run scheduler
 
-[Target architecture](../architecture/target.md#7-filas-e-scheduler) describes the execution queue (`created`, `active`, `retry`, `completed`, `failed`, `cancelled`). The chat delivery queue is **not** a second scheduler:
+[Target architecture](../architecture/target.md#7-queues-and-scheduler) describes the execution queue (`created`, `active`, `retry`, `completed`, `failed`, `cancelled`). The chat delivery queue is **not** a second scheduler:
 
 - `queue_items` is the delivery layer: one human message waiting to be written to one session;
 - each acked delivery opens exactly one `turn`, and a turn maps to at most one run when the work is tracked as a run;
