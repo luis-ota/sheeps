@@ -6,8 +6,9 @@
 //! come from `RuntimePort::drain_message_events`; until a runtime implements
 //! that port the canvas draws no message lines at all.
 //!
-//! Motion is a function of elapsed time, not of frame count, and the canvas
-//! only asks for frames while something is really moving.
+//! Motion runs on the canvas clock, not on frames. The clock stops while the
+//! canvas is paused and resumes without a jump, so a paused canvas draws the
+//! same frame every time and asks for no frames at all.
 
 mod input;
 mod layout;
@@ -16,14 +17,15 @@ mod render;
 #[cfg(test)]
 mod tests;
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use layout::Layout;
 pub use render::{Look, draw};
 
 use super::state::{BotId, BotView, Snapshot};
+use layout::Layout;
 
 /// Spacing between frames while something moves: about 16 fps, well inside
 /// the 16 ms render budget and far below what a terminal can repaint.
@@ -61,11 +63,12 @@ pub enum Direction {
 #[derive(Debug, Clone, Copy)]
 struct Pulse {
     event: MessageEvent,
-    started: Instant,
+    /// Canvas-clock time at which the message was sent.
+    started: Duration,
 }
 
 /// Canvas state that outlives a single frame: selection, scroll, pause, the
-/// placement cache and the message pulses in flight.
+/// placement cache, the canvas clock and the message pulses in flight.
 #[derive(Debug)]
 pub struct CanvasState {
     pub selected: Option<BotId>,
@@ -80,8 +83,12 @@ pub struct CanvasState {
     /// Columns of the last drawn canvas; navigation lays out with this width.
     pub view_width: u16,
     layout: Option<Layout>,
-    pulses: Vec<Pulse>,
+    pulses: VecDeque<Pulse>,
     started: Instant,
+    /// Real instant at which the current pause began; `None` while running.
+    frozen_at: Option<Instant>,
+    /// Total time spent paused, subtracted from the clock on every read.
+    paused_total: Duration,
     last_frame: Instant,
 }
 
@@ -96,8 +103,10 @@ impl CanvasState {
             view_height: 0,
             view_width: 80,
             layout: None,
-            pulses: Vec::new(),
+            pulses: VecDeque::new(),
             started: now,
+            frozen_at: None,
+            paused_total: Duration::ZERO,
             last_frame: now,
         }
     }
@@ -112,8 +121,27 @@ impl CanvasState {
         self.follow = true;
     }
 
-    pub fn toggle_pause(&mut self) {
-        self.paused = !self.paused;
+    /// Canvas time at `now`. While paused it stops at the moment of pausing.
+    pub fn clock(&self, now: Instant) -> Duration {
+        let reference = self.frozen_at.unwrap_or(now);
+        reference
+            .saturating_duration_since(self.started)
+            .saturating_sub(self.paused_total)
+    }
+
+    /// Pauses or resumes the canvas clock. Resuming continues from the frozen
+    /// time, so nothing jumps.
+    pub fn toggle_pause(&mut self, now: Instant) {
+        match self.frozen_at.take() {
+            Some(frozen) => {
+                self.paused_total += now.saturating_duration_since(frozen);
+                self.paused = false;
+            }
+            None => {
+                self.frozen_at = Some(now);
+                self.paused = true;
+            }
+        }
     }
 
     pub fn set_focused(&mut self, focused: bool, now: Instant) {
@@ -128,12 +156,10 @@ impl CanvasState {
     /// pulse that travels from sender to receiver.
     pub fn push_message(&mut self, event: MessageEvent, now: Instant) {
         if self.pulses.len() >= MAX_PULSES {
-            self.pulses.remove(0);
+            self.pulses.pop_front();
         }
-        self.pulses.push(Pulse {
-            event,
-            started: now,
-        });
+        let started = self.clock(now);
+        self.pulses.push_back(Pulse { event, started });
     }
 
     /// Messages still travelling.
@@ -174,11 +200,13 @@ impl CanvasState {
         true
     }
 
-    /// Drops pulses whose travel time has elapsed.
+    /// Drops pulses whose travel time has elapsed on the canvas clock. While
+    /// paused the clock is frozen, so pulses wait too.
     pub fn prune(&mut self, now: Instant) {
-        let limit = u128::from(motion::PULSE_MS);
+        let clock = self.clock(now);
+        let limit = Duration::from_millis(motion::PULSE_MS);
         self.pulses
-            .retain(|pulse| now.saturating_duration_since(pulse.started).as_millis() < limit);
+            .retain(|pulse| clock.saturating_sub(pulse.started) < limit);
     }
 
     /// Rebuilds the placement only when the roster or the width changed.

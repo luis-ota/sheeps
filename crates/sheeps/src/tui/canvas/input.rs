@@ -32,7 +32,7 @@ impl App {
             KeyCode::Down => self.canvas.move_selection(Direction::Down, &self.snapshot),
             KeyCode::Enter => self.canvas_open_selected(false),
             KeyCode::Char('a') => self.canvas_open_selected(true),
-            KeyCode::Char(' ') | KeyCode::Char('p') => self.canvas.toggle_pause(),
+            KeyCode::Char(' ') | KeyCode::Char('p') => self.canvas.toggle_pause(Instant::now()),
             KeyCode::PageUp => self.canvas.scroll_by(-PAGE_ROWS),
             KeyCode::PageDown => self.canvas.scroll_by(PAGE_ROWS),
             _ => return,
@@ -79,19 +79,23 @@ impl App {
         }
     }
 
-    /// Frame clock and message intake, called from the reducer tick. `poll`
-    /// is true on the runtime poll cadence, which is when messages are drained.
+    /// Frame clock and message intake, called from the reducer tick. Nothing
+    /// happens while the canvas is closed: messages stay in the runtime queue
+    /// and no redraw is requested. `poll` is true on the runtime poll cadence,
+    /// which is when messages are drained.
     pub(crate) fn canvas_tick(&mut self, now: Instant, poll: bool) {
+        if self.overlay != Overlay::Canvas {
+            return;
+        }
         if poll {
             for event in self.runtime.drain_message_events() {
                 self.canvas.push_message(event, now);
                 self.needs_redraw = true;
             }
         }
-        if self.overlay == Overlay::Canvas
-            && self
-                .canvas
-                .advance(now, &self.snapshot, self.options.animation)
+        if self
+            .canvas
+            .advance(now, &self.snapshot, self.options.animation)
         {
             self.needs_redraw = true;
         }

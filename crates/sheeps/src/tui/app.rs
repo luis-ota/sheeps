@@ -403,6 +403,7 @@ impl App {
     /// Re-read the runtime snapshot without restarting agents or terminals.
     pub fn reload_runtime(&mut self) {
         self.hits.clear();
+        self.hover = None;
         self.normalizer.invalidate();
         self.prefix = false;
         match self.runtime.snapshot() {
@@ -570,7 +571,9 @@ impl App {
         self.handle_event(InputEvent::Tick, now);
         let status = self.selected_bot().map(|bot| bot.status);
         self.animation.set_context(status, now);
-        if self.animation.advance(now) {
+        // The sidebar animation is not visible while the canvas covers the
+        // screen, so it must not repaint it.
+        if self.animation.advance(now) && self.overlay != Overlay::Canvas {
             self.needs_redraw = true;
         }
         let poll_due = now.duration_since(self.last_tick) >= Duration::from_millis(250);
@@ -583,6 +586,10 @@ impl App {
                 match self.runtime.snapshot() {
                     Ok(fresh) => {
                         self.runtime_error = None;
+                        // Only changes a visible surface can show request a
+                        // redraw: the canvas ignores elapsed time, so a canvas
+                        // showing a still flock repaints nothing.
+                        let mut visible_change = self.overlay != Overlay::Canvas;
                         for fresh_bot in fresh.bots {
                             if let Some(bot) = self
                                 .snapshot
@@ -590,13 +597,18 @@ impl App {
                                 .iter_mut()
                                 .find(|bot| bot.id == fresh_bot.id)
                             {
+                                let approval_changed = bot.approval.as_ref().map(|a| a.id.as_str())
+                                    != fresh_bot.approval.as_ref().map(|a| a.id.as_str());
+                                visible_change |=
+                                    bot.status != fresh_bot.status || approval_changed;
                                 bot.status = fresh_bot.status;
                                 bot.elapsed = fresh_bot.elapsed;
                                 bot.approval = fresh_bot.approval;
                             }
                         }
+                        visible_change |= self.snapshot.connection != fresh.connection;
                         self.snapshot.connection = fresh.connection;
-                        self.needs_redraw = true;
+                        self.needs_redraw |= visible_change;
                     }
                     Err(error) => {
                         self.runtime_error = Some(error);
@@ -631,6 +643,11 @@ impl App {
 
     /// Próximo quadro de animação. `None` quando não há movimento a fazer.
     pub fn next_frame_deadline(&self) -> Option<Instant> {
+        // A paused canvas covers the screen and asks for nothing, not even the
+        // sidebar animation that sits underneath it.
+        if self.overlay == Overlay::Canvas && self.canvas.paused {
+            return None;
+        }
         [self.animation.next_deadline(), self.canvas_deadline()]
             .into_iter()
             .flatten()

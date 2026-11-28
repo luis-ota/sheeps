@@ -1,16 +1,17 @@
 //! Canvas tests: layout stability, motion clock, every degradation mode and
 //! the keyboard and mouse paths. Time is injected through `Look::now`, so
-//! frames are reproducible; `ui::draw` (which reads the real clock) is only
-//! used where the test does not depend on time.
+//! frames are reproducible; `ui::draw` (which reads the real clock) is used
+//! where the test does not depend on the exact instant.
 
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 use super::layout::{Layout, roster_hash};
 use super::motion::PULSE_MS;
@@ -49,7 +50,7 @@ fn fixture(count: usize) -> Snapshot {
         .map(|index| {
             let status = STATUSES[index % STATUSES.len()];
             BotView {
-                id: BotId::parse(&format!("01K46CANVAS{index:015}")).expect("id de fixture"),
+                id: BotId::parse(&format!("01K46CANVAS{index:015}")).expect("fixture id"),
                 name: format!("Sheep{index}"),
                 provider: "opencode".into(),
                 workspace: "sheeps".into(),
@@ -135,6 +136,9 @@ impl RuntimePort for FixtureRuntime {
     }
 }
 
+/// `unicode` selects box drawing and the sprite; colour is always off here
+/// because the palette is `NoColor`. `unicode: false` is what `--plain` and
+/// `TERM=dumb` produce.
 fn options(unicode: bool, animation: bool) -> TuiOptions {
     TuiOptions {
         plain: !unicode,
@@ -151,6 +155,25 @@ fn app_with(snapshot: Snapshot, messages: Vec<MessageEvent>, options: TuiOptions
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> InputEvent {
+    InputEvent::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// A full left click: press and release on the same cell.
+fn click(app: &mut App, column: u16, row: u16) {
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_event(mouse(kind, column, row), Instant::now());
+    }
 }
 
 /// Draws the canvas alone with an injected clock.
@@ -175,12 +198,12 @@ fn paint(
 
 /// Draws the full TUI at `width` x `height` through the real `ui::draw`.
 fn render(app: &mut App, width: u16, height: u16) -> Buffer {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal de teste");
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal
         .draw(|frame| {
             let _ = ui::draw(app, frame);
         })
-        .expect("draw de teste");
+        .expect("test draw");
     terminal.backend().buffer().clone()
 }
 
@@ -200,28 +223,40 @@ fn contains_symbol(buffer: &Buffer, wanted: &str) -> bool {
     text_of(buffer).contains(wanted)
 }
 
+/// Top-most canvas sheep hit whose index is `index`, if it is on screen.
+fn hit_rect_of(app: &App, index: usize) -> Option<Rect> {
+    app.hits
+        .areas()
+        .iter()
+        .rev()
+        .find_map(|area| match &area.target {
+            HitTarget::CanvasSheep { index: hit } if *hit == index => Some(area.rect),
+            _ => None,
+        })
+}
+
 #[test]
 fn layout_is_deterministic_and_tiles_stay_inside_their_pasture() {
     let snapshot = fixture(9);
     let first = Layout::build(&snapshot, 80);
     assert_eq!(first, Layout::build(&snapshot, 80));
-    assert_eq!(first.tiles.len(), 10, "nove ovelhas mais o capataz");
+    assert_eq!(first.tiles.len(), 10, "nine sheep plus the foreman");
     for (index, tile) in first.tiles.iter().enumerate() {
         let corner = (tile.rect.x, tile.rect.y);
         let pasture = first
             .pastures
             .iter()
             .find(|pasture| pasture.rect.contains(corner.into()))
-            .expect("tile dentro de um pasto");
+            .expect("tile inside a pasture");
         assert!(
             tile.rect.right() <= pasture.rect.right()
                 && tile.rect.bottom() <= pasture.rect.bottom(),
-            "tile {index} saiu do pasto"
+            "tile {index} left its pasture"
         );
         for other in first.tiles.iter().skip(index + 1) {
             assert!(
                 tile.rect.intersection(other.rect).is_empty(),
-                "tiles sobrepostos"
+                "tiles overlap"
             );
         }
     }
@@ -236,7 +271,7 @@ fn foreman_pasture_comes_first_and_sheep_keep_workspace_order() {
     assert_eq!(layout.tiles[0].bot, None);
     let order: Vec<_> = layout.tiles.iter().skip(1).map(|tile| tile.bot).collect();
     assert_eq!(order, vec![Some(0), Some(1), Some(2)]);
-    assert_eq!(layout.tiles[1].label, "sheep0", "nome em minúsculas");
+    assert_eq!(layout.tiles[1].label, "sheep0", "names are lowercased");
 }
 
 #[test]
@@ -255,7 +290,7 @@ fn reflow_changes_columns_and_is_stable_per_width() {
     let snapshot = fixture(9);
     let narrow = Layout::build(&snapshot, 80);
     let wide = Layout::build(&snapshot, 200);
-    assert_ne!(narrow.tiles, wide.tiles, "largura nova reorganiza");
+    assert_ne!(narrow.tiles, wide.tiles, "a new width reflows the pastures");
     assert!(narrow.content_height >= wide.content_height);
     assert!(narrow.matches(&snapshot, 80));
     assert!(!narrow.matches(&snapshot, 200));
@@ -275,11 +310,26 @@ fn canvas_rebuilds_placement_only_when_the_width_changes() {
 fn empty_flock_shows_bento_and_a_hint() {
     let mut app = app_with(Snapshot::empty(), Vec::new(), options(true, false));
     app.show_canvas();
-    let buffer = render(&mut app, 80, 24);
-    let text = text_of(&buffer);
+    let text = text_of(&render(&mut app, 80, 24));
     assert!(text.contains("no sheep grazing yet"), "{text}");
     assert!(text.contains("bento"));
     assert!(text.contains("ctrl+k opens the palette"));
+}
+
+#[test]
+fn header_counts_use_singular_and_plural_forms() {
+    let mut empty = app_with(Snapshot::empty(), Vec::new(), options(true, false));
+    empty.show_canvas();
+    let text = text_of(&render(&mut empty, 80, 24));
+    assert!(text.contains(" 0 sheep"), "{text}");
+    assert!(text.contains(" 0 pastures"), "{text}");
+
+    let mut one = app_with(fixture(1), Vec::new(), options(true, false));
+    one.show_canvas();
+    let text = text_of(&render(&mut one, 80, 24));
+    assert!(text.contains(" 1 sheep"), "{text}");
+    assert!(text.contains(" 1 pasture"), "{text}");
+    assert!(!text.contains(" 1 pastures"), "{text}");
 }
 
 #[test]
@@ -287,12 +337,21 @@ fn renders_at_80x24_and_120x32_with_gates_and_header() {
     for (width, height) in [(80, 24), (120, 32)] {
         let mut app = app_with(fixture(8), Vec::new(), options(true, true));
         app.show_canvas();
-        let buffer = render(&mut app, width, height);
-        let text = text_of(&buffer);
+        let text = text_of(&render(&mut app, width, height));
         assert!(text.contains("canvas"), "{width}x{height}: {text}");
         assert!(text.contains("esc close"));
-        assert!(text.contains("needs you"), "gate badge is text");
-        assert!(text.contains("grazing"), "idle badge is text");
+        assert!(text.contains("needs you"), "the gate badge is text");
+        assert!(text.contains("grazing"), "the idle badge is text");
+    }
+}
+
+#[test]
+fn draws_at_every_size_from_the_minimum_up() {
+    for (width, height) in [(24, 8), (40, 12), (60, 16), (80, 24)] {
+        let mut app = app_with(fixture(8), Vec::new(), options(true, false));
+        app.show_canvas();
+        let text = text_of(&render(&mut app, width, height));
+        assert!(text.contains("canvas"), "{width}x{height}: {text}");
     }
 }
 
@@ -304,12 +363,61 @@ fn ascii_and_no_color_frames_use_only_ascii_symbols() {
     for cell in buffer.content() {
         assert!(
             cell.symbol().is_ascii(),
-            "símbolo não ASCII no modo plano: {:?}",
+            "non-ASCII symbol in plain mode: {:?}",
             cell.symbol()
         );
     }
-    let text = text_of(&buffer);
-    assert!(text.contains("arrows move - enter open"));
+    assert!(text_of(&buffer).contains("arrows move - enter open"));
+}
+
+#[test]
+fn no_color_without_plain_keeps_unicode_and_drops_every_colour() {
+    let mut app = app_with(fixture(4), Vec::new(), options(true, false));
+    app.show_canvas();
+    let buffer = render(&mut app, 80, 24);
+    assert!(
+        contains_symbol(&buffer, "─"),
+        "box drawing stays in NO_COLOR"
+    );
+    for cell in buffer.content() {
+        assert!(
+            !matches!(cell.fg, Color::Rgb(..) | Color::Indexed(_)),
+            "colour leaked in NO_COLOR: {:?}",
+            cell.fg
+        );
+    }
+}
+
+#[test]
+fn ascii_frames_keep_animation_and_pulses_in_ascii() {
+    let snapshot = fixture(6);
+    let mut state = CanvasState::new(Instant::now());
+    state.open(&snapshot, None);
+    let start = Instant::now();
+    state.push_message(
+        MessageEvent {
+            from: Endpoint::Foreman,
+            to: Endpoint::Sheep(snapshot.bots[1].id),
+            gate: true,
+        },
+        start,
+    );
+    let buffer = paint(
+        &mut state,
+        &snapshot,
+        false,
+        start + Duration::from_millis(450),
+        Rect::new(0, 0, 100, 40),
+    );
+    for cell in buffer.content() {
+        assert!(
+            cell.symbol().is_ascii(),
+            "non-ASCII symbol: {:?}",
+            cell.symbol()
+        );
+    }
+    assert!(contains_symbol(&buffer, "#"), "gate particle in ASCII");
+    assert!(contains_symbol(&buffer, "-"), "route in ASCII");
 }
 
 #[test]
@@ -317,7 +425,7 @@ fn reduced_motion_renders_still_and_schedules_no_frames() {
     let snapshot = fixture(6);
     let mut app = app_with(snapshot.clone(), Vec::new(), options(true, false));
     app.show_canvas();
-    assert!(app.canvas_deadline().is_none(), "motion off: nenhum quadro");
+    assert!(app.canvas_deadline().is_none(), "motion off: no frames");
     let mut state = CanvasState::new(Instant::now());
     state.open(&snapshot, None);
     let now = Instant::now();
@@ -331,13 +439,13 @@ fn moving_sheep_schedule_frames_and_still_sheep_do_not() {
     let state = CanvasState::new(Instant::now());
     assert!(
         state.next_deadline(&snapshot, true).is_some(),
-        "Working anima"
+        "a working sheep animates"
     );
     let mut idle = fixture(1);
     idle.bots[0].status = BotStatus::Idle;
     assert!(
         state.next_deadline(&idle, true).is_none(),
-        "ocioso fica parado"
+        "an idle sheep stays still"
     );
 }
 
@@ -347,11 +455,10 @@ fn pulses_travel_are_drawn_and_expire_without_overflow() {
     let mut state = CanvasState::new(Instant::now());
     state.open(&snapshot, None);
     let start = Instant::now();
-    let gate_to = Endpoint::Sheep(snapshot.bots[1].id);
     state.push_message(
         MessageEvent {
             from: Endpoint::Foreman,
-            to: gate_to,
+            to: Endpoint::Sheep(snapshot.bots[1].id),
             gate: true,
         },
         start,
@@ -365,13 +472,49 @@ fn pulses_travel_are_drawn_and_expire_without_overflow() {
         start + Duration::from_millis(450),
         area,
     );
-    assert!(contains_symbol(&mid, "◆"), "partícula de gate em trânsito");
-    assert!(contains_symbol(&mid, "─"), "rota com caracteres de linha");
+    assert!(contains_symbol(&mid, "◆"), "gate particle in transit");
+    assert!(
+        contains_symbol(&mid, "─"),
+        "route drawn with line characters"
+    );
     let late = start + Duration::from_millis(PULSE_MS + 1);
     state.prune(late);
-    assert_eq!(state.pulse_count(), 0, "pulso expira ao chegar");
+    assert_eq!(state.pulse_count(), 0, "the pulse expires on arrival");
     let after = paint(&mut state, &snapshot, true, late, area);
     assert!(!contains_symbol(&after, "◆"));
+}
+
+#[test]
+fn paused_clock_keeps_pulses_in_flight_and_resumes_without_a_jump() {
+    let snapshot = fixture(3);
+    let mut state = CanvasState::new(Instant::now());
+    state.open(&snapshot, None);
+    let start = Instant::now();
+    state.push_message(
+        MessageEvent {
+            from: Endpoint::Foreman,
+            to: Endpoint::Sheep(snapshot.bots[0].id),
+            gate: false,
+        },
+        start,
+    );
+    state.toggle_pause(start + Duration::from_millis(100));
+    state.prune(start + Duration::from_secs(5));
+    assert_eq!(
+        state.pulse_count(),
+        1,
+        "a paused clock keeps pulses in flight"
+    );
+    state.toggle_pause(start + Duration::from_secs(5));
+    // Only 0.2 s of canvas time has passed since the message was sent.
+    state.prune(start + Duration::from_millis(5_100));
+    assert_eq!(
+        state.pulse_count(),
+        1,
+        "resume continues from the frozen time"
+    );
+    state.prune(start + Duration::from_secs(6));
+    assert_eq!(state.pulse_count(), 0);
 }
 
 #[test]
@@ -412,14 +555,75 @@ fn messages_from_the_runtime_reach_the_canvas_through_the_tick() {
 }
 
 #[test]
+fn closed_canvas_leaves_messages_in_the_runtime_and_asks_for_nothing() {
+    let snapshot = fixture(3);
+    let message = MessageEvent {
+        from: Endpoint::Foreman,
+        to: Endpoint::Sheep(snapshot.bots[0].id),
+        gate: false,
+    };
+    let mut app = app_with(snapshot, vec![message], options(true, true));
+    app.needs_redraw = false;
+    app.tick(Instant::now() + Duration::from_millis(300));
+    assert_eq!(
+        app.canvas.pulse_count(),
+        0,
+        "no drain while the canvas is closed"
+    );
+    assert!(!app.needs_redraw, "no redraw while the canvas is closed");
+}
+
+#[test]
+fn paused_canvas_freezes_motion_and_asks_for_no_frames() {
+    let mut app = app_with(fixture(6), Vec::new(), options(true, true));
+    app.show_canvas();
+    let _ = render(&mut app, 80, 24);
+    app.canvas_key(key(KeyCode::Char(' ')));
+    assert!(app.canvas.paused);
+    assert!(
+        app.next_frame_deadline().is_none(),
+        "a paused canvas asks for no frames"
+    );
+    let first = text_of(&render(&mut app, 80, 24));
+    std::thread::sleep(Duration::from_millis(30));
+    let second = text_of(&render(&mut app, 80, 24));
+    assert_eq!(
+        first, second,
+        "two frames drawn at different instants match"
+    );
+    assert!(first.contains("paused"));
+
+    app.canvas_key(key(KeyCode::Char(' ')));
+    assert!(!app.canvas.paused);
+    assert!(
+        app.next_frame_deadline().is_some(),
+        "resuming schedules frames again"
+    );
+}
+
+#[test]
+fn a_still_flock_on_a_paused_canvas_requests_no_redraw_from_snapshots() {
+    let mut app = app_with(fixture(3), Vec::new(), options(true, true));
+    app.show_canvas();
+    let _ = render(&mut app, 80, 24);
+    app.canvas_key(key(KeyCode::Char(' ')));
+    app.needs_redraw = false;
+    app.tick(Instant::now() + Duration::from_millis(1_100));
+    assert!(
+        !app.needs_redraw,
+        "an unchanged snapshot must not repaint the canvas"
+    );
+}
+
+#[test]
 fn keyboard_moves_the_selection_and_enter_opens_the_detail() {
     let mut app = app_with(fixture(6), Vec::new(), options(true, false));
     app.show_canvas();
     let _ = render(&mut app, 80, 24);
-    let first = app.canvas.selected.expect("selecionado ao abrir");
+    let first = app.canvas.selected.expect("selected when opened");
     app.canvas_key(key(KeyCode::Right));
-    let next = app.canvas.selected.expect("selecionado depois de mover");
-    assert_ne!(first, next, "seta direita muda a ovelha");
+    let next = app.canvas.selected.expect("selected after moving");
+    assert_ne!(first, next, "the right arrow moves to another sheep");
     app.canvas_key(key(KeyCode::Enter));
     assert_eq!(app.overlay, Overlay::None);
     assert_eq!(app.selected_bot_id, Some(next));
@@ -444,10 +648,52 @@ fn mouse_click_selects_and_double_click_opens() {
     let target = app.snapshot.bots[2].id;
     app.canvas_click(HitTarget::CanvasSheep { index: 2 }, false);
     assert_eq!(app.canvas.selected, Some(target));
-    assert_eq!(app.overlay, Overlay::Canvas, "clique simples só seleciona");
+    assert_eq!(app.overlay, Overlay::Canvas, "a single click only selects");
     app.canvas_click(HitTarget::CanvasSheep { index: 2 }, true);
-    assert_eq!(app.overlay, Overlay::None, "duplo clique abre o detalhe");
+    assert_eq!(
+        app.overlay,
+        Overlay::None,
+        "a double click opens the detail"
+    );
     assert_eq!(app.selected_bot_id, Some(target));
+}
+
+#[test]
+fn a_real_click_on_a_scrolled_tile_selects_that_sheep() {
+    let mut app = app_with(fixture(40), Vec::new(), options(true, false));
+    app.show_canvas();
+    let _ = render(&mut app, 80, 24);
+    app.canvas_scroll(6);
+    let _ = render(&mut app, 80, 24);
+    let (index, rect) = app
+        .hits
+        .areas()
+        .iter()
+        .rev()
+        .find_map(|area| match &area.target {
+            HitTarget::CanvasSheep { index } => Some((*index, area.rect)),
+            _ => None,
+        })
+        .expect("a sheep is visible after scrolling");
+    assert!(app.canvas.scroll > 0, "the wheel scrolled the canvas");
+    click(&mut app, rect.x, rect.y);
+    assert_eq!(app.canvas.selected, Some(app.snapshot.bots[index].id));
+    assert_eq!(
+        app.overlay,
+        Overlay::Canvas,
+        "a tile click keeps the canvas open"
+    );
+    assert!(hit_rect_of(&app, index).is_some());
+}
+
+#[test]
+fn clicking_empty_canvas_space_does_not_close_it() {
+    let mut app = app_with(fixture(6), Vec::new(), options(true, false));
+    app.show_canvas();
+    let _ = render(&mut app, 80, 24);
+    // The top-left header cell is canvas background, not a tile.
+    click(&mut app, 0, 0);
+    assert_eq!(app.overlay, Overlay::Canvas);
 }
 
 #[test]
@@ -458,11 +704,17 @@ fn space_pauses_the_clock_and_wheel_scrolls_without_moving_selection() {
     let selected = app.canvas.selected;
     app.canvas_scroll(3);
     let _ = render(&mut app, 80, 24);
-    assert!(app.canvas.scroll > 0, "roda move a viewport");
-    assert_eq!(app.canvas.selected, selected, "roda não move a seleção");
+    assert!(app.canvas.scroll > 0, "the wheel moves the viewport");
+    assert_eq!(
+        app.canvas.selected, selected,
+        "the wheel keeps the selection"
+    );
     app.canvas_key(key(KeyCode::Char(' ')));
     assert!(app.canvas.paused);
-    assert!(app.canvas_deadline().is_none(), "pausado não pede quadros");
+    assert!(
+        app.canvas_deadline().is_none(),
+        "a paused canvas asks for no frames"
+    );
 }
 
 #[test]
@@ -508,11 +760,11 @@ fn canvas_frame_dump() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the frame budget is only measured in release builds"
+)]
 fn frame_render_stays_within_the_budget() {
-    // Only meaningful with optimisations; debug builds run several times slower.
-    if cfg!(debug_assertions) {
-        return;
-    }
     let snapshot = fixture(12);
     let mut state = CanvasState::new(Instant::now());
     state.open(&snapshot, None);
@@ -545,6 +797,6 @@ fn frame_render_stays_within_the_budget() {
     let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
     assert!(
         p99 <= Duration::from_millis(16),
-        "p99 do frame do canvas em 80x24: {p99:?}"
+        "p99 of the canvas frame at 80x24: {p99:?}"
     );
 }

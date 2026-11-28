@@ -11,6 +11,7 @@ use std::hash::{Hash, Hasher};
 
 use ratatui::layout::Rect;
 
+use crate::sanitize;
 use crate::tui::state::{DEFAULT_FOREMAN_NAME, Snapshot};
 
 /// Columns of one tile: a two-column margin, the 8-column face and the fx
@@ -105,7 +106,7 @@ impl Layout {
                     .saturating_add(1)
                     .saturating_add(row.saturating_mul(TILE_H));
                 let label = match member {
-                    Some(bot) => snapshot.bots[bot].name.to_lowercase(),
+                    Some(bot) => sanitize::text(&snapshot.bots[bot].name.to_lowercase()),
                     None => DEFAULT_FOREMAN_NAME.to_owned(),
                 };
                 tiles.push(Tile {
@@ -153,7 +154,7 @@ fn plan_pastures(snapshot: &Snapshot) -> Vec<(String, Vec<Option<usize>>)> {
             members.push(Some(index));
         }
         if !members.is_empty() {
-            plan.push((workspace.name.to_lowercase(), members));
+            plan.push((sanitize::text(&workspace.name.to_lowercase()), members));
         }
     }
     let loose: Vec<Option<usize>> = placed

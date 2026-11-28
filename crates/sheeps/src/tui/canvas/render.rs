@@ -1,12 +1,13 @@
 //! Drawing for the canvas overlay.
 //!
 //! Geometry, pose and particle positions are integer arithmetic and never
-//! allocate. Labels come from cached strings or static text. The header and
-//! footer build a few short strings per frame, which is the only allocation
-//! on this path. Hit areas carry the sheep's index in the snapshot, not its
-//! id, so registering a click target never copies a string.
+//! allocate. Every time-based value comes from the canvas clock, which stops
+//! while paused, so a paused canvas draws identical frames. Labels from the
+//! snapshot pass through `sanitize::text`. The header, the footer and the
+//! activity lines build short strings per frame; hit areas carry the sheep's
+//! index in the snapshot, not its id.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -15,6 +16,7 @@ use ratatui::widgets::{Clear, Widget};
 
 use super::layout::{Layout, Pasture, TILE_W, Tile};
 use super::{CanvasState, Endpoint, MessageEvent, bot_of, motion};
+use crate::sanitize;
 use crate::tui::animation::Pose;
 use crate::tui::input::{HitArea, HitLayer, HitTarget};
 use crate::tui::sheep::SheepFace;
@@ -36,7 +38,7 @@ const ANCHOR_DY: u16 = 2;
 const CLOSE_LABEL: &str = " [esc close] ";
 
 /// Read-only inputs of one frame: colours and capabilities from the TUI, and
-/// the clock used for every time-based decision.
+/// the real time used to read the canvas clock.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub palette: Palette,
@@ -85,7 +87,12 @@ pub fn draw(
     }
 
     let header = Rect::new(area.x, area.y, area.width, 1);
-    let view = Rect::new(area.x, area.y + 1, area.width, area.height - 3);
+    let view = Rect::new(
+        area.x,
+        area.y.saturating_add(1),
+        area.width,
+        area.height - 3,
+    );
     let footer = Rect::new(area.x, area.bottom() - 2, area.width, 2);
     canvas.view_height = view.height;
     canvas.view_width = view.width;
@@ -108,11 +115,12 @@ pub fn draw(
     let Some(layout) = canvas.layout.as_ref() else {
         return;
     };
+    let clock = canvas.clock(look.now);
     let ctx = Ctx {
         palette,
         unicode: look.unicode,
         motion: look.motion,
-        elapsed: elapsed_ms(canvas.started, look.now),
+        elapsed: millis(clock),
         selected: canvas.selected,
     };
     let mut painter = Painter {
@@ -148,7 +156,7 @@ pub fn draw(
                 continue;
             };
             let length = motion::route_len(from, to);
-            let since = elapsed_ms(pulse.started, look.now);
+            let since = millis(clock.saturating_sub(pulse.started));
             let (x, y) = motion::route_cell(from, to, motion::particle_index(since, length));
             let glyph = match (pulse.event.gate, ctx.unicode) {
                 (true, true) => '◆',
@@ -180,8 +188,9 @@ fn draw_header(
         .layout
         .as_ref()
         .map_or(0, |layout| layout.pastures.len().saturating_sub(1));
+    let pasture_word = if pastures == 1 { "pasture" } else { "pastures" };
     let title = format!(
-        " canvas{sep}{} sheep{sep}{pastures} pastures",
+        " canvas{sep}{} sheep{sep}{pastures} {pasture_word}",
         snapshot.bots.len()
     );
     buf.set_stringn(
@@ -222,7 +231,7 @@ fn draw_footer(
             .selected
             .and_then(|id| snapshot.bots.iter().find(|bot| bot.id == id))
     });
-    let tip = match focused {
+    let tip = sanitize::text(&match focused {
         Some(bot) => format!(
             "{}{sep}{}{sep}{}",
             bot.name.to_lowercase(),
@@ -230,7 +239,7 @@ fn draw_footer(
             bot.task
         ),
         None => "no sheep selected".to_owned(),
-    };
+    });
     buf.set_style(footer, p.panel());
     buf.set_stringn(
         footer.x,
@@ -251,7 +260,7 @@ fn draw_footer(
     }
     buf.set_stringn(
         footer.x,
-        footer.y + 1,
+        footer.y.saturating_add(1),
         &line,
         usize::from(footer.width),
         p.muted(),
@@ -275,7 +284,10 @@ impl Painter<'_> {
         if rel >= self.view.height {
             return None;
         }
-        Some(Position::new(self.view.x + cx, self.view.y + rel))
+        Some(Position::new(
+            self.view.x.saturating_add(cx),
+            self.view.y.saturating_add(rel),
+        ))
     }
 
     fn cell(&mut self, cx: u16, cy: u16, glyph: char, style: Style) {
@@ -342,13 +354,13 @@ fn draw_pasture(painter: &mut Painter, pasture: &Pasture, ctx: &Ctx) {
         ('-', '|', ['+', '+', '+', '+'])
     };
     let border = Style::new().fg(ctx.palette.border);
-    let right = rect.x + rect.width - 1;
-    let bottom = rect.y + rect.height - 1;
-    for x in rect.x + 1..right {
+    let right = rect.x.saturating_add(rect.width - 1);
+    let bottom = rect.y.saturating_add(rect.height - 1);
+    for x in rect.x.saturating_add(1)..right {
         painter.cell(x, rect.y, horizontal, border);
         painter.cell(x, bottom, horizontal, border);
     }
-    for y in rect.y + 1..bottom {
+    for y in rect.y.saturating_add(1)..bottom {
         painter.cell(rect.x, y, vertical, border);
         painter.cell(right, y, vertical, border);
     }
@@ -357,7 +369,7 @@ fn draw_pasture(painter: &mut Painter, pasture: &Pasture, ctx: &Ctx) {
     painter.cell(rect.x, bottom, corners[2], border);
     painter.cell(right, bottom, corners[3], border);
     painter.text(
-        rect.x + 2,
+        rect.x.saturating_add(2),
         rect.y,
         rect.width.saturating_sub(4),
         &pasture.label,
@@ -374,15 +386,15 @@ fn draw_tile(
 ) {
     let p = ctx.palette;
     let face_content = Rect::new(
-        tile.rect.x + FACE_DX,
+        tile.rect.x.saturating_add(FACE_DX),
         tile.rect.y,
         TILE_W - FACE_DX,
         FACE_ROWS,
     );
-    let text_x = tile.rect.x + TEXT_DX;
-    let name_y = tile.rect.y + FACE_ROWS;
-    let badge_y = name_y + 1;
-    let activity_y = badge_y + 1;
+    let text_x = tile.rect.x.saturating_add(TEXT_DX);
+    let name_y = tile.rect.y.saturating_add(FACE_ROWS);
+    let badge_y = name_y.saturating_add(1);
+    let activity_y = badge_y.saturating_add(1);
 
     let Some(bot_index) = tile.bot else {
         // The foreman: bento wears a crown and has no status of its own.
@@ -461,7 +473,13 @@ fn draw_tile(
         bot.status.marker(ctx.unicode),
         Style::new().fg(status_color).add_modifier(Modifier::BOLD),
     );
-    painter.text(text_x + 2, name_y, NAME_W, &tile.label, name_style);
+    painter.text(
+        text_x.saturating_add(2),
+        name_y,
+        NAME_W,
+        &tile.label,
+        name_style,
+    );
     painter.text(
         text_x,
         badge_y,
@@ -470,7 +488,8 @@ fn draw_tile(
         Style::new().fg(status_color).add_modifier(Modifier::BOLD),
     );
     let (activity, activity_style) = activity_of(bot, p, gated);
-    painter.text(text_x, activity_y, TEXT_W, activity, activity_style);
+    let activity = sanitize::text(activity);
+    painter.text(text_x, activity_y, TEXT_W, &activity, activity_style);
 
     if let Some(visible) = painter.visible_part(tile.rect) {
         let rect = painter.to_screen(visible);
@@ -513,10 +532,11 @@ fn draw_face(
 
 fn draw_empty_tip(painter: &mut Painter, layout: &Layout, ctx: &Ctx) {
     let y = layout.content_height.saturating_add(1);
+    let width = painter.view.width.saturating_sub(2);
     painter.text(
         1,
         y,
-        painter.view.width.saturating_sub(2),
+        width,
         "no sheep grazing yet",
         Style::new()
             .fg(ctx.palette.honey)
@@ -525,7 +545,7 @@ fn draw_empty_tip(painter: &mut Painter, layout: &Layout, ctx: &Ctx) {
     painter.text(
         1,
         y.saturating_add(1),
-        painter.view.width.saturating_sub(2),
+        width,
         "ctrl+k opens the palette and every command",
         Style::new().fg(ctx.palette.muted),
     );
@@ -569,7 +589,10 @@ fn anchor(layout: &Layout, snapshot: &Snapshot, endpoint: Endpoint) -> Option<(u
         Endpoint::Foreman => tile.bot.is_none(),
         Endpoint::Sheep(id) => bot_of(tile, snapshot).is_some_and(|bot| bot.id == id),
     })?;
-    Some((tile.rect.x + FACE_DX + ANCHOR_DX, tile.rect.y + ANCHOR_DY))
+    Some((
+        tile.rect.x.saturating_add(FACE_DX + ANCHOR_DX),
+        tile.rect.y.saturating_add(ANCHOR_DY),
+    ))
 }
 
 fn route_color(ctx: &Ctx, event: MessageEvent) -> ratatui::style::Color {
@@ -612,6 +635,6 @@ fn follow_scroll(scroll: u16, rect: Rect, view_height: u16) -> u16 {
     scroll
 }
 
-fn elapsed_ms(since: Instant, now: Instant) -> u64 {
-    u64::try_from(now.saturating_duration_since(since).as_millis()).unwrap_or(u64::MAX)
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
