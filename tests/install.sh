@@ -1,9 +1,16 @@
 #!/bin/sh
 # Offline tests for install.sh. A curl shim serves fixture files, so no test
 # touches the network. A tar shim logs every call, which proves that nothing is
-# extracted before the checksum has been verified. Terminal tests run the
-# installer on a pseudo-terminal with script(1); they need script, ps and
-# awk, and `sleep 0.12` for the animation (GNU or BSD sleep).
+# extracted before the checksum has been verified.
+#
+# Dependencies:
+#   - sh and dash (the suite runs under both: `sh` and `dash tests/install.sh`)
+#   - GNU coreutils >= 8.31: `env --default-signal`, which resets the signals
+#     the test runner may ignore, and `sleep 0.12` (also in the animation)
+#   - util-linux: script(1) for the pseudo-terminal runs, and a UTF-8 locale
+#     (C.UTF-8) for wc -m
+#   - procps ps, awk, GNU sed (\x1b escapes), sha256sum, tar, jq, curl (shim)
+#   - date with %s, used by the installer's speed measurement
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -406,6 +413,60 @@ if [ -z "$widest" ] || [ "$widest" -gt 70 ]; then
   fail "animation line is $widest columns wide, wanted at most 70"
 fi
 pass 'animation lines fit in a 70-column terminal'
+
+# A long line in a 70-column terminal: a 2 GiB declared archive (the bar text
+# then reads "... of 2048.0 MiB"), with a measured speed of about 1.4 MiB/s.
+# The text is 46 columns with the speed and 35 without it, so the speed is cut
+# and the ETA is kept. Every animation line must still fit in 70 columns.
+new_case tty_wide
+head -c 3145728 /dev/urandom > "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
+hash=$(sha256sum "$CASE/dl_$ARCHIVE" | cut -d' ' -f1)
+printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
+printf '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"name":"fixture","assets":[{"name":"%s","size":2147483648}]}\n' \
+  "$ARCHIVE" > "$CASE/api_latest"
+tty_install "$work/wide.out" COLUMNS=70 TEST_SLOW=2 --
+has_text "$work/wide.out" 'Installed' || fail 'wide-line install did not finish'
+sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//' "$work/wide.out" | grep '^ ' > "$work/wide.lines"
+widest=$(while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C.UTF-8 wc -m; done < "$work/wide.lines" | sort -n | tail -1)
+if [ -z "$widest" ] || [ "$widest" -gt 70 ]; then
+  fail "wide animation line is $widest columns, wanted at most 70"
+fi
+grep -F ' of 2048.0 MiB' "$work/wide.lines" > /dev/null || fail 'wide case shows no 2 GiB total'
+# Frames with a measured speed have an ETA number. Those are the long lines:
+# they must keep the ETA and must not show the speed. (A frame with no bytes
+# in its window reads "0 B/s  eta --", which fits, so it is not checked here.)
+grep -F ' of 2048.0 MiB' "$work/wide.lines" | grep -E 'eta [0-9]+' > "$work/wide.cut"
+[ -s "$work/wide.cut" ] || fail 'wide case never measured a speed'
+grep -Eq '/s' "$work/wide.cut" && fail 'wide case: the speed was not cut from the long line'
+pass 'a long line in 70 columns drops the speed, keeps the ETA and fits'
+
+# The longest declared size (15 digits, 999999999999999 bytes, shown as
+# 953674316.4 MiB) with a slow speed (about 30 KiB/s): the ETA is then about 17
+# columns. Speed and ETA are both dropped, and the line keeps only the bytes.
+new_case tty_wide_eta
+head -c 61440 /dev/urandom > "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
+hash=$(sha256sum "$CASE/dl_$ARCHIVE" | cut -d' ' -f1)
+printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
+printf '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"name":"fixture","assets":[{"name":"%s","size":999999999999999}]}\n' \
+  "$ARCHIVE" > "$CASE/api_latest"
+tty_install "$work/wide_eta.out" COLUMNS=70 TEST_SLOW=2 --
+has_text "$work/wide_eta.out" 'Installed' || fail 'slow-speed wide install did not finish'
+sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//' "$work/wide_eta.out" | grep '^ ' > "$work/wide_eta.lines"
+widest=$(while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C.UTF-8 wc -m; done < "$work/wide_eta.lines" | sort -n | tail -1)
+if [ -z "$widest" ] || [ "$widest" -gt 70 ]; then
+  fail "15-digit line is $widest columns, wanted at most 70"
+fi
+grep -F ' of 953674316.4 MiB' "$work/wide_eta.lines" > "$work/wide_eta.total" || fail 'no 15-digit total shown'
+# A line with a measured speed has an ETA number and must lose both. The only
+# lines that may still show a speed are zero-speed frames ("0 B/s  eta --").
+grep -Eq 'eta [0-9]' "$work/wide_eta.total" && fail 'ETA not cut from the 15-digit line'
+if grep -Eq '/s' "$work/wide_eta.total" && grep -E '/s' "$work/wide_eta.total" | grep -Fvq 'eta --'; then
+  fail 'speed not cut from a measured 15-digit line'
+fi
+grep -Eq 'MiB$' "$work/wide_eta.total" || fail 'bytes are not shown when speed and ETA are cut'
+pass 'the longest size in 70 columns drops the speed and the ETA and keeps the bytes'
 
 # ---- terminal: ETA and animation content, with a slow archive ---------------
 
