@@ -3,7 +3,7 @@
 - **Status:** proposal for review, not approved.
 - **Date:** 2026-11-25.
 - **Scope:** durable memory for Sheeps: what is stored, where the source of truth lives, how memory is retrieved, how it is curated, and how it is isolated across workspaces, channels, and sheep.
-- **Related documents:** [target architecture](target.md#6-memoria), [capataz architecture](capataz.md), [automation server](automation-server.md), [engineering foundation](../engineering/foundation.md#6-persistence-and-autonomy), [open questions](../open-questions.md).
+- **Related documents:** [target architecture](target.md#6-memory), [capataz architecture](capataz.md), [automation server](automation-server.md), [engineering foundation](../engineering/foundation.md#6-persistence-and-autonomy), [open questions](../open-questions.md).
 
 This document compares two reference designs, DeltaDB and Hermes Agent, and recommends a design for Sheeps. It does not change the five-layer model already proposed in the target architecture. It makes that model concrete at the storage, retrieval, and lifecycle levels.
 
@@ -31,7 +31,7 @@ DeltaDB is not adopted as a component. Hermes is adopted as a set of mechanisms,
 Sheeps memory must satisfy the product and security constraints already established elsewhere:
 
 - **Continuous conversation.** A channel is not a session with a clean end. Learning cannot depend on `/new`, logout, or the user opening a new chat.
-- **Run as the unit of work.** A run has a goal, an attempt, artifacts, checks, approvals, cost, and a terminal state. The run model is already defined in the [target architecture](target.md#3-modelo-de-dominio).
+- **Run as the unit of work.** A run has a goal, an attempt, artifacts, checks, approvals, cost, and a terminal state. The run model is already defined in the [target architecture](target.md#3-domain-model).
 - **Explicit ownership.** A sheep belongs to one workspace; a share creates a guest binding and never clones the sheep or its memory. See [capataz architecture](capataz.md#23-sheep-uniqueness-and-sharing).
 - **Memory is data, not authority.** Memory never grants a capability, never changes a fence, and never approves a gate. External content enters as untrusted. See [capataz architecture](capataz.md#92-controls).
 - **No secrets in memory.** Credentials are rejected on write. Secrets live in the OS keyring, referenced by id.
