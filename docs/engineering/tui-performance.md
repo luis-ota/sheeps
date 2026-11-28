@@ -16,12 +16,12 @@ the values.
 |---|---|---|
 | `render/frame` | <= 16 ms | A frame fits the 60 fps budget, leaving room for the terminal compositor |
 | `input-to-render` | <= 50 ms | A key press is processed and drawn before the threshold of perceived response |
-| `startup/1o frame` | <= 150 ms | TUI opening is perceived as immediate |
+| `startup/first frame` | <= 150 ms | TUI opening is perceived as immediate |
 
 The targets live in `crates/sheeps/src/tui/bench.rs` (`FRAME_P99_TARGET_MS`,
 `INPUT_P99_TARGET_MS`, `STARTUP_P99_TARGET_MS`). The benchmark prints `ok` or
-`ACIMA` per line (`ACIMA` is the literal output string, meaning "above target")
-and ends with the aggregate verdict.
+`over` per line (`over` is the literal output string, meaning above the p99
+target) and ends with the aggregate verdict (`result: ...`).
 
 ## 2. Result — 1200 samples per metric and per size
 
@@ -31,19 +31,19 @@ Synthetic fixture with 12 bots. Times in milliseconds.
 |---|---|---|---|---|---|---|---|
 | 80x24 | `render/frame` | 0.075 | 0.079 | 0.082 | 0.118 | <= 16 | ok |
 | 80x24 | `input-to-render` | 0.079 | 0.083 | 0.087 | 0.114 | <= 50 | ok |
-| 80x24 | `startup/1o frame` | 0.140 | 0.145 | 0.149 | 0.172 | <= 150 | ok |
+| 80x24 | `startup/first frame` | 0.140 | 0.145 | 0.149 | 0.172 | <= 150 | ok |
 | 120x40 | `render/frame` | 0.123 | 0.128 | 0.131 | 0.156 | <= 16 | ok |
 | 120x40 | `input-to-render` | 0.128 | 0.133 | 0.136 | 0.165 | <= 50 | ok |
-| 120x40 | `startup/1o frame` | 0.295 | 0.321 | 0.334 | 0.379 | <= 150 | ok |
+| 120x40 | `startup/first frame` | 0.295 | 0.321 | 0.334 | 0.379 | <= 150 | ok |
 | 200x60 | `render/frame` | 0.214 | 0.222 | 0.229 | 0.238 | <= 16 | ok |
 | 200x60 | `input-to-render` | 0.219 | 0.226 | 0.232 | 0.273 | <= 50 | ok |
-| 200x60 | `startup/1o frame` | 0.675 | 0.718 | 0.787 | 1.066 | <= 150 | ok |
+| 200x60 | `startup/first frame` | 0.675 | 0.718 | 0.787 | 1.066 | <= 150 | ok |
 
 **Result:** all p99 targets met at all three sizes.
 
 Quick reading:
 
-- The worst absolute p99 is `startup/1o frame` at 200x60: **0.787 ms**, about
+- The worst absolute p99 is `startup/first frame` at 200x60: **0.787 ms**, about
   190x below the 150 ms target.
 - Cost grows roughly linearly with area: 80x24 -> 200x60 multiplies the area by
   ~6.25 and the render p99 by ~2.8.
@@ -58,7 +58,7 @@ syscalls.
 |---|---|
 | `render/frame` | full `Terminal::draw` + `ui::draw`, after 25 warm-up frames |
 | `input-to-render` | `App::handle_event` + `Terminal::draw`; alternates `Down`/`Up` to exercise navigation |
-| `startup/1o frame` | `App::new` (including local-time resolution and snapshot assembly) + `Terminal::new` + first `draw` |
+| `startup/first frame` | `App::new` (including local-time resolution and snapshot assembly) + `Terminal::new` + first `draw` |
 
 Percentiles are computed by **nearest-rank** over the sorted samples; `max` is
 the last sample. The runtime is a synthetic fixture (`BenchRuntime`) used only

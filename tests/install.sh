@@ -353,6 +353,98 @@ expect_fail 'failed install keeps the previous binary' 'checksum mismatch' run_i
 [ "$(cat "$CASE/dest/sheeps")" = 'previous version' ] || fail 'previous binary was modified'
 pass 'previous binary is untouched after a failed install'
 
+# ---- hostile archives -------------------------------------------------------
+# Each archive below is hostile in one way, and each one carries a checksum that
+# matches it: a compromised publisher would publish exactly these bytes, so the
+# checksum alone must not be the only guard. The installer gets a dedicated
+# TMPDIR, $CASE/install-tmp, and must refuse without writing anything outside
+# its own temporary directory: the canary is unchanged, $CASE/escaped (the
+# target of every escape below) is never created, and install-tmp is empty
+# when the run ends (its temporary directory has been removed).
+
+# seal_hostile: the checksum and release metadata for the archive just built.
+seal_hostile() {
+  hash=$(sha256sum "$CASE/dl_$ARCHIVE" | cut -d' ' -f1)
+  printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
+  release_sized v1.2.3 false false "$CASE/dl_$ARCHIVE" > "$CASE/api_latest"
+}
+
+# hostile_run NAME MESSAGE: the install must fail with MESSAGE and leave nothing
+# behind outside its temporary directory.
+hostile_run() {
+  name=$1; message=$2
+  mkdir -p "$CASE/install-tmp"
+  printf 'canary\n' > "$CASE/canary"
+  expect_fail "$name" "$message" env TMPDIR="$CASE/install-tmp" FIXTURES="$CASE" SHEEPS_INSTALL_DIR="$CASE/dest" sh "$root/install.sh"
+  [ ! -e "$CASE/dest/sheeps" ] || fail "$name: a binary was installed"
+  [ ! -e "$CASE/escaped" ] || fail "$name: a file was written outside the temporary directory"
+  [ "$(cat "$CASE/canary")" = canary ] || fail "$name: the canary file changed"
+  [ -z "$(ls -A "$CASE/install-tmp")" ] || { ls -A "$CASE/install-tmp" >&2; fail "$name: left files in its temporary directory"; }
+}
+
+# A symlink member named sheeps to an existing regular file (the canary). Only
+# the -L check refuses it: -f and -s would both accept the target.
+new_case hostile_symlink_existing
+rm -f "$CASE/src/sheeps"
+ln -s "$CASE/canary" "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
+seal_hostile
+hostile_run 'refuses a sheeps symlink to an existing file' 'not a regular non-empty file'
+
+# A symlink member named sheeps, absolute target.
+new_case hostile_symlink_abs
+rm -f "$CASE/src/sheeps"
+ln -s "$CASE/escaped" "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
+seal_hostile
+hostile_run 'refuses a sheeps symlink with an absolute target' 'not a regular non-empty file'
+
+# A symlink member named sheeps, relative target that climbs out of the extraction.
+new_case hostile_symlink_rel
+rm -f "$CASE/src/sheeps"
+ln -s ../../../escaped "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
+seal_hostile
+hostile_run 'refuses a sheeps symlink climbing out with ../' 'not a regular non-empty file'
+
+# A hardlink member named sheeps to a member that the install does not extract.
+# The extra member is refused before extraction.
+new_case hostile_hardlink
+rm -f "$CASE/src/sheeps"
+printf 'payload\n' > "$CASE/src/payload"
+ln "$CASE/src/payload" "$CASE/src/sheeps"
+"$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" payload sheeps
+seal_hostile
+hostile_run 'refuses a sheeps hardlink with an extra member' 'archive has members other than sheeps'
+
+# A valid sheeps member next to a ../ member. Only sheeps would be extracted,
+# but the archive is not the one the release publishes, so it is refused.
+new_case hostile_mixed_dotdot
+printf 'payload\n' > "$CASE/src/payload"
+"$REAL_TAR" -P --transform='s,^payload$,../../../escaped,' -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps payload
+"$REAL_TAR" -tzf "$CASE/dl_$ARCHIVE" | grep -Fxq '../../../escaped' || fail 'fixture lost its ../ member name'
+seal_hostile
+hostile_run 'refuses a valid sheeps archive with an extra ../ member' 'archive has members other than sheeps'
+
+# No sheeps member; the only member has a ../ name that would escape the
+# extraction directory. The installer must not extract it.
+new_case hostile_dotdot
+rm -f "$CASE/src/sheeps"
+printf 'payload\n' > "$CASE/src/payload"
+"$REAL_TAR" -P --transform='s,^payload$,../../../escaped,' -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" payload
+"$REAL_TAR" -tzf "$CASE/dl_$ARCHIVE" | grep -Fxq '../../../escaped' || fail 'fixture lost its ../ member name'
+seal_hostile
+hostile_run 'refuses an archive whose only member climbs out with ../' 'archive does not contain sheeps'
+
+# No sheeps member; the only member has an absolute path.
+new_case hostile_absolute
+rm -f "$CASE/src/sheeps"
+printf 'payload\n' > "$CASE/src/payload"
+"$REAL_TAR" -P --transform="s,^payload\$,$CASE/escaped," -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" payload
+"$REAL_TAR" -tzf "$CASE/dl_$ARCHIVE" | grep -Fxq "$CASE/escaped" || fail 'fixture lost its absolute member name'
+seal_hostile
+hostile_run 'refuses an archive whose only member has an absolute path' 'archive does not contain sheeps'
+
 # ---- output modes -----------------------------------------------------------
 
 expect_fail 'refuses an unknown flag' 'usage: install.sh' case_bad_flag
@@ -369,18 +461,18 @@ pass '--no-animation prints plain output'
 
 expect_ok '--quiet is accepted and prints only the result' case_quiet_flag
 has_text "$work/err" 'downloading' && fail '--quiet printed step lines'
-has_text "$work/out" 'Installed v1.2.3' || fail '--quiet hid the result'
+has_text "$work/out" 'installed v1.2.3' || fail '--quiet hid the result'
 pass '--quiet prints only the result'
 
 # ---- terminal: animation on, and off in every case that must be off ---------
 
 new_case tty_on
 tty_install "$work/tty_on.out" --
-has_text "$work/tty_on.out" 'Installed' || fail 'interactive install did not finish'
+has_text "$work/tty_on.out" 'installed' || fail 'interactive install did not finish'
 cmp -s "$CASE/src/sheeps" "$CASE/dest/sheeps" || fail 'interactive install produced a different binary'
 cursor_hidden "$work/tty_on.out" || fail 'interactive run never drew the animation'
 cursor_restored "$work/tty_on.out" || fail 'cursor not restored on success'
-result_after_animation "$work/tty_on.out" 'Installed' || fail 'result printed before the animation cleared'
+result_after_animation "$work/tty_on.out" 'installed' || fail 'result printed before the animation cleared'
 no_frame_after_restore "$work/tty_on.out" || fail 'animation drew after the cursor was restored'
 has_text "$work/tty_on.out" 'fetching release metadata' || fail 'animation shows no phase text'
 [ -z "$(leftovers)" ] || { leftovers >&2; fail 'animation left a process behind'; }
@@ -392,14 +484,14 @@ for off in 'NO_COLOR=1' 'CI=1' 'SHEEPS_NO_ANIMATION=1' 'TERM=dumb' 'COLUMNS=40' 
   if cursor_hidden "$work/off.out"; then
     fail "animation not disabled by $off"
   fi
-  has_text "$work/off.out" 'Installed' || fail "install failed with $off"
+  has_text "$work/off.out" 'installed' || fail "install failed with $off"
   pass "animation is off with $off"
 done
 
 new_case tty_flag
 tty_install "$work/flag.out" -- --no-animation
 if cursor_hidden "$work/flag.out"; then fail '--no-animation did not disable the animation'; fi
-has_text "$work/flag.out" 'Installed' || fail '--no-animation install failed on a terminal'
+has_text "$work/flag.out" 'installed' || fail '--no-animation install failed on a terminal'
 pass '--no-animation disables the animation on a terminal'
 
 # ---- terminal: width ------------------------------------------------------
@@ -426,7 +518,7 @@ printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
 printf '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"name":"fixture","assets":[{"name":"%s","size":2147483648}]}\n' \
   "$ARCHIVE" > "$CASE/api_latest"
 tty_install "$work/wide.out" COLUMNS=70 TEST_SLOW=2 --
-has_text "$work/wide.out" 'Installed' || fail 'wide-line install did not finish'
+has_text "$work/wide.out" 'installed' || fail 'wide-line install did not finish'
 sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//' "$work/wide.out" | grep '^ ' > "$work/wide.lines"
 widest=$(while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C.UTF-8 wc -m; done < "$work/wide.lines" | sort -n | tail -1)
 if [ -z "$widest" ] || [ "$widest" -gt 70 ]; then
@@ -452,7 +544,7 @@ printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
 printf '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"name":"fixture","assets":[{"name":"%s","size":999999999999999}]}\n' \
   "$ARCHIVE" > "$CASE/api_latest"
 tty_install "$work/wide_eta.out" COLUMNS=70 TEST_SLOW=2 --
-has_text "$work/wide_eta.out" 'Installed' || fail 'slow-speed wide install did not finish'
+has_text "$work/wide_eta.out" 'installed' || fail 'slow-speed wide install did not finish'
 sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r//' "$work/wide_eta.out" | grep '^ ' > "$work/wide_eta.lines"
 widest=$(while IFS= read -r l; do printf '%s' "$l" | LC_ALL=C.UTF-8 wc -m; done < "$work/wide_eta.lines" | sort -n | tail -1)
 if [ -z "$widest" ] || [ "$widest" -gt 70 ]; then
@@ -472,12 +564,12 @@ pass 'the longest size in 70 columns drops the speed and the ETA and keeps the b
 
 new_case tty_eta_known
 tty_install "$work/known.out" TEST_SLOW=2 --
-has_text "$work/known.out" 'Installed' || fail 'slow install did not finish'
+has_text "$work/known.out" 'installed' || fail 'slow install did not finish'
 grep -Eq 'eta [0-9]+' "$work/known.out" || fail 'known size shows no measured ETA'
 has_text "$work/known.out" ' of ' || fail 'known size shows no total'
 has_text "$work/known.out" 'tui: sheep faces' || fail 'animation shows no feature card'
 has_text "$work/known.out" '██▀▀▀▀██' || fail 'animation does not draw the sheep face'
-result_after_animation "$work/known.out" 'Installed' || fail 'slow install: result printed before the animation cleared'
+result_after_animation "$work/known.out" 'installed' || fail 'slow install: result printed before the animation cleared'
 no_frame_after_restore "$work/known.out" || fail 'slow install: frame after cursor restore'
 [ -z "$(leftovers)" ] || { leftovers >&2; fail 'slow install left a process behind'; }
 pass 'known archive size gives a measured ETA and the real sheep art'
@@ -485,7 +577,7 @@ pass 'known archive size gives a measured ETA and the real sheep art'
 new_case tty_eta_unknown
 release v1.2.3 false false > "$CASE/api_latest"
 tty_install "$work/unknown.out" TEST_SLOW=2 --
-has_text "$work/unknown.out" 'Installed' || fail 'unknown-size install did not finish'
+has_text "$work/unknown.out" 'installed' || fail 'unknown-size install did not finish'
 grep -Eq 'eta [0-9]+' "$work/unknown.out" && fail 'unknown size shows a fake ETA'
 has_text "$work/unknown.out" 'eta unknown' || fail 'unknown size does not say the ETA is unknown'
 has_text "$work/unknown.out" ' so far' || fail 'unknown size shows no byte count'
@@ -498,7 +590,7 @@ for bad in '"0019"' '"0010"' '12345678901234567890'; do
   printf '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"name":"fixture","assets":[{"name":"%s","size":%s}]}\n' \
     "$ARCHIVE" "$bad" > "$CASE/api_latest"
   tty_install "$work/size.out" TEST_SLOW=2 --
-  has_text "$work/size.out" 'Installed' || fail "install failed with size $bad"
+  has_text "$work/size.out" 'installed' || fail "install failed with size $bad"
   grep -Eq 'eta [0-9]+' "$work/size.out" && fail "size $bad produced an ETA"
   has_text "$work/size.out" 'eta unknown' || fail "size $bad was not treated as unknown"
   pass "size $bad is treated as unknown"
@@ -506,7 +598,7 @@ done
 
 new_case tty_ascii
 tty_install "$work/ascii.out" LANG=C TEST_SLOW=2 --
-has_text "$work/ascii.out" 'Installed' || fail 'ASCII install did not finish'
+has_text "$work/ascii.out" 'installed' || fail 'ASCII install did not finish'
 has_text "$work/ascii.out" '[oooooo]' || has_text "$work/ascii.out" '[o]  [o]' || fail 'ASCII fallback draws no plain sheep'
 if has_text "$work/ascii.out" '██'; then fail 'ASCII fallback drew unicode art'; fi
 pass 'a non-UTF-8 locale uses the ASCII sheep and bars'
@@ -515,9 +607,9 @@ new_case tty_fallback_sleep
 TTY_PATH="$work/sleepint:$PATH"
 tty_install "$work/fallback.out" TEST_SLOW=2 --
 TTY_PATH=''
-has_text "$work/fallback.out" 'Installed' || fail 'whole-second sleep fallback did not finish'
+has_text "$work/fallback.out" 'installed' || fail 'whole-second sleep fallback did not finish'
 cursor_hidden "$work/fallback.out" || fail 'whole-second fallback never animated'
-result_after_animation "$work/fallback.out" 'Installed' || fail 'fallback: result printed before the animation cleared'
+result_after_animation "$work/fallback.out" 'installed' || fail 'fallback: result printed before the animation cleared'
 [ -z "$(leftovers)" ] || { leftovers >&2; fail 'whole-second fallback left a process behind'; }
 pass 'whole-second sleep fallback animates and finishes cleanly'
 

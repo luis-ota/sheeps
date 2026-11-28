@@ -491,7 +491,11 @@ printf '%s  download\n' "$hashes" > "$tmp/archive.sha256" || fail 'cannot write 
 
 stop_anim
 phase 'extracting sheeps'
-tar -tzf "$tmp/download" 2> /dev/null | grep -Fxq sheeps || fail 'archive does not contain sheeps'
+tar -tzf "$tmp/download" > "$tmp/members" 2> /dev/null || fail 'cannot list the archive'
+grep -Fxq sheeps "$tmp/members" || fail 'archive does not contain sheeps'
+# The release is one binary. Any other member, even one that is never
+# extracted, means the archive is not the one this installer expects.
+if grep -Fxvq sheeps "$tmp/members"; then fail 'archive has members other than sheeps'; fi
 mkdir "$tmp/extract" || fail 'cannot create a temporary directory for extraction'
 tar -xzf "$tmp/download" -C "$tmp/extract" sheeps 2> /dev/null || fail 'cannot extract sheeps from archive'
 bin=$tmp/extract/sheeps
@@ -512,7 +516,7 @@ mv -f -- "$staged" "$target" || fail "cannot install to $target"
 staged=
 
 stop_anim
-printf 'Installed %s to %s\n' "$tag" "$target"
+printf 'installed %s to %s\n' "$tag" "$target"
 case ":$PATH:" in
   *":$dest:"*) ;;
   *) printf 'note: %s is not on PATH\n' "$dest" >&2 ;;
