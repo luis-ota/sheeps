@@ -291,10 +291,12 @@ async fn open_tui_runtime() -> Result<tui::HerdrRuntime, String> {
         request_timeout: std::time::Duration::from_secs(10),
         ..Default::default()
     };
-    tokio::task::spawn_blocking(move || tui::HerdrRuntime::connect(config))
+    let mut runtime = tokio::task::spawn_blocking(move || tui::HerdrRuntime::connect(config))
         .await
         .map_err(|error| format!("herdr-core connection task failed: {error}"))?
-        .map_err(|error| format!("herdr-core unavailable (hc): {error}"))
+        .map_err(|error| format!("herdr-core unavailable (hc): {error}"))?;
+    runtime.watch_chat_traffic(service::AppContext::default().state_path);
+    Ok(runtime)
 }
 
 /// Opening message: what exists and what does not exist yet. Used when the
