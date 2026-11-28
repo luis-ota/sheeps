@@ -1,9 +1,11 @@
 name: CI
 
 on:
-  # Branch pushes only: tag pushes belong to the release workflow.
+  # Pushes to main only. Branch work is checked by pull_request instead, so a
+  # push to a feature branch does not run the same jobs twice on the shared
+  # instabox slot. Tag pushes belong to the release workflow.
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -12,7 +14,8 @@ permissions:
 
 # Pull requests get their own group (keyed by number, so a fork PR opened from
 # a branch named main never shares a group with main). Only PR runs are
-# cancelled by a newer run; pushes to main and other branches always finish.
+# cancelled by a newer run; pushes to main always finish. Branch pushes do not
+# trigger CI at all (see the push trigger above).
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

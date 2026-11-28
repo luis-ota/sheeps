@@ -48,15 +48,15 @@ pub fn run(config: BenchConfig) -> Result<(), String> {
         plain: config.plain,
     };
     println!(
-        "sheeps bench — TestBackend sintético · {} amostras/métrica · {} bots no fixture",
+        "sheeps bench — synthetic TestBackend · {} samples/metric · {} bots in fixture",
         config.samples, config.bots
     );
     println!(
-        "metas p99: frame <= {FRAME_P99_TARGET_MS:.0} ms · input-to-render <= \
+        "p99 targets: frame <= {FRAME_P99_TARGET_MS:.0} ms · input-to-render <= \
          {INPUT_P99_TARGET_MS:.0} ms · startup <= {STARTUP_P99_TARGET_MS:.0} ms"
     );
 
-    let mut acima = 0usize;
+    let mut over = 0usize;
     for (width, height) in SIZES {
         let frame = bench_frame(width, height, &config)?;
         let input = bench_input_to_render(width, height, &config)?;
@@ -65,15 +65,15 @@ pub fn run(config: BenchConfig) -> Result<(), String> {
         for (metric, stats, target) in [
             ("render/frame", frame, FRAME_P99_TARGET_MS),
             ("input-to-render", input, INPUT_P99_TARGET_MS),
-            ("startup/1o frame", startup, STARTUP_P99_TARGET_MS),
+            ("startup/first frame", startup, STARTUP_P99_TARGET_MS),
             ("canvas/frame", canvas, FRAME_P99_TARGET_MS),
         ] {
             let ok = stats.p99 <= target;
             if !ok {
-                acima += 1;
+                over += 1;
             }
             println!(
-                "{:>4}x{:<4} {:<17} p50 {:>9.3}  p95 {:>9.3}  p99 {:>9.3}  max {:>9.3} ms  \
+                "{:>4}x{:<4} {:<19} p50 {:>9.3}  p95 {:>9.3}  p99 {:>9.3}  max {:>9.3} ms  \
                  meta p99 <= {:.0}  {}",
                 width,
                 height,
@@ -83,14 +83,14 @@ pub fn run(config: BenchConfig) -> Result<(), String> {
                 stats.p99,
                 stats.max,
                 target,
-                if ok { "ok" } else { "ACIMA" }
+                if ok { "ok" } else { "over" }
             );
         }
     }
-    if acima == 0 {
-        println!("resultado: todas as metas de p99 atendidas");
+    if over == 0 {
+        println!("result: all p99 targets met");
     } else {
-        println!("resultado: {acima} métrica(s) acima da meta de p99");
+        println!("result: {over} metric(s) over the p99 target");
     }
     Ok(())
 }

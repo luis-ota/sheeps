@@ -11,8 +11,10 @@ a fresh box, and the free plan has one slot shared across projects, so jobs may
 wait. Do not start repeated or parallel runs just to rerun a check; push once and
 watch the run.
 
-- `CI` runs on branch pushes and pull requests. Pull requests cancel their own
-  older runs; pushes to `main` are never cancelled.
+- `CI` runs on pushes to `main` and on pull requests. Work on a feature branch
+  is checked by its pull request, so pushing a branch alone does not start a run.
+  Pull requests cancel their own older runs; pushes to `main` are never
+  cancelled.
 - The `quality` job checks formatting, Clippy with `-D warnings`, the workspace
   tests, the chat-proof feature configurations, the installer tests and
   shellcheck, and workflow syntax (actionlint).
@@ -53,6 +55,25 @@ Releases are drafts first. A publication is always a separate, reviewed step.
    `sha256sum -c SHA256SUMS`, install with `scripts/`-independent steps on a clean
    Linux x86_64 machine (for example, install into a temporary directory with
    `SHEEPS_INSTALL_DIR`), check the notes, and publish by hand.
+
+### Owner setup before the first release (manual, once)
+
+These are GitHub settings, not code. The repository owner applies them by hand
+before the first `v*` tag, and this change does not apply them:
+
+- **Tag ruleset for `v*`** (Settings > Rules > Rulesets, target: tags). Restrict
+  creation, update and deletion of `v*` tags to the owner, and block
+  force-pushes to them. A tag must be created on a commit that is on `main`.
+  Rulesets cannot check commit ancestry, so that part is enforced by the
+  release workflow's `merge-base --is-ancestor` check, not by the ruleset.
+- **Protected `release` environment** (Settings > Environments). Add the owner
+  as a required reviewer and limit deployment to the `main` branch and `v*`
+  tags. The `draft` job should then run in that environment, so a draft is
+  created only after an explicit approval. The workflow does not reference this
+  environment yet; adding `environment: release` to the `draft` job is the
+  change to make once the environment exists, and it needs its own review.
+- Check both in the Settings pages, then push the tag. The workflow still stops
+  on an existing release for the tag and never publishes.
 
 Current limits: only Linux x86_64 is built. No ARM64, macOS or Windows build is
 implemented or qualified. The glibc baseline of the binary has not been measured,
