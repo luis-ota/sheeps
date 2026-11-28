@@ -263,13 +263,13 @@ fn key_value_operands_outside_the_fence_fail_closed() {
     let (trust, _programs, program_root) = trusted(&["dd", "cat"]);
     let fence = Fence::new(root.path().display().to_string(), trust).unwrap();
 
-    // `dd of=/fora` carries the output path in the value of a key=value
+    // `dd of=/outside` carries the output path in the value of a key=value
     // operand. It must be resolved, not treated as a literal filename.
     assert_eq!(
         fence.check(&exec_in(
             &program_root,
             root.path(),
-            &["dd", "if=/dev/zero", "of=/fora"],
+            &["dd", "if=/dev/zero", "of=/outside"],
         )),
         FenceVerdict::Outside
     );
@@ -277,7 +277,7 @@ fn key_value_operands_outside_the_fence_fail_closed() {
         fence.check(&exec_in(
             &program_root,
             root.path(),
-            &["dd", "if=/fora", "of=inside/out"],
+            &["dd", "if=/outside", "of=inside/out"],
         )),
         FenceVerdict::Outside
     );
@@ -296,7 +296,7 @@ fn key_value_operands_outside_the_fence_fail_closed() {
         fence.check(&exec_in(
             &program_root,
             root.path(),
-            &["cat", "unrecognized=/fora"],
+            &["cat", "unrecognized=/outside"],
         )),
         FenceVerdict::Outside
     );

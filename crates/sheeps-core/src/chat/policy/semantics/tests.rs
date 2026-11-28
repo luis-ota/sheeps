@@ -159,7 +159,7 @@ fn action_kind_also_requires_an_authenticated_program() {
 fn destructive_operands_are_detected_by_key_value_not_verb() {
     let (trust, _directory, root) = trusted(&["dd", "cat"]);
     for command in [
-        argv(&root, &["dd", "if=/dev/zero", "of=/fora"]),
+        argv(&root, &["dd", "if=/dev/zero", "of=/outside"]),
         argv(&root, &["dd", "of=/etc/passwd"]),
         argv(&root, &["dd", "if=../outside"]),
     ] {
@@ -172,7 +172,7 @@ fn destructive_operands_are_detected_by_key_value_not_verb() {
     // positional key=value tokens are not implicitly recognized arguments.
     assert_eq!(
         derive_risk(
-            &argv(&root, &["cat", "unrecognized=/fora"]),
+            &argv(&root, &["cat", "unrecognized=/outside"]),
             RiskClass::Read,
             &trust
         ),

@@ -16,8 +16,8 @@ use crate::model::OpenReport;
 /// Owner of the read-write connection and of the herd lock.
 ///
 /// Drop closes the connection before releasing the lock (field order). The handle
-/// deliberately does not implement `Clone`; the coordinator must own a single
-/// thread that receives commands through a channel.
+/// deliberately does not implement `Clone`; the coordinator must keep this value on a single
+/// owning thread that receives commands through a channel.
 pub struct Store {
     path: PathBuf,
     connection: Connection,

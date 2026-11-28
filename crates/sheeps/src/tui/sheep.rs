@@ -206,7 +206,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn face_unicode_preserva_geometria_8x3() {
+    fn face_unicode_preserves_8x3_geometry() {
         assert_eq!(BASE[0].chars().count(), 8);
         assert!(BASE.iter().all(|line| line.chars().count() == 8));
         assert_eq!(

@@ -250,7 +250,7 @@ pub struct TerminalRecord {
     pub status_ms: Option<u64>,
     /// `exact` or `inexact` after a Core crash.
     pub screen: String,
-    ///argv inicial.
+    ///argv initial.
     pub argv: Vec<String>,
     /// Initial directory.
     pub cwd: String,
@@ -473,7 +473,7 @@ impl SpawnRequest {
 /// Input send request. `force` is not exposed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendRequest {
-    /// Terminal alvo.
+    /// Target terminal.
     pub terminal: TerminalRef,
     /// Full text; the Core pastes and sends Enter.
     pub text: String,
@@ -497,7 +497,7 @@ pub struct SendOutcome {
 /// Read request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRequest {
-    /// Terminal alvo.
+    /// Target terminal.
     pub terminal: TerminalRef,
     /// History lines above the screen.
     pub lines: u64,
@@ -532,7 +532,7 @@ pub struct TerminalRead {
 /// Wait request. There is no `after_turn` in the Core protocol.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitRequest {
-    /// Terminal alvo.
+    /// Target terminal.
     pub terminal: TerminalRef,
     /// Stable caller, the same one used in `send`.
     pub caller: String,
@@ -580,7 +580,7 @@ pub struct WaitOutcome {
     pub reason: String,
     /// Correlated turn.
     pub turn: u64,
-    /// Status exato no check-in.
+    /// Exact status at check-in.
     pub status: Option<String>,
     /// Exit code.
     pub exit_code: Option<i32>,
@@ -893,9 +893,9 @@ impl CancelPolicy {
 /// Cancellation result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelOutcome {
-    /// Raiz pedida.
+    /// Requested root.
     pub root: TerminalRef,
-    /// Terminais interrompidos.
+    /// Interrupted terminals.
     pub interrupted: Vec<TerminalRef>,
     /// Terminals ended by kill.
     pub killed: Vec<TerminalRef>,

@@ -211,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_tolera_campos_ausentes_e_desconhecidos() {
+    fn terminal_tolerates_missing_and_unknown_fields() {
         let value = serde_json::json!({
             "address": "t7",
             "labels": {},

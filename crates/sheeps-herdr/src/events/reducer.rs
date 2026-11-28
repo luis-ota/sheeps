@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn missed_substitui_snapshot_e_ignora_seq_antiga() {
+    fn missed_replaces_snapshot_and_ignores_old_seq() {
         let (mut cache, terminal, _) = cache_with_record();
         cache.replace_snapshot(2, 50, vec![]).unwrap();
         assert!(cache.get(&terminal).is_none());

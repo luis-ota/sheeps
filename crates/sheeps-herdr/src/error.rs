@@ -97,7 +97,7 @@ pub enum HerdrError {
     InvalidParams(String),
 
     /// Conflict of labels, turn or identity.
-    #[error("conflito: {0}")]
+    #[error("conflict: {0}")]
     Conflict(String),
 
     /// The terminal is blocked by the program.
@@ -226,7 +226,7 @@ mod tests {
         let err = HerdrError::Rpc {
             code: -32000,
             kind: "not_found".into(),
-            message: "texto livre".into(),
+            message: "free text".into(),
             hint: None,
             request_id: 2,
         };

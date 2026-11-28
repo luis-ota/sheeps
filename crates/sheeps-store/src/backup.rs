@@ -518,7 +518,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sqlite_minimo_e_explicito() {
+    fn sqlite_minimum_is_explicit() {
         assert_eq!(crate::connection::MIN_SQLITE_VERSION, "3.51.3");
     }
 }

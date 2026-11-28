@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn working_avanca_no_ritmo_e_mostra_movimento() {
+    fn working_advances_at_rhythm_and_shows_motion() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.set_context(Some(BotStatus::Working), base);
@@ -367,7 +367,7 @@ mod tests {
         assert!(frames >= SPARKLE_STEPS as usize - 1);
         assert!(animation.burst.is_none());
         // After the glow, only an occasional blink remains.
-        let deadline = animation.next_deadline().expect("piscar agendado");
+        let deadline = animation.next_deadline().expect("blink scheduled");
         assert!(deadline >= at(base, 3_000));
     }
 

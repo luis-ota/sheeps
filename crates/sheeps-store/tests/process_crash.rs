@@ -42,7 +42,7 @@ fn crash_child_holds_lock_and_commits() {
 }
 
 #[test]
-fn kill_libera_lock_preserva_commit_e_recupera_claim_expirado() {
+fn kill_releases_lock_preserves_commit_and_recovers_expired_claim() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let ready_path = directory.path().join("ready");

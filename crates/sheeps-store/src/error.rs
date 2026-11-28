@@ -56,7 +56,7 @@ pub enum StoreError {
     #[error("persistence conflict: {0}")]
     Conflict(String),
 
-    #[error("invariante violada: {0}")]
+    #[error("invariant violated: {0}")]
     InvariantViolation(String),
 
     #[error("idempotency key reused with a different request in {scope}/{key}")]
@@ -98,7 +98,7 @@ impl StoreError {
             ErrorCode::PermissionDenied | ErrorCode::ReadOnly => Self::PermissionDenied,
             ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt => Self::Corrupt,
             ErrorCode::ConstraintViolation => {
-                Self::InvariantViolation("constraint do schema violada".to_owned())
+                Self::InvariantViolation("schema constraint violated".to_owned())
             }
             _ => Self::Sqlite(format!("SQLite code {code:?}")),
         }

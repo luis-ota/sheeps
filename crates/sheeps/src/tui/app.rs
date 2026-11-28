@@ -1533,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn teclado_seleciona_e_anexa() {
+    fn keyboard_selects_and_attaches() {
         let mut app = app();
         app.select_first();
         app.execute(CommandId::NavigateDown);
@@ -1767,7 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn busca_filtra_sidebar() {
+    fn search_filters_sidebar() {
         let mut app = app();
         app.open_overlay(Overlay::Search);
         app.insert_overlay_text("pudim");
@@ -1812,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn clique_no_overlay_usa_indice_estavel() {
+    fn click_on_overlay_uses_stable_index() {
         let mut app = app();
         app.select_first();
         app.open_overlay(Overlay::Goto);

@@ -47,7 +47,7 @@ pub enum FinishReason {
 pub struct Attempt {
     /// ID do attempt.
     pub id: AttemptId,
-    /// Run dono.
+    /// Owning run.
     pub run_id: RunId,
     /// Sequential number; always 1 in the MVP.
     pub number: u8,
@@ -95,7 +95,7 @@ impl Attempt {
                     || self.finished_at.is_some()
                     || self.finish_reason.is_some()
                 {
-                    return Err(DomainError::invariant("attempt Starting inconsistente"));
+                    return Err(DomainError::invariant("attempt Starting is inconsistent"));
                 }
             }
             AttemptState::Running => {
@@ -104,7 +104,7 @@ impl Attempt {
                     || self.finished_at.is_some()
                     || self.finish_reason.is_some()
                 {
-                    return Err(DomainError::invariant("attempt Running inconsistente"));
+                    return Err(DomainError::invariant("attempt Running is inconsistent"));
                 }
             }
             AttemptState::Finished => {
@@ -113,7 +113,7 @@ impl Attempt {
                     || self.finished_at.is_none()
                     || self.finish_reason.is_none()
                 {
-                    return Err(DomainError::invariant("attempt Finished inconsistente"));
+                    return Err(DomainError::invariant("attempt Finished is inconsistent"));
                 }
             }
             AttemptState::Unknown => {
@@ -123,7 +123,7 @@ impl Attempt {
                 ) || self.finished_at.is_some()
                     || self.finish_reason.is_some()
                 {
-                    return Err(DomainError::invariant("attempt Unknown inconsistente"));
+                    return Err(DomainError::invariant("attempt Unknown is inconsistent"));
                 }
             }
         }

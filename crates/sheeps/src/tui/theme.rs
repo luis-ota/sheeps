@@ -5,7 +5,7 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
-/// Token RGB independente do backend.
+/// RGB token independent of the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -34,7 +34,7 @@ pub enum ColorLevel {
 
 impl ColorLevel {
     /// `SHEEPS_COLOR=truecolor|256|16|none` forces a level. Otherwise,
-    /// `NO_COLOR` desliga cor e `COLORTERM=truecolor|24bit` habilita RGB.
+    /// `NO_COLOR` disables color and `COLORTERM=truecolor|24bit` enables RGB.
     pub fn detect() -> Self {
         if std::env::var_os("NO_COLOR").is_some()
             || std::env::var_os("TERM").as_deref() == Some("dumb".as_ref())
@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn ansi_mapeia_cores_basicas() {
+    fn ansi_maps_basic_colors() {
         assert_eq!(indexed_to_ansi(1), Color::Red);
         assert_eq!(indexed_to_ansi(15), Color::White);
     }

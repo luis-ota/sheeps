@@ -35,9 +35,9 @@ pub enum ArtifactKind {
 pub struct Artifact {
     /// Artifact ID.
     pub id: ArtifactId,
-    /// Run produtor.
+    /// Producing run.
     pub run_id: RunId,
-    /// Attempt produtor.
+    /// Producing attempt.
     pub attempt_id: AttemptId,
     /// Type.
     pub kind: ArtifactKind,

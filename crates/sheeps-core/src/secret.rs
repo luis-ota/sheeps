@@ -32,15 +32,15 @@ mod tests {
 
     #[test]
     fn debug_does_not_leak_secret() {
-        let secret = SecretValue::new("hunter2-super-secreto");
+        let secret = SecretValue::new("hunter2-super-secret");
         let rendered = format!("{secret:?}");
-        assert!(!rendered.contains("hunter2-super-secreto"));
+        assert!(!rendered.contains("hunter2-super-secret"));
         assert!(rendered.contains("REDACTED"));
     }
 
     #[test]
-    fn exposicao_e_controlada() {
-        let secret = SecretValue::new("hunter2-super-secreto");
-        assert_eq!(secret.expose(), "hunter2-super-secreto");
+    fn exposure_is_controlled() {
+        let secret = SecretValue::new("hunter2-super-secret");
+        assert_eq!(secret.expose(), "hunter2-super-secret");
     }
 }

@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_redige_instrucoes_e_workspace() {
+    fn debug_redacts_instructions_and_workspace() {
         let rendered = format!("{:?}", bot());
         assert!(rendered.contains("REDACTED"));
         assert!(!rendered.contains("Review the code"));

@@ -44,7 +44,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn versao_sqlite_bundled_disponivel() {
+    fn bundled_sqlite_version_is_available() {
         assert!(!sqlite_bundled_version().is_empty());
     }
 

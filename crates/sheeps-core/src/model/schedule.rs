@@ -21,7 +21,7 @@ pub enum MissedPolicy {
     RunOnce,
 }
 
-/// Gatilho do schedule.
+/// Schedule trigger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum ScheduleTrigger {
@@ -111,11 +111,11 @@ pub enum ScheduleState {
 pub struct Schedule {
     /// ID do schedule.
     pub id: ScheduleId,
-    /// Bot dono.
+    /// Owning bot.
     pub bot_id: BotId,
     /// Name.
     pub name: String,
-    /// Gatilho.
+    /// Trigger.
     pub trigger: ScheduleTrigger,
     /// Run template.
     pub task_template: RunTemplate,
@@ -302,7 +302,7 @@ impl Schedule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum RunTrigger {
-    /// Comando manual.
+    /// Manual command.
     Manual,
     /// Schedule occurrence.
     Schedule {

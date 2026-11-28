@@ -73,7 +73,7 @@ pub enum DomainError {
     IdGenerationFailed,
 
     /// Violated internal invariant; the message is always static and safe.
-    #[error("invariante violada: {0}")]
+    #[error("invariant violated: {0}")]
     InvariantViolated(&'static str),
 }
 
@@ -81,7 +81,7 @@ pub enum DomainError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ConflictCode {
     /// The bot already has an active run.
-    #[error("bot ocupado")]
+    #[error("bot busy")]
     BotBusy,
     /// The same idempotency key was used with a different spec.
     #[error("idempotency key with a different spec")]

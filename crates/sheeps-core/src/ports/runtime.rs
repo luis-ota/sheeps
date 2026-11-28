@@ -40,7 +40,7 @@ impl TerminalRef {
 pub struct RuntimeLabels {
     /// Fixed marker that identifies Sheeps terminals.
     pub sheeps: bool,
-    /// Bot dono do run.
+    /// Owning bot of the run.
     pub bot_id: BotId,
     /// Run in execution.
     pub run_id: RunId,
@@ -53,9 +53,9 @@ pub struct RuntimeLabels {
 pub struct SpawnRequest {
     /// Run that owns the terminal.
     pub run_id: RunId,
-    /// Attempt dono do terminal.
+    /// Owning attempt of the terminal.
     pub attempt_id: AttemptId,
-    /// Bot dono do run.
+    /// Owning bot of the run.
     pub bot_id: BotId,
     /// Provider command and arguments.
     pub argv: Vec<String>,

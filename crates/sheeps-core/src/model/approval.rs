@@ -30,7 +30,7 @@ pub enum ActionPayload {
         remote: String,
         /// Source branch.
         branch: String,
-        /// Commit exato.
+        /// Exact commit.
         commit: String,
     },
     /// Merge between revisions.
@@ -53,7 +53,7 @@ pub enum ActionPayload {
     },
     /// Package publication.
     Publish {
-        /// Pacote.
+        /// Package.
         package: String,
         /// Version.
         version: String,
@@ -62,9 +62,9 @@ pub enum ActionPayload {
     },
     /// External send through a connector; the body is an artifact.
     Send {
-        /// Conector.
+        /// Connector.
         connector: String,
-        /// Destino.
+        /// Destination.
         destination: String,
         /// Artifact with the content.
         content_artifact: ArtifactId,
@@ -184,7 +184,7 @@ pub enum ApprovalStatus {
     ApprovedOnce,
     /// Approved for repeats of the same payload in the run.
     ApprovedRun,
-    /// Negada.
+    /// Denied.
     Denied,
     /// Expired.
     Expired,
@@ -217,13 +217,13 @@ pub enum ApprovalDecision {
 /// Input data for an approval request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequest {
-    /// Run dono.
+    /// Owning run.
     pub run_id: RunId,
-    /// Attempt solicitante.
+    /// Requesting attempt.
     pub attempt_id: AttemptId,
-    /// Bot solicitante.
+    /// Requesting bot.
     pub requested_by: BotId,
-    /// Payload exato.
+    /// Exact payload.
     pub action: ActionPayload,
     /// Short reason.
     pub reason_code: ReasonCode,
@@ -239,11 +239,11 @@ pub struct ApprovalRequest {
 pub struct Approval {
     /// Approval ID.
     pub id: ApprovalId,
-    /// Run dono.
+    /// Owning run.
     pub run_id: RunId,
-    /// Attempt solicitante.
+    /// Requesting attempt.
     pub attempt_id: AttemptId,
-    /// Bot solicitante.
+    /// Requesting bot.
     pub requested_by: BotId,
     /// Action type.
     pub action: Action,
@@ -259,7 +259,7 @@ pub struct Approval {
     pub expires_at: Timestamp,
     /// Request instant.
     pub requested_at: Timestamp,
-    /// Status atual.
+    /// Current status.
     pub status: ApprovalStatus,
     /// Human who decided.
     pub decided_by: Option<HumanId>,
@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn supersessao_preserva_auditoria() {
+    fn supersession_preserves_audit() {
         let mut value = approval(ApprovalScope::Once);
         approve(&mut value, ApprovalScope::Once, 2_000);
         let replacement = ApprovalId::from(Ulid::from_parts(1, 99));
@@ -871,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_redige_payload() {
+    fn debug_redacts_payload() {
         let rendered = format!("{:?}", payload());
         assert!(rendered.contains("REDACTED"));
         assert!(!rendered.contains("production"));

@@ -31,7 +31,7 @@ mod tests {
     }
 
     #[test]
-    fn estados_diferentes_divergem() {
+    fn different_states_diverge() {
         assert!(Reconciler.diverged(RunState::Queued, RunState::Running));
     }
 }

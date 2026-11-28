@@ -20,7 +20,7 @@ pub enum MemoryScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
-    /// Fato.
+    /// Fact.
     Fact,
     /// Decision.
     Decision,
@@ -28,7 +28,7 @@ pub enum MemoryKind {
     Preference,
     /// Lesson learned.
     Lesson,
-    /// Procedimento.
+    /// Procedure.
     Procedure,
 }
 
@@ -71,7 +71,7 @@ pub struct Memory {
     pub kind: MemoryKind,
     /// Persistent content, never recorded in events/logs.
     pub content: String,
-    /// Origem.
+    /// Origin.
     pub origin: MemoryOrigin,
     /// Confidence from 0 to 100.
     pub confidence: Confidence,
@@ -81,7 +81,7 @@ pub struct Memory {
     pub created_at: Timestamp,
     /// Last update.
     pub updated_at: Timestamp,
-    /// Arquivamento.
+    /// Archiving.
     pub archived_at: Option<Timestamp>,
 }
 
@@ -265,13 +265,13 @@ mod tests {
 
     #[test]
     fn external_is_born_unverified() {
-        let value = memory(MemoryOrigin::External, "fato externo").unwrap();
+        let value = memory(MemoryOrigin::External, "external fact").unwrap();
         assert_eq!(value.verification, Verification::Unverified);
     }
 
     #[test]
     fn verification_requires_human() {
-        let mut value = memory(MemoryOrigin::External, "fato externo").unwrap();
+        let mut value = memory(MemoryOrigin::External, "external fact").unwrap();
         let bot = BotId::from(Ulid::from_parts(1, 2));
         assert_eq!(
             value
@@ -311,8 +311,8 @@ mod tests {
     }
 
     #[test]
-    fn arquivamento_e_idempotente() {
-        let mut value = memory(MemoryOrigin::External, "fato").unwrap();
+    fn archiving_is_idempotent() {
+        let mut value = memory(MemoryOrigin::External, "fact").unwrap();
         let first = value.archive(Timestamp::from_millis(20), meta(20)).unwrap();
         assert!(first.is_some());
         assert!(

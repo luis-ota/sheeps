@@ -16,7 +16,7 @@ fn open(directory: &tempfile::TempDir) -> Store {
 }
 
 #[test]
-fn writer_e_reader_aplicam_pragmas() {
+fn writer_and_reader_apply_pragmas() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(&directory);
     let writer = store.health().unwrap();
@@ -722,7 +722,7 @@ fn outbox_claim_complete_retry_dead_e_unknown() {
 }
 
 #[test]
-fn lease_expirado_e_recuperado_e_fencing_token_cresce() {
+fn expired_lease_is_recovered_and_fencing_token_grows() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let mut store = Store::open(&path).unwrap();

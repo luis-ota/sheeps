@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn backoff_e_limitado() {
+    fn backoff_is_limited() {
         assert_eq!(exponential_backoff(1, 100, 1_000), 100);
         assert_eq!(exponential_backoff(3, 100, 1_000), 400);
         assert_eq!(exponential_backoff(20, 100, 1_000), 1_000);

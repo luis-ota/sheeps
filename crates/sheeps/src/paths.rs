@@ -1,4 +1,4 @@
-//! Caminhos nativos via `directories` (docs/engineering/foundation.md §8).
+//! Native paths via `directories` (docs/engineering/foundation.md §8).
 //! Placeholder: no file or directory is created in this phase.
 
 use std::path::PathBuf;

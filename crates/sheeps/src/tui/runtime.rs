@@ -377,7 +377,7 @@ impl RuntimePort for MockRuntime {
     }
 
     fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
-        let message = format!("\r\n\x1b[33m+ aprovado (mock): {approval_id}\x1b[0m\r\n> ");
+        let message = format!("\r\n\x1b[33m+ approved (mock): {approval_id}\x1b[0m\r\n> ");
         self.ensure_session(bot_id)?;
         if let Some(session) = self.sessions.get_mut(&bot_id) {
             session.status = TerminalStatus::Working;
@@ -387,7 +387,7 @@ impl RuntimePort for MockRuntime {
     }
 
     fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
-        let message = format!("\r\n\x1b[31mx recusado (mock): {approval_id}\x1b[0m\r\n> ");
+        let message = format!("\r\n\x1b[31mx denied (mock): {approval_id}\x1b[0m\r\n> ");
         self.ensure_session(bot_id)?;
         if let Some(session) = self.sessions.get_mut(&bot_id) {
             session.status = TerminalStatus::Blocked;

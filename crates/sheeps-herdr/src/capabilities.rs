@@ -1,7 +1,7 @@
 //! Capabilities negotiated at runtime.
 //!
 //! The `methods` list of `hello` is the authority. The version alone does not authorize
-//! chamadas opcionais.
+//! optional calls.
 
 use std::collections::BTreeSet;
 

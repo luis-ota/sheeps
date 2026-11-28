@@ -331,8 +331,8 @@ fn synthetic_snapshot(bots: usize) -> Snapshot {
     let threads = vec![
         ThreadView {
             workspace: "bench-a".into(),
-            id: "canal-a".into(),
-            name: "canal-a".into(),
+            id: "channel-a".into(),
+            name: "channel-a".into(),
             kind: ThreadKind::Channel,
             expanded: true,
             bot_ids: channel_ids[..mid].to_vec(),
@@ -340,8 +340,8 @@ fn synthetic_snapshot(bots: usize) -> Snapshot {
         },
         ThreadView {
             workspace: "bench-a".into(),
-            id: "canal-b".into(),
-            name: "canal-b".into(),
+            id: "channel-b".into(),
+            name: "channel-b".into(),
             kind: ThreadKind::Channel,
             expanded: true,
             bot_ids: channel_ids[mid..].to_vec(),

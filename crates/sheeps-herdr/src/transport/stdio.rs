@@ -109,7 +109,7 @@ impl Transport for StdioTransport {
             .as_mut()
             .ok_or_else(|| HerdrError::Transport("hc connect stdin closed".into()))?;
         let mut bytes = serde_json::to_vec(&message)
-            .map_err(|err| HerdrError::Internal(format!("serializar JSON-RPC: {err}")))?;
+            .map_err(|err| HerdrError::Internal(format!("serialize JSON-RPC: {err}")))?;
         bytes.push(b'\n');
         stdin
             .write_all(&bytes)
@@ -139,7 +139,7 @@ impl Transport for StdioTransport {
                 .map_err(|err| HerdrError::Transport(format!("hc connect read: {err}")))?;
             if read == 0 {
                 decoder.finish()?;
-                return Err(HerdrError::Transport("hc connect encerrou (EOF)".into()));
+                return Err(HerdrError::Transport("hc connect ended (EOF)".into()));
             }
             decoder.push(&chunk[..read])?;
         }

@@ -701,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_scriptado_registra_chamadas() {
+    fn scripted_runtime_records_calls() {
         let runtime = ScriptedRuntime::new();
         runtime.push_observation(RuntimeObservation::new(RuntimeStatus::Lost));
         let terminal = TerminalRef::new("term-1", None).unwrap();

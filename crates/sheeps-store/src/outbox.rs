@@ -1,4 +1,4 @@
-//! Outbox transacional at-least-once.
+//! Transactional outbox, at-least-once.
 
 use rusqlite::{Connection, OptionalExtension};
 use ulid::Ulid;

@@ -1729,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshots_cobrem_tamanhos_e_estados() {
+    fn snapshots_cover_sizes_and_states() {
         for (width, height) in [(80, 24), (120, 32), (160, 40)] {
             for status in [
                 BotStatus::Working,
@@ -1798,7 +1798,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_preserva_ansi_cursor_e_scrollback() {
+    fn terminal_preserves_ansi_cursor_and_scrollback() {
         let options = TuiOptions {
             plain: true,
             unicode: false,
@@ -1810,7 +1810,7 @@ mod tests {
         let bot_id = app.selected_bot_id.unwrap();
         let _ = app.runtime.send_input(
             bot_id,
-            b"\x1b[31mVERMELHO\x1b[0m\r\n\x1b[?1049l\x1b[2J\x1b[HALT\r\nlinha2".to_vec(),
+            b"\x1b[31mRED\x1b[0m\r\n\x1b[?1049l\x1b[2J\x1b[HALT\r\nline2".to_vec(),
         );
         app.poll_runtime();
         for _ in 0..30 {
@@ -1830,7 +1830,7 @@ mod tests {
         assert!(text.contains("new"));
     }
     #[test]
-    fn blocked_expoe_acao_e_payload_no_overlay() {
+    fn blocked_exposes_action_and_payload_in_overlay() {
         let options = TuiOptions {
             plain: true,
             unicode: false,
@@ -2193,7 +2193,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_remove_ornamentos_unicode() {
+    fn plain_removes_unicode_ornaments() {
         let options = TuiOptions {
             plain: true,
             unicode: false,
@@ -2225,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn paineis_e_overlays_usam_bordas_retas() {
+    fn panels_and_overlays_use_square_borders() {
         for unicode in [false, true] {
             let options = TuiOptions {
                 plain: !unicode,
@@ -2326,7 +2326,7 @@ mod tests {
     }
 
     #[test]
-    fn divisor_ajusta_largura_e_republica_hit_area() {
+    fn divider_adjusts_width_and_republishes_hit_area() {
         fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
             MouseEvent {
                 kind,
@@ -2342,7 +2342,7 @@ mod tests {
             .areas()
             .iter()
             .find(|area| area.target == HitTarget::SidebarDivider)
-            .expect("divisor publicado")
+            .expect("divider published")
             .rect;
         assert_eq!(divider.x, app.sidebar_width - 1);
         let row = divider.y + 1;
@@ -2370,7 +2370,7 @@ mod tests {
             .areas()
             .iter()
             .find(|area| area.target == HitTarget::SidebarDivider)
-            .expect("divisor republicado")
+            .expect("divider republished")
             .rect;
         assert_eq!(moved.x, 35);
 

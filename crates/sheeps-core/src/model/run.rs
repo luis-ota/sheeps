@@ -89,7 +89,7 @@ pub struct FailureInfo {
 pub struct NewRun {
     /// Idempotency key unique per bot.
     pub idempotency_key: IdempotencyKey,
-    /// Gatilho.
+    /// Trigger.
     pub trigger: RunTrigger,
     /// Task.
     pub task: String,
@@ -113,7 +113,7 @@ pub enum RuntimeDisposition {
 pub struct ActionNeed {
     /// Attempt that requested the action, when known.
     pub attempt_id: Option<AttemptId>,
-    /// Payload exato.
+    /// Exact payload.
     pub payload: crate::model::approval::ActionPayload,
 }
 
@@ -123,11 +123,11 @@ pub struct ActionNeed {
 pub struct Run {
     /// Run ID.
     pub id: RunId,
-    /// Bot dono.
+    /// Owning bot.
     pub bot_id: BotId,
     /// Idempotency key.
     pub idempotency_key: IdempotencyKey,
-    /// Gatilho.
+    /// Trigger.
     pub trigger: RunTrigger,
     /// Frozen task.
     pub task: String,
@@ -141,7 +141,7 @@ pub struct Run {
     pub state: RunState,
     /// Last active state before `Unknown`.
     pub state_before_unknown: Option<RunState>,
-    /// Attempt atual.
+    /// Current attempt.
     pub current_attempt_id: Option<AttemptId>,
     /// Pending approval; only exists in `WaitingApproval`.
     pub pending_approval_id: Option<ApprovalId>,
@@ -263,10 +263,14 @@ impl Run {
             return Err(DomainError::invariant("invalid spec_hash"));
         }
         if self.state_before_unknown.is_some() != (self.state == RunState::Unknown) {
-            return Err(DomainError::invariant("unknown state is inconsistent"));
+            return Err(DomainError::invariant(
+                "run in `Unknown` state is inconsistent",
+            ));
         }
         if self.pending_approval_id.is_some() != (self.state == RunState::WaitingApproval) {
-            return Err(DomainError::invariant("pending_approval_id inconsistente"));
+            return Err(DomainError::invariant(
+                "pending_approval_id is inconsistent",
+            ));
         }
         if self.state.is_terminal() {
             if self.finished_at.is_none() {
@@ -895,7 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_done_e_exit_zero_vao_para_needs_review() {
+    fn idle_done_and_exit_zero_go_to_needs_review() {
         for status in [
             RuntimeStatus::Done,
             RuntimeStatus::Idle,

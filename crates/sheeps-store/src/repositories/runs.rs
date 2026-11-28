@@ -421,7 +421,7 @@ fn start_attempt_tx(
     let expected = run
         .attempt_count
         .checked_add(1)
-        .ok_or_else(|| StoreError::InvalidValue("attempt_count estourou".to_owned()))?;
+        .ok_or_else(|| StoreError::InvalidValue("attempt_count overflowed".to_owned()))?;
     if command.attempt_no != expected {
         return Err(StoreError::Conflict(
             "attempt_no is not the run's next one".to_owned(),

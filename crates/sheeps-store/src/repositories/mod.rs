@@ -46,7 +46,7 @@ pub(crate) fn parse_run_id(raw: &str) -> Result<RunId, StoreError> {
 }
 
 pub(crate) fn parse_ulid(raw: &str) -> Result<ulid::Ulid, StoreError> {
-    validate_ulid(raw, "id persistido")?;
+    validate_ulid(raw, "persisted id")?;
     ulid::Ulid::from_string(raw).map_err(|_| StoreError::Corrupt)
 }
 

@@ -60,7 +60,7 @@ fn future_schema_is_rejected_by_the_library() {
 }
 
 #[test]
-fn quick_check_e_foreign_key_check_estao_disponiveis() {
+fn quick_check_and_foreign_key_check_are_available() {
     let mut connection = Connection::open_in_memory().unwrap();
     migrations().to_latest(&mut connection).unwrap();
     let quick: String = connection
@@ -75,7 +75,7 @@ fn quick_check_e_foreign_key_check_estao_disponiveis() {
 }
 
 #[test]
-fn fts5_e_episodios_estao_no_schema() {
+fn fts5_and_episodes_are_in_schema() {
     let mut connection = Connection::open_in_memory().unwrap();
     migrations().to_latest(&mut connection).unwrap();
     let indexed: i64 = connection

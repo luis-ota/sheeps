@@ -51,7 +51,7 @@ fn insert_lease(
     }
     if lease.fencing_token == 0 || lease.fencing_token > i64::MAX as u64 {
         return Err(StoreError::InvalidValue(
-            "fencing_token fora do intervalo".to_owned(),
+            "fencing_token out of range".to_owned(),
         ));
     }
     validate_text(&lease.resource_type, "resource_type", 128)?;

@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn mouse_sgr_usa_coordenadas_relativas() {
+    fn mouse_sgr_uses_relative_coordinates() {
         let event = mouse(MouseEventKind::Down(MouseButton::Left), 12, 8);
         assert_eq!(mouse_to_bytes(event, Position::new(10, 5)), b"\x1b[<0;3;4M");
     }
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_encaminha_esc_e_q() {
+    fn attach_forwards_esc_and_q() {
         assert_eq!(
             key_to_bytes(key(crossterm::event::KeyCode::Esc)),
             Some(vec![0x1b])

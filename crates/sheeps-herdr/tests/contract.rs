@@ -25,7 +25,7 @@ fn fixture_path(name: &str) -> PathBuf {
 }
 
 fn fixture_lines(name: &str) -> Vec<Value> {
-    let raw = std::fs::read_to_string(fixture_path(name)).expect("fixture JSONL existe");
+    let raw = std::fs::read_to_string(fixture_path(name)).expect("JSONL fixture exists");
     raw.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| serde_json::from_str(line).expect("fixture contains valid JSONL"))
@@ -280,8 +280,8 @@ async fn offline_contract_negotiates_hello_machines_spawn_get_list_send_read_wai
 }
 
 #[test]
-fn fixtures_openrpc_fixam_versao_e_metodos_obrigatorios() {
-    let hc = std::fs::read_to_string(fixture_path("hc.openrpc.json")).expect("schema atual");
+fn openrpc_fixtures_pin_version_and_required_methods() {
+    let hc = std::fs::read_to_string(fixture_path("hc.openrpc.json")).expect("current schema");
     let released =
         std::fs::read_to_string(fixture_path("released.openrpc.json")).expect("schema released");
     assert_eq!(
@@ -352,7 +352,7 @@ fn event_fixtures_feed_the_reducer_without_losing_events() {
 
     let created = cache
         .get(&TerminalRef::local("core-contract", "t7"))
-        .expect("created entrou no cache");
+        .expect("created entered the cache");
     assert_eq!(
         created.status.as_ref().unwrap().state,
         TerminalStatus::Blocked

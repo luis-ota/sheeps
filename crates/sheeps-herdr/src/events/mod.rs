@@ -204,7 +204,7 @@ impl EventSubscription {
         tokio::select! {
             biased;
             event = self.events.recv() => {
-                event.ok_or_else(|| HerdrError::Transport("subscriber encerrou".into()))
+                event.ok_or_else(|| HerdrError::Transport("subscriber ended".into()))
             }
             signal = self.signals.recv() => {
                 match signal {
@@ -215,7 +215,7 @@ impl EventSubscription {
                     Some(StreamSignal::Disconnected { error }) => {
                         Ok(EventUpdate::Disconnected { error })
                     }
-                    None => Err(HerdrError::Transport("subscriber encerrou".into())),
+                    None => Err(HerdrError::Transport("subscriber ended".into())),
                 }
             }
         }

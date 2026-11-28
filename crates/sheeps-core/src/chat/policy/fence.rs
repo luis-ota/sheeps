@@ -145,8 +145,8 @@ fn argv_path(token: &str) -> Option<&str> {
     if token.is_empty() || token == "-" || token.contains("://") {
         return None;
     }
-    // Key=value operands (`of=/fora`, `--output=/fora`) carry the path in the
-    // value. Inspecting the literal token would treat `of=/fora` as a harmless
+    // Key=value operands (`of=/outside`, `--output=/outside`) carry the path in the
+    // value. Inspecting the literal token would treat `of=/outside` as a harmless
     // file name inside the fence; inspecting the value catches the real write.
     let candidate = token.split_once('=').map_or(token, |(_, value)| value);
     looks_like_path(candidate).then_some(candidate)

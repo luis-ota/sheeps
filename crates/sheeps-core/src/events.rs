@@ -103,9 +103,9 @@ pub enum EventKind {
     RunStateChanged,
     /// Run accepted by a human.
     RunAccepted,
-    /// Attempt iniciou.
+    /// Attempt started.
     AttemptStarted,
-    /// Attempt terminou.
+    /// Attempt ended.
     AttemptFinished,
     /// Approval requested.
     ApprovalRequested,
@@ -171,19 +171,19 @@ pub enum EventPayload {
     },
     /// Human acceptance, separate from technical completion.
     RunAccepted {
-        /// Run aceito.
+        /// Run accepted.
         run_id: RunId,
         /// Human who accepted.
         accepted_by: HumanId,
     },
-    /// Attempt iniciou.
+    /// Attempt started.
     AttemptStarted {
         /// Attempt started.
         attempt_id: AttemptId,
         /// Attempt number.
         number: u8,
     },
-    /// Attempt terminou.
+    /// Attempt ended.
     AttemptFinished {
         /// Attempt ended.
         attempt_id: AttemptId,
@@ -215,9 +215,9 @@ pub enum EventPayload {
         approval_id: ApprovalId,
         /// Human who decided.
         decided_by: HumanId,
-        /// Status resultante.
+        /// Resulting status.
         status: crate::model::approval::ApprovalStatus,
-        /// Justificativa curta.
+        /// Short justification.
         decision_reason: ReasonCode,
     },
     /// Approved payload was consumed.
@@ -245,7 +245,7 @@ pub enum EventPayload {
     ArtifactRecorded {
         /// Artifact recorded.
         artifact_id: ArtifactId,
-        /// Attempt produtor.
+        /// Producing attempt.
         attempt_id: AttemptId,
         /// Artifact type.
         kind: ArtifactKind,
