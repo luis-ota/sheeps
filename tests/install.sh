@@ -1,7 +1,8 @@
 #!/bin/sh
 # Offline tests for install.sh. A curl shim serves fixture files, so no test
 # touches the network. A tar shim logs every call, which proves that nothing is
-# extracted before the checksum has been verified.
+# extracted before the checksum has been verified. Terminal tests run the
+# installer on a pseudo-terminal with script(1).
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -13,6 +14,18 @@ bin=$work/bin
 mkdir -p "$bin" "$work/home"
 export HOME="$work/home" REAL_TAR="$real_tar" TAR_LOG="$work/tar.log"
 : > "$TAR_LOG"
+
+# A copy of the installer under a unique path, so the leftover-process check
+# matches only the processes of this test run.
+inst=$work/inst
+mkdir -p "$inst"
+cp "$root/install.sh" "$inst/install.sh"
+
+# Wrapper that records the installer's pid, then replaces itself with it. The
+# single quotes are deliberate: $$ and $1 must expand inside the wrapper.
+wrap=$work/wrap.sh
+# shellcheck disable=SC2016
+printf '%s\n' '#!/bin/sh' 'echo $$ > "$1"' 'shift' 'exec sh "$@"' > "$wrap"
 
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$1"; }
@@ -33,6 +46,9 @@ EOF
 
 # curl shim: enforces the HTTPS flags, rejects unknown URLs, and serves the
 # fixture named after the URL path (404 when the fixture is absent).
+# TEST_SLOW=N: the archive arrives in two parts, N seconds apart.
+# TEST_HANG=1: the archive download blocks until it is killed; its pid is
+# written to $FIXTURES/curl.pid.
 cat > "$bin/curl" <<'EOF'
 #!/bin/sh
 set -eu
@@ -58,6 +74,21 @@ case "$url" in
   *) echo "curl shim: unexpected URL $url" >&2; exit 96 ;;
 esac
 [ -f "$FIXTURES/$key" ] || exit 22
+case $key in
+  dl_sheeps-*)
+    if [ -n "${TEST_HANG:-}" ]; then
+      echo $$ > "$FIXTURES/curl.pid"
+      : > "$FIXTURES/started"
+      exec sleep 60
+    fi
+    if [ -n "${TEST_SLOW:-}" ]; then
+      size=$(wc -c < "$FIXTURES/$key" | tr -d ' ')
+      head -c $((size / 2)) "$FIXTURES/$key" > "$out"
+      : > "$FIXTURES/started"
+      sleep "$TEST_SLOW"
+    fi
+    ;;
+esac
 cp "$FIXTURES/$key" "$out"
 EOF
 chmod +x "$bin/uname" "$bin/tar" "$bin/curl"
@@ -65,9 +96,19 @@ chmod +x "$bin/uname" "$bin/tar" "$bin/curl"
 PATH=$bin:$PATH
 export PATH
 
+esc=$(printf '\033')
+
 # release TAG DRAFT PRERELEASE: release metadata as the GitHub API returns it.
 release() {
   printf '{"tag_name":"%s","draft":%s,"prerelease":%s,"name":"fixture"}\n' "$1" "$2" "$3"
+}
+
+# release_sized TAG DRAFT PRERELEASE FILE: the same, with the archive's size in
+# assets, as the real API reports it.
+release_sized() {
+  size=$(wc -c < "$4" | tr -d ' ')
+  printf '{"tag_name":"%s","draft":%s,"prerelease":%s,"name":"fixture","assets":[{"name":"%s","size":%s}]}\n' \
+    "$1" "$2" "$3" "$ARCHIVE" "$size"
 }
 
 # new_case NAME: a directory with a valid stable v1.2.3 release.
@@ -79,7 +120,7 @@ new_case() {
   "$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps
   hash=$(sha256sum "$CASE/dl_$ARCHIVE" | cut -d' ' -f1)
   printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
-  release v1.2.3 false false > "$CASE/api_latest"
+  release_sized v1.2.3 false false "$CASE/dl_$ARCHIVE" > "$CASE/api_latest"
   cp "$CASE/api_latest" "$CASE/api_tags_v1.2.3"
   : > "$TAR_LOG"
 }
@@ -107,6 +148,59 @@ expect_fail() {
   fi
   grep -Fq -- "$message" "$work/err" || { cat "$work/err" >&2; fail "$name: wrong error, wanted: $message"; }
   pass "$name"
+}
+
+# tty_install OUT [NAME=VALUE ...] -- [ARGS...]: runs the installer copy on a
+# pseudo-terminal against the current CASE. The environment is cleared first,
+# so NO_COLOR, CI and the others come only from the arguments given here.
+tty_install() {
+  out=$1; shift
+  extra=
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do extra="$extra $1"; shift; done
+  [ "$#" -eq 0 ] || shift
+  cmd="env -i PATH=$PATH HOME=$HOME TERM=xterm-256color LANG=C.UTF-8 REAL_TAR=$REAL_TAR TAR_LOG=$TAR_LOG FIXTURES=$CASE SHEEPS_INSTALL_DIR=$CASE/dest$extra sh $inst/install.sh $*"
+  script -qfec "$cmd" /dev/null > "$out" 2>&1
+}
+
+# has_text FILE TEXT: FILE contains TEXT.
+has_text() { grep -Fq -- "$2" "$1"; }
+
+# has_escape FILE: FILE contains at least one escape byte.
+has_escape() { grep -Fq -- "$esc" "$1"; }
+
+# cursor_hidden FILE: the cursor was hidden at some point.
+cursor_hidden() { has_text "$1" "${esc}[?25l"; }
+
+# cursor_restored FILE: the last cursor-hide is followed by a cursor-show.
+cursor_restored() {
+  awk 'index($0, "\033[?25l") { l = NR } index($0, "\033[?25h") { h = NR } END { exit !(h > 0 && h >= l) }' "$1"
+}
+
+# restored_after FILE TEXT: the cursor is shown on or after the last line with TEXT.
+restored_after() {
+  awk -v t="$2" 'index($0, "\033[?25h") { h = NR } index($0, t) { x = NR } END { exit !(h > 0 && x > 0 && h >= x) }' "$1"
+}
+
+# result_after_animation FILE TEXT: every animation line comes before the first
+# line with TEXT, and the area was cleared on that line or before it.
+result_after_animation() {
+  awk -v t="$2" '
+    index($0, "\033[2K") { f = NR }
+    index($0, "\033[J") { c = NR }
+    index($0, t) && !x { x = NR }
+    END { exit !(x > 0 && (f == 0 || f < x) && c > 0 && c <= x) }' "$1"
+}
+
+# no_frame_after_restore FILE: no animation line is drawn after the last cursor-show.
+no_frame_after_restore() {
+  awk 'index($0, "\033[?25h") { h = NR } index($0, "\033[2K") { f = NR } END { exit !(f == 0 || f < h) }' "$1"
+}
+
+# leftovers: processes still running from this test's installer copy.
+leftovers() {
+  ps -eo args= | while IFS= read -r line; do
+    case $line in *"$inst/install.sh"*) printf '%s\n' "$line" ;; esac
+  done
 }
 
 # Each helper below rebuilds the fixture so a case cannot leak into the next.
@@ -191,6 +285,10 @@ case_no_home() {
   new_case nohome
   env -u HOME -u SHEEPS_INSTALL_DIR FIXTURES="$CASE" sh "$root/install.sh"
 }
+case_plain() { new_case plain; run_install; }
+case_no_animation_flag() { new_case noanimflag; run_install --no-animation; }
+case_quiet_flag() { new_case quietflag; run_install --quiet; }
+case_bad_flag() { new_case badflag; run_install --bogus; }
 
 # Happy paths: install, explicit tag, idempotent reinstall.
 expect_ok 'installs the latest stable release' case_latest
@@ -233,5 +331,119 @@ printf 'tampered' >> "$CASE/dl_$ARCHIVE"
 expect_fail 'failed install keeps the previous binary' 'checksum mismatch' run_install
 [ "$(cat "$CASE/dest/sheeps")" = 'previous version' ] || fail 'previous binary was modified'
 pass 'previous binary is untouched after a failed install'
+
+# ---- output modes -----------------------------------------------------------
+
+expect_fail 'refuses an unknown flag' 'usage: install.sh' case_bad_flag
+
+expect_ok 'plain output (pipes, redirects) has no escape codes' case_plain
+has_escape "$work/err" && fail 'plain stderr has escape codes'
+has_escape "$work/out" && fail 'plain stdout has escape codes'
+has_text "$work/err" 'downloading archive' || fail 'plain output lacks step lines'
+pass 'plain output shows step lines without escape codes'
+
+expect_ok '--no-animation is accepted and prints no escape codes' case_no_animation_flag
+has_escape "$work/err" && fail '--no-animation stderr has escape codes'
+pass '--no-animation prints plain output'
+
+expect_ok '--quiet is accepted and prints only the result' case_quiet_flag
+has_text "$work/err" 'downloading' && fail '--quiet printed step lines'
+has_text "$work/out" 'Installed v1.2.3' || fail '--quiet hid the result'
+pass '--quiet prints only the result'
+
+# ---- terminal: animation on, and off in every case that must be off ---------
+
+new_case tty_on
+tty_install "$work/tty_on.out" --
+has_text "$work/tty_on.out" 'Installed' || fail 'interactive install did not finish'
+cmp -s "$CASE/src/sheeps" "$CASE/dest/sheeps" || fail 'interactive install produced a different binary'
+cursor_hidden "$work/tty_on.out" || fail 'interactive run never drew the animation'
+cursor_restored "$work/tty_on.out" || fail 'cursor not restored on success'
+result_after_animation "$work/tty_on.out" 'Installed' || fail 'result printed before the animation cleared'
+restored_after "$work/tty_on.out" 'Installed' || fail 'cursor not restored before the result'
+no_frame_after_restore "$work/tty_on.out" || fail 'animation drew after the cursor was restored'
+has_text "$work/tty_on.out" 'fetching release metadata' || fail 'animation shows no phase text'
+[ -z "$(leftovers)" ] || { leftovers >&2; fail 'animation left a process behind'; }
+pass 'interactive install animates, clears its area and restores the cursor'
+
+for off in 'NO_COLOR=1' 'CI=1' 'SHEEPS_NO_ANIMATION=1' 'TERM=dumb' 'COLUMNS=40' 'NO_COLOR='; do
+  new_case "tty_off_$(printf '%s' "$off" | tr -c 'A-Za-z0-9' _)"
+  tty_install "$work/off.out" "$off" --
+  if cursor_hidden "$work/off.out"; then
+    fail "animation not disabled by $off"
+  fi
+  has_text "$work/off.out" 'Installed' || fail "install failed with $off"
+  pass "animation is off with $off"
+done
+
+new_case tty_flag
+tty_install "$work/flag.out" -- --no-animation
+if cursor_hidden "$work/flag.out"; then fail '--no-animation did not disable the animation'; fi
+has_text "$work/flag.out" 'Installed' || fail '--no-animation install failed on a terminal'
+pass '--no-animation disables the animation on a terminal'
+
+# ---- terminal: ETA and animation content, with a slow archive ---------------
+
+new_case tty_eta_known
+tty_install "$work/known.out" TEST_SLOW=2 --
+has_text "$work/known.out" 'Installed' || fail 'slow install did not finish'
+grep -Eq 'eta [0-9]+' "$work/known.out" || fail 'known size shows no measured ETA'
+has_text "$work/known.out" ' of ' || fail 'known size shows no total'
+has_text "$work/known.out" 'tui: sheep faces' || fail 'animation shows no feature card'
+has_text "$work/known.out" '██▀▀▀▀██' || fail 'animation does not draw the sheep face'
+result_after_animation "$work/known.out" 'Installed' || fail 'slow install: result printed before the animation cleared'
+no_frame_after_restore "$work/known.out" || fail 'slow install: frame after cursor restore'
+[ -z "$(leftovers)" ] || { leftovers >&2; fail 'slow install left a process behind'; }
+pass 'known archive size gives a measured ETA and the real sheep art'
+
+new_case tty_eta_unknown
+release v1.2.3 false false > "$CASE/api_latest"
+tty_install "$work/unknown.out" TEST_SLOW=2 --
+has_text "$work/unknown.out" 'Installed' || fail 'unknown-size install did not finish'
+grep -Eq 'eta [0-9]+' "$work/unknown.out" && fail 'unknown size shows a fake ETA'
+has_text "$work/unknown.out" 'eta unknown' || fail 'unknown size does not say the ETA is unknown'
+has_text "$work/unknown.out" ' so far' || fail 'unknown size shows no byte count'
+pass 'unknown archive size shows bytes and speed, with no ETA number'
+
+new_case tty_ascii
+tty_install "$work/ascii.out" LANG=C TEST_SLOW=2 --
+has_text "$work/ascii.out" 'Installed' || fail 'ASCII install did not finish'
+has_text "$work/ascii.out" '[oooooo]' || has_text "$work/ascii.out" '[o]  [o]' || fail 'ASCII fallback draws no plain sheep'
+if has_text "$work/ascii.out" '██'; then fail 'ASCII fallback drew unicode art'; fi
+pass 'a non-UTF-8 locale uses the ASCII sheep and bars'
+
+# ---- terminal: errors and signals restore the cursor and leave nothing behind
+
+new_case tty_error
+rm -f "$CASE/api_latest"
+if tty_install "$work/error.out" --; then fail 'an error on a terminal was accepted'; fi
+has_text "$work/error.out" 'error: no published release found' || fail 'terminal error message missing'
+cursor_restored "$work/error.out" || fail 'cursor not restored after an error'
+result_after_animation "$work/error.out" 'error:' || fail 'error printed before the animation cleared'
+no_frame_after_restore "$work/error.out" || fail 'frame drawn after an error'
+[ -z "$(leftovers)" ] || { leftovers >&2; fail 'error path left a process behind'; }
+pass 'an error on a terminal clears the animation, restores the cursor and leaves no process'
+
+new_case tty_term
+pidfile=$CASE/installer.pid
+cmd="env -i PATH=$PATH HOME=$HOME TERM=xterm-256color LANG=C.UTF-8 REAL_TAR=$REAL_TAR TAR_LOG=$TAR_LOG FIXTURES=$CASE SHEEPS_INSTALL_DIR=$CASE/dest TEST_HANG=1 sh $wrap $pidfile $inst/install.sh"
+script -qfec "$cmd" /dev/null > "$work/term.out" 2>&1 &
+script_pid=$!
+i=0
+while [ ! -f "$CASE/started" ] && [ "$i" -lt 30 ]; do sleep 1; i=$((i + 1)); done
+[ -f "$CASE/started" ] || fail 'the slow download never started'
+kill -TERM "$(cat "$pidfile")"
+i=0
+while kill -0 "$script_pid" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
+if kill -0 "$script_pid" 2>/dev/null; then
+  kill -KILL "$script_pid" 2>/dev/null || :
+  fail 'installer did not stop on SIGTERM'
+fi
+wait "$script_pid" 2>/dev/null || :
+cursor_restored "$work/term.out" || fail 'cursor not restored after SIGTERM'
+[ -f "$CASE/curl.pid" ] || fail 'the download pid was never recorded'
+if kill -0 "$(cat "$CASE/curl.pid")" 2>/dev/null; then fail 'curl was left running after SIGTERM'; fi
+[ -z "$(leftovers)" ] || { leftovers >&2; fail 'SIGTERM left a process behind'; }
+pass 'SIGTERM stops the animation and download, restores the cursor and leaves no process'
 
 echo 'Installer fixture tests passed.'

@@ -10,6 +10,9 @@ in its research and scaffold phase; proposals are not shipped features.
 - Workspace quality checks for GitHub Actions, pending validation on instabox.
 - A draft-only Linux x86_64 release workflow and checksum-verifying installer,
   both pending qualification; no release or supported binary is claimed yet.
+- An installer animation on interactive terminals: download progress with
+  bytes, speed and ETA, and feature cards with their real status. `--quiet`
+  turns it off.
 
 ### Changed
 
