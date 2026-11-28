@@ -9,6 +9,7 @@ pub mod account_model;
 pub mod accounting;
 pub mod backup;
 pub mod chat_model;
+pub mod chat_traffic;
 pub mod connection;
 pub mod domain_port;
 pub mod error;
