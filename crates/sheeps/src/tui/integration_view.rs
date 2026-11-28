@@ -2,7 +2,9 @@
 //!
 //! Every row is a hit area with the same `OverlayEntry` index the keyboard uses,
 //! so mouse and keyboard reach the same entries. Text is lowercase and every
-//! state carries its badge text; color is never the only signal.
+//! state carries its badge text; color is never the only signal. The confirmation
+//! buttons sit on the last two rows of the body, away from the rows of the
+//! screen underneath, and the run button is never the first focus.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -12,7 +14,7 @@ use ratatui::widgets::{Paragraph, Widget};
 
 use super::App;
 use super::input::{HitArea, HitLayer, HitTarget};
-use super::integration_screen::{Pending, Row, View};
+use super::integration_screen::{Pending, Row, Slot, View};
 use super::theme::Palette;
 use crate::integrations::{Action, Report, State};
 
@@ -22,7 +24,7 @@ pub(super) fn draw(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<H
     }
     let palette = app.palette;
     let unicode = app.options.unicode;
-    let reports = app.integrations.reports.clone();
+    let slots = app.integrations.slots().to_vec();
     let view = app.integrations.view();
     let pending = app.integrations.pending();
     let message = app.integrations.message().map(str::to_owned);
@@ -32,7 +34,7 @@ pub(super) fn draw(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<H
     };
     let count = match (pending, view) {
         (Some(_), _) => 2,
-        (None, View::List) => reports.len(),
+        (None, View::List) => slots.len(),
         (None, View::Detail(_)) => rows.len(),
     };
     app.overlay_entries = count;
@@ -51,9 +53,9 @@ pub(super) fn draw(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<H
         targets: &mut app.overlay_hit_targets,
     };
     match (pending, view) {
-        (Some(pending), _) => canvas.confirm(body, &reports, pending),
-        (None, View::List) => canvas.list(body, &reports),
-        (None, View::Detail(index)) => canvas.detail(body, &reports, index, &rows),
+        (Some(pending), _) => canvas.confirm(body, &slots, pending),
+        (None, View::List) => canvas.list(body, &slots),
+        (None, View::Detail(index)) => canvas.detail(body, &slots, index, &rows),
     }
     if let Some(message) = message {
         canvas.text(
@@ -119,7 +121,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn list(&mut self, body: Rect, reports: &[Report]) {
+    fn list(&mut self, body: Rect, slots: &[Slot]) {
         let header = format!(
             "owner grants {} tokens stay in each cli",
             if self.unicode { "·" } else { "-" }
@@ -129,7 +131,7 @@ impl Canvas<'_> {
             &clip(&header, body.width as usize),
             self.palette.muted(),
         );
-        for (index, report) in reports.iter().enumerate() {
+        for (index, slot) in slots.iter().enumerate() {
             let y = body.y + 2 + index as u16;
             if y >= body.bottom() {
                 break;
@@ -138,17 +140,26 @@ impl Canvas<'_> {
             let selected = index == self.selected;
             let marker = self.marker(selected);
             let base = self.row_style(selected, self.palette.panel());
-            let badge = Style::new()
-                .fg(badge_color(self.palette, report.state))
-                .add_modifier(badge_modifier(report.state));
-            let line = Line::from(vec![
-                Span::styled(format!(" {marker} {:<12} ", report.name), base),
-                Span::styled(
-                    format!("{:<15}", report.state.label()),
-                    self.row_style(selected, badge),
+            let (label, summary, color, modifier) = match &slot.report {
+                Some(report) => (
+                    report.state.label(),
+                    report.summary.clone(),
+                    badge_color(self.palette, report.state),
+                    badge_modifier(report.state),
                 ),
+                None => (
+                    "checking...",
+                    String::new(),
+                    self.palette.muted,
+                    Modifier::empty(),
+                ),
+            };
+            let badge = Style::new().fg(color).add_modifier(modifier);
+            let line = Line::from(vec![
+                Span::styled(format!(" {marker} {:<12} ", slot.name), base),
+                Span::styled(format!("{label:<15}"), self.row_style(selected, badge)),
                 Span::styled(
-                    clip(&report.summary, body.width.saturating_sub(34) as usize),
+                    clip(&summary, body.width.saturating_sub(34) as usize),
                     self.row_style(selected, self.palette.muted()),
                 ),
             ]);
@@ -159,23 +170,37 @@ impl Canvas<'_> {
         }
     }
 
-    fn detail(&mut self, body: Rect, reports: &[Report], index: usize, rows: &[Row]) {
-        let Some(report) = reports.get(index) else {
+    fn detail(&mut self, body: Rect, slots: &[Slot], index: usize, rows: &[Row]) {
+        let Some(slot) = slots.get(index) else {
             return;
         };
-        let badge = Style::new()
-            .fg(badge_color(self.palette, report.state))
-            .add_modifier(badge_modifier(report.state));
+        let (label, color, modifier, summary) = match &slot.report {
+            Some(report) => (
+                report.state.label(),
+                badge_color(self.palette, report.state),
+                badge_modifier(report.state),
+                report.summary.clone(),
+            ),
+            None => (
+                "checking...",
+                self.palette.muted,
+                Modifier::empty(),
+                String::new(),
+            ),
+        };
         self.text_line(
             Rect::new(body.x, body.y, body.width, 1),
             Line::from(vec![
-                Span::styled(format!("{} ", report.name), self.palette.panel()),
-                Span::styled(report.state.label().to_owned(), badge),
+                Span::styled(format!("{} ", slot.name), self.palette.panel()),
+                Span::styled(
+                    label.to_owned(),
+                    Style::new().fg(color).add_modifier(modifier),
+                ),
             ]),
         );
         self.text(
             Rect::new(body.x, body.y + 1, body.width, 1),
-            &clip(&report.summary, body.width as usize),
+            &clip(&summary, body.width as usize),
             self.palette.muted(),
         );
         let rows_top = body.y + 3;
@@ -192,37 +217,38 @@ impl Canvas<'_> {
             self.entry(rect, row_index);
         }
         let details_top = rows_top + rows.len() as u16 + 1;
-        for (offset, line) in report.details.iter().enumerate() {
-            let y = details_top + offset as u16;
-            if y >= body.bottom() {
-                break;
+        if let Some(report) = &slot.report {
+            for (offset, line) in report.details.iter().enumerate() {
+                let y = details_top + offset as u16;
+                if y >= body.bottom() {
+                    break;
+                }
+                self.text(
+                    Rect::new(body.x, y, body.width, 1),
+                    &clip(line, body.width as usize),
+                    self.palette.muted(),
+                );
             }
-            self.text(
-                Rect::new(body.x, y, body.width, 1),
-                &clip(line, body.width as usize),
-                self.palette.muted(),
-            );
         }
     }
 
-    fn confirm(&mut self, body: Rect, reports: &[Report], pending: Pending) {
-        let Some(report) = reports.get(pending.index) else {
+    fn confirm(&mut self, body: Rect, slots: &[Slot], pending: Pending) {
+        let Some(slot) = slots.get(pending.index) else {
             return;
         };
+        let report: Option<&Report> = slot.report.as_ref();
         let (question, detail) = match pending.action {
             Action::Install => (
                 "install",
                 report
-                    .install
-                    .as_ref()
+                    .and_then(|report| report.install.as_ref())
                     .map(|command| command.display())
                     .unwrap_or_default(),
             ),
             Action::Reauthenticate => (
                 "reauthenticate",
                 report
-                    .login
-                    .as_ref()
+                    .and_then(|report| report.login.as_ref())
                     .map(|command| command.display())
                     .unwrap_or_default(),
             ),
@@ -230,38 +256,53 @@ impl Canvas<'_> {
                 "activate",
                 format!(
                     "grant {} to sheeps; each use still passes the gates",
-                    report.name
+                    slot.name
                 ),
             ),
         };
         self.text(
             Rect::new(body.x, body.y, body.width, 1),
             &clip(
-                &format!("confirm: {question} {}", report.name),
+                &format!("confirm: {question} {}", slot.name),
                 body.width as usize,
             ),
             Style::new()
                 .fg(self.palette.honey)
                 .add_modifier(Modifier::BOLD),
         );
-        self.text(
-            Rect::new(body.x, body.y + 1, body.width, 1),
-            &clip(&format!("  $ {detail}"), body.width as usize),
-            self.palette.panel(),
-        );
+        // The exact command is wrapped, never clipped: the owner reads all of it.
+        let command_lines = wrap(&format!("  $ {detail}"), body.width as usize, 4);
+        for (offset, line) in command_lines.iter().enumerate() {
+            self.text(
+                Rect::new(body.x, body.y + 1 + offset as u16, body.width, 1),
+                line,
+                self.palette.panel(),
+            );
+        }
         let note = match pending.action {
             Action::Activate => "activation only records your permission; nothing runs now",
             _ => "runs in this terminal; every prompt, password and login is yours",
         };
         self.text(
-            Rect::new(body.x, body.y + 2, body.width, 1),
+            Rect::new(
+                body.x,
+                body.y + 1 + command_lines.len() as u16,
+                body.width,
+                1,
+            ),
             &clip(note, body.width as usize),
             self.palette.muted(),
         );
-        for (index, label) in [(0, "run"), (1, "cancel")] {
-            let y = body.y + 4 + index as u16;
-            if y >= body.bottom() {
-                break;
+        // Run sits above cancel, on the last rows of the body. Entry 0 is run and
+        // entry 1 is cancel; the default focus is cancel (set by the app).
+        let bottom = body.bottom();
+        let rows = [
+            (0usize, "run", bottom.saturating_sub(2)),
+            (1, "cancel", bottom.saturating_sub(1)),
+        ];
+        for (index, label, y) in rows {
+            if y < body.y + 3 {
+                continue;
             }
             let rect = Rect::new(body.x, y, body.width, 1);
             let selected = index == self.selected;
@@ -293,6 +334,25 @@ fn badge_modifier(state: State) -> Modifier {
         State::Active | State::NeedsAuth | State::Error => Modifier::BOLD,
         State::Inactive | State::NotInstalled => Modifier::empty(),
     }
+}
+
+/// Splits `text` into rows of `width` characters, at most `max_lines` of them.
+/// When the text does not fit, the last row ends with `...`, so the cut is
+/// visible rather than silent.
+fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
+    let width = width.max(1);
+    let chars: Vec<char> = text.chars().collect();
+    let mut lines: Vec<String> = chars
+        .chunks(width)
+        .map(|chunk| chunk.iter().collect())
+        .collect();
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            *last = clip(&format!("{last}..."), width);
+        }
+    }
+    lines
 }
 
 /// Clips to `width` characters, with `...` when it had to cut.

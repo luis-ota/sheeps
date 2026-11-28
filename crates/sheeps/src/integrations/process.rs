@@ -1,26 +1,58 @@
 //! Process execution for integrations.
 //!
-//! Probes run a vendor CLI with a cleared environment (PATH and HOME only), no
-//! stdin, a deadline and a byte cap. Their output is data: it is parsed into a
-//! fixed answer and never shown raw or interpreted. Foreground commands (install
-//! and login) inherit the terminal, so every prompt is the owner's to answer.
+//! Every program sheeps runs is a [`Trusted`] executable: validated and pinned by
+//! descriptor through `pin_executable`, then run as `/proc/self/fd/N`. The path
+//! is only a label for the owner; the inode that was validated is the one that
+//! executes, even if the path is replaced later.
+//!
+//! Probes run in their own process group with an allowlisted environment, no
+//! stdin, a deadline and a byte cap. Their output is data, parsed into a count,
+//! a boolean or a fixed phrase. Foreground commands (install and login) inherit
+//! the terminal, so every prompt is the owner's to answer.
 
+use std::ffi::OsString;
+use std::fmt;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Stdio};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::accounts::{PinnedExecutable, pin_executable};
 
-/// Largest stdout a login or auth probe may return.
+/// Largest stdout an auth probe may return.
 pub const PROBE_LIMIT: usize = 1024 * 1024;
 /// Largest stdout a version probe may return.
 pub const VERSION_LIMIT: usize = 4 * 1024;
 /// Deadline for an auth probe.
-pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const AUTH_TIMEOUT: Duration = Duration::from_secs(4);
 /// Deadline for a version probe.
-pub const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Variables a probe may see. Nothing that carries a token is listed; the CLIs
+/// find their own credential stores through these locations.
+pub const PROBE_VARS: [&str; 15] = [
+    "HOME",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "GH_CONFIG_DIR",
+    "CLOUDSDK_CONFIG",
+    "RCLONE_CONFIG",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+];
+
+/// Extra variables for foreground commands: the terminal and the locale, so
+/// prompts render, plus the owner's user name.
+const INSTALL_VARS: [&str; 6] = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM"];
 
 /// Why a probe produced no usable answer. Fixed text, never tool output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,27 +86,78 @@ pub struct Output {
     pub stdout: Vec<u8>,
 }
 
+/// An executable that passed `pin_executable`. Cloning shares the same pinned
+/// descriptor. Equality compares the label path only.
+#[derive(Clone)]
+pub struct Trusted {
+    handle: Arc<PinnedExecutable>,
+    path: PathBuf,
+}
+
+impl Trusted {
+    /// The label the owner sees: the canonical path that was validated.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// A command that executes the pinned descriptor, not the path.
+    fn command(&self) -> std::process::Command {
+        self.handle.command()
+    }
+}
+
+impl PartialEq for Trusted {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for Trusted {}
+
+impl fmt::Debug for Trusted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Trusted({})", self.path.display())
+    }
+}
+
 /// Result of looking for a vendor CLI on PATH.
 pub enum Found {
     /// No candidate exists on a trusted PATH directory.
     Missing,
-    /// A candidate exists but fails the trust checks. Fixed reason.
+    /// A candidate exists but no trusted target was found. Fixed reason.
     Refused(&'static str),
-    /// A trusted executable, pinned by descriptor, and its absolute path.
-    Trusted(PinnedExecutable, PathBuf),
+    /// A trusted executable.
+    Trusted(Trusted),
 }
 
-/// Looks `name` up in PATH through the trust checks.
+/// Fixed reason when pinning is not available on this platform.
+const PIN_REFUSAL: &str = if cfg!(target_os = "linux") {
+    "owner or permissions refused, or no trusted target"
+} else {
+    "pinned executables are supported on linux only"
+};
+
+/// PATH with only absolute, non-empty entries, in the same order.
+pub fn safe_path() -> OsString {
+    let raw = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in std::env::split_paths(&raw) {
+        if dir.is_absolute() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// Looks `name` up in the sanitized PATH.
 pub fn find_on_path(name: &str) -> Found {
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
-    find_in(dirs, name)
+    find_in(std::env::split_paths(&safe_path()), name)
 }
 
-/// Looks `name` up in `dirs`, in order. Symlinks are refused, and every
-/// candidate must pass [`pin_executable`], which checks each ancestor and the
-/// file itself for owner and group/other write permission.
+/// Looks `name` up in `dirs`, in order. A symlink is followed to its target,
+/// and the target must pass [`pin_executable`]: every ancestor and the file are
+/// checked for owner and group/other write permission. Relative entries are
+/// ignored. The first trusted candidate wins.
 pub fn find_in(dirs: impl IntoIterator<Item = PathBuf>, name: &str) -> Found {
     let mut refusal = None;
     for dir in dirs {
@@ -82,24 +165,65 @@ pub fn find_in(dirs: impl IntoIterator<Item = PathBuf>, name: &str) -> Found {
             continue;
         }
         let candidate = dir.join(name);
-        match std::fs::symlink_metadata(&candidate) {
-            Err(_) => {}
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                refusal = Some("symbolic links are refused");
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            continue;
+        }
+        match pin_executable(&candidate) {
+            Ok(handle) => {
+                let path = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                return Found::Trusted(Trusted {
+                    handle: Arc::new(handle),
+                    path,
+                });
             }
-            Ok(_) => match pin_executable(&candidate) {
-                Ok(pinned) => return Found::Trusted(pinned, candidate),
-                Err(_) => refusal = Some("owner or permissions refused"),
-            },
+            Err(_) => refusal = Some(PIN_REFUSAL),
         }
     }
     refusal.map_or(Found::Missing, Found::Refused)
 }
 
-/// Runs a pinned CLI with a cleared environment and returns its exit code and
-/// at most `limit` bytes of stdout. Stderr is discarded, never shown.
+/// The trusted executable, when `found` holds one.
+pub fn trusted_or_none(found: Found) -> Option<Trusted> {
+    match found {
+        Found::Trusted(trusted) => Some(trusted),
+        Found::Missing | Found::Refused(_) => None,
+    }
+}
+
+fn allowed_env(names: &[&str]) -> Vec<(OsString, OsString)> {
+    names
+        .iter()
+        .filter_map(|name| {
+            std::env::var_os(*name)
+                .filter(|value| !value.is_empty())
+                .map(|value| (OsString::from(*name), value))
+        })
+        .collect()
+}
+
+/// The environment of a probe: allowlist, a safe PATH, no color, no terminal.
+fn probe_env() -> Vec<(OsString, OsString)> {
+    let mut env = allowed_env(&PROBE_VARS);
+    env.push((OsString::from("PATH"), safe_path()));
+    env.push((OsString::from("NO_COLOR"), OsString::from("1")));
+    env.push((OsString::from("TERM"), OsString::from("dumb")));
+    env
+}
+
+/// The environment of a foreground command: the probe allowlist plus the
+/// terminal and locale variables that prompts need.
+fn foreground_env() -> Vec<(OsString, OsString)> {
+    let mut env = allowed_env(&PROBE_VARS);
+    env.extend(allowed_env(&INSTALL_VARS));
+    env.push((OsString::from("PATH"), safe_path()));
+    env
+}
+
+/// Runs a trusted CLI with the probe environment and returns its exit code and
+/// at most `limit` bytes of stdout. The probe runs in its own process group,
+/// which is killed as a whole on timeout or overflow. Stderr is discarded.
 pub fn probe(
-    binary: &PinnedExecutable,
+    binary: &Trusted,
     args: &[&str],
     limit: usize,
     timeout: Duration,
@@ -108,13 +232,11 @@ pub fn probe(
     command
         .args(args)
         .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
-        .env("NO_COLOR", "1")
-        .env("TERM", "dumb")
+        .envs(probe_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .process_group(0);
     let mut child = command.spawn().map_err(|_| ProbeFailure::Start)?;
     let Some(stdout) = child.stdout.take() else {
         finish(&mut child);
@@ -164,52 +286,64 @@ pub fn probe(
     }
 }
 
+/// Kills the child's whole process group, then the child itself, and reaps it.
 fn finish(child: &mut Child) {
+    let group = rustix::process::Pid::from_child(child);
+    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// A foreground command the owner confirmed. It inherits stdin, stdout and
-/// stderr, so sudo and login prompts appear here and are answered by the owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A foreground command the owner confirmed. It always runs the pinned
+/// executable, never a name resolved again at run time.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExternalCommand {
-    pub program: String,
-    pub args: Vec<String>,
+    program: Trusted,
+    args: Vec<String>,
 }
 
 impl ExternalCommand {
-    /// Builds a command from a fixed argv. `None` when the argv is empty.
-    pub fn from_argv(argv: &[&str]) -> Option<Self> {
-        let (program, args) = argv.split_first()?;
-        Some(Self {
-            program: (*program).to_owned(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        })
+    /// Builds a command for a validated program and fixed arguments.
+    pub fn new(program: Trusted, args: Vec<String>) -> Self {
+        Self { program, args }
     }
 
-    /// Runs `program` at an absolute path that was already validated.
-    pub fn at(path: &Path, args: &[&str]) -> Self {
-        Self {
-            program: path.display().to_string(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        }
-    }
-
-    /// The command line as the owner reads it before confirming.
+    /// The command line as the owner reads it before confirming. Arguments with
+    /// spaces or shell characters are single-quoted, so the line is exact.
     pub fn display(&self) -> String {
-        std::iter::once(self.program.as_str())
-            .chain(self.args.iter().map(String::as_str))
+        std::iter::once(quote(&self.program.path().display().to_string()))
+            .chain(self.args.iter().map(|arg| quote(arg)))
             .collect::<Vec<_>>()
             .join(" ")
     }
 
-    /// Runs the command in the foreground and returns its exit code, when it
-    /// has one.
+    /// Runs the command in the foreground with the foreground environment, and
+    /// returns its exit code when it has one. The terminal is shared, so Ctrl+C
+    /// reaches the command; the caller decides what sheeps does meanwhile.
     pub fn run(&self) -> Result<Option<i32>, String> {
-        let status = Command::new(&self.program)
+        let status = self
+            .program
+            .command()
             .args(&self.args)
+            .env_clear()
+            .envs(foreground_env())
             .status()
-            .map_err(|error| format!("could not start {}: {error}", self.program))?;
+            .map_err(|error| {
+                format!("could not start {}: {error}", self.program.path().display())
+            })?;
         Ok(status.code())
+    }
+}
+
+/// Single-quotes text that is not a plain word, so the displayed line is exact.
+fn quote(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=@%+,".contains(ch));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
     }
 }

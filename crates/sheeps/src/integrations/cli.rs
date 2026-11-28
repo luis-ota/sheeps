@@ -7,7 +7,7 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use sheeps_core::integrations::IntegrationsConfig;
 
-use super::{Action, Report, State, is_known, probe_all, store};
+use super::{Report, State, is_known, probe_all, probe_one, store};
 
 /// `sheeps integrations` arguments.
 #[derive(Debug, Args)]
@@ -71,13 +71,13 @@ pub fn run(command: IntegrationsCommand) -> Result<(), IntegrationError> {
         IntegrationAction::List { json } => {
             let reports = probe_all(&load_integrations()?);
             if json {
-                print_json(
-                    json!({"integrations": reports.iter().map(report_json).collect::<Vec<_>>()}),
-                );
+                print_json(json!({
+                    "integrations": reports.iter().map(report_json).collect::<Vec<_>>(),
+                }));
             } else {
                 for report in &reports {
                     println!(
-                        "{:<14} {:<14} {}",
+                        "{:<14} {:<15} {}",
                         report.name,
                         report.state.label(),
                         crate::sanitize::text(&report.summary)
@@ -167,10 +167,7 @@ fn report_for_id(id: &str) -> Result<Report, IntegrationError> {
             format!("unknown integration {id}"),
         ));
     }
-    probe_all(&load_integrations()?)
-        .into_iter()
-        .find(|report| report.id == id)
-        .ok_or_else(|| IntegrationError::new(2, format!("unknown integration {id}")))
+    Ok(probe_one(id, &load_integrations()?))
 }
 
 fn print_text(report: &Report) {
@@ -178,6 +175,12 @@ fn print_text(report: &Report) {
     println!("{}", crate::sanitize::text(&report.summary));
     for line in &report.details {
         println!("{}", crate::sanitize::text(line));
+    }
+    if let Some(command) = &report.install {
+        println!("install command: {}", command.display());
+    }
+    if let Some(command) = &report.login {
+        println!("login command: {}", command.display());
     }
     let actions: Vec<&str> = report.actions.iter().map(|action| action.label()).collect();
     println!("actions: {}", actions.join(", "));
@@ -188,11 +191,15 @@ fn report_json(report: &Report) -> Value {
         "id": report.id,
         "name": report.name,
         "state": report.state.label(),
-        "summary": report.summary,
-        "details": report.details,
-        "actions": report.actions.iter().map(|action: &Action| action.label()).collect::<Vec<_>>(),
-        "install": report.install.as_ref().map(|command| command.display()),
-        "login": report.login.as_ref().map(|command| command.display()),
+        "summary": crate::sanitize::text(&report.summary),
+        "details": report
+            .details
+            .iter()
+            .map(|line| crate::sanitize::text(line))
+            .collect::<Vec<_>>(),
+        "actions": report.actions.iter().map(|action| action.label()).collect::<Vec<_>>(),
+        "install": report.install.as_ref().map(|command| crate::sanitize::text(&command.display())),
+        "login": report.login.as_ref().map(|command| crate::sanitize::text(&command.display())),
         "docs": report.docs,
     })
 }

@@ -5,9 +5,15 @@
 //! not parse, is a symlink, or is not owned by this user is never overwritten.
 //! Grants are refused until onboarding has finished, so they never create a
 //! config that onboarding would mistake for a finished one.
+//!
+//! Every grant change is a read-modify-write under an exclusive lock on
+//! `config.toml.lock`, so two sheeps processes cannot lose each other's update.
 
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use fs2::FileExt;
 use sheeps_core::config::SheepsConfig;
 use sheeps_core::integrations::{Grant, IntegrationsConfig};
 use sheeps_core::time::Timestamp;
@@ -57,28 +63,53 @@ pub fn save(path: Option<&Path>, integrations: IntegrationsConfig) -> Result<(),
     write_atomic(path, &contents, true).map_err(|error| error.to_string())
 }
 
+/// Runs `action` while holding an exclusive lock on `<config>.lock`. The lock
+/// file is created `0600` and never followed as a symlink.
+fn with_lock<T>(path: &Path, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let lock_path = path.with_extension("toml.lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&lock_path)
+        .map_err(|_| "config lock unavailable".to_owned())?;
+    file.lock_exclusive()
+        .map_err(|_| "config lock unavailable".to_owned())?;
+    let result = action();
+    let _ = FileExt::unlock(&file);
+    result
+}
+
 /// Records the owner's permission for `id`, scoped to the flock's workspace.
 ///
 /// This writes a grant only. Nothing in sheeps runs the integration from it;
 /// each use by a sheep still passes through the action gates.
 pub fn activate(path: Option<&Path>, id: &str) -> Result<(), String> {
-    let config = load(path)?;
-    let grant = Grant {
-        active: true,
-        workspace: config
-            .workspace
-            .as_ref()
-            .map(|workspace| workspace.id.clone()),
-        activated_at: Some(Timestamp::from_millis(now_millis())),
-        activated_by: Some("owner".to_owned()),
-    };
-    save(path, config.integrations.with_grant(id, Some(grant)))
+    let path = path.ok_or_else(|| "config directory unavailable".to_owned())?;
+    with_lock(path, || {
+        let config = load(Some(path))?;
+        let grant = Grant {
+            active: true,
+            workspace: config
+                .workspace
+                .as_ref()
+                .map(|workspace| workspace.id.clone()),
+            activated_at: Some(Timestamp::from_millis(now_millis())),
+            activated_by: Some("owner".to_owned()),
+        };
+        save(Some(path), config.integrations.with_grant(id, Some(grant)))
+    })
 }
 
 /// Removes the owner's permission for `id`.
 pub fn deactivate(path: Option<&Path>, id: &str) -> Result<(), String> {
-    let config = load(path)?;
-    save(path, config.integrations.with_grant(id, None))
+    let path = path.ok_or_else(|| "config directory unavailable".to_owned())?;
+    with_lock(path, || {
+        let config = load(Some(path))?;
+        save(Some(path), config.integrations.with_grant(id, None))
+    })
 }
 
 /// Current time in unix milliseconds, for the activation record.

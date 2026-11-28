@@ -240,6 +240,9 @@ fn run_loop<B: Backend>(
                 app.handle_event(event, Instant::now());
             }
         }
+        if app.take_drain_input() {
+            discard_queued_input()?;
+        }
         if let Some(command) = app.take_external() {
             run_external(&mut terminal, &mut app, &command)?;
         }
@@ -254,12 +257,14 @@ fn run_external<B: Backend>(
     app: &mut App,
     command: &crate::integrations::ExternalCommand,
 ) -> Result<(), String> {
+    let guard = InterruptGuard::install();
     release_terminal()?;
     println!(
         "sheeps · running: {}",
         crate::sanitize::text(&command.display())
     );
     let outcome = command.run();
+    drop(guard);
     println!("press enter to return to sheeps");
     let mut line = String::new();
     let _ = io::stdin().read_line(&mut line);
@@ -267,6 +272,42 @@ fn run_external<B: Backend>(
     let _ = terminal.clear();
     app.finish_external(outcome);
     app.needs_redraw = true;
+    Ok(())
+}
+
+/// Keeps Ctrl+C and Ctrl+\ from ending sheeps while a confirmed command runs.
+/// The signals still reach the command, which shares this terminal's process
+/// group; sheeps only stops dying with it. The listeners are registered with
+/// tokio, so the handler is installed without `unsafe`. Without a runtime there
+/// is no listener, and the caller's terminal behavior is unchanged.
+struct InterruptGuard {
+    _listeners: Vec<tokio::signal::unix::Signal>,
+}
+
+impl InterruptGuard {
+    fn install() -> Self {
+        use tokio::signal::unix::{SignalKind, signal};
+        if tokio::runtime::Handle::try_current().is_err() {
+            return Self {
+                _listeners: Vec::new(),
+            };
+        }
+        let listeners = [SignalKind::interrupt(), SignalKind::quit()]
+            .into_iter()
+            .filter_map(|kind| signal(kind).ok())
+            .collect();
+        Self {
+            _listeners: listeners,
+        }
+    }
+}
+
+/// Drops input queued before a list or a confirmation appeared, so a key
+/// pressed during the check cannot answer the confirmation.
+fn discard_queued_input() -> Result<(), String> {
+    while event::poll(Duration::ZERO).map_err(|error| format!("poll: {error}"))? {
+        let _ = event::read().map_err(|error| format!("evento: {error}"))?;
+    }
     Ok(())
 }
 

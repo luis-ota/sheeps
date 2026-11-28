@@ -45,12 +45,49 @@ pub fn gcloud_active(bytes: &[u8]) -> Result<usize, &'static str> {
     }
 }
 
-/// The `authenticated` flag of `stripe whoami --json`.
-pub fn stripe_authenticated(bytes: &[u8]) -> Result<bool, &'static str> {
-    json(bytes)?
+/// What `stripe whoami --json` says about the login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripeStatus {
+    /// The `authenticated` flag.
+    pub authenticated: bool,
+    /// Some available key has an `expires_at` at or before `now`.
+    pub expired: bool,
+}
+
+/// Reads `stripe whoami --json`. Each key object may carry `available` and
+/// `expires_at`. `expires_at` is unix seconds, or null or absent for keys that
+/// do not expire. Any other format is refused rather than guessed, because a
+/// wrong guess would say "signed in" for an expired key.
+pub fn stripe_status(bytes: &[u8], now_secs: u64) -> Result<StripeStatus, &'static str> {
+    let value = json(bytes)?;
+    let authenticated = value
         .get("authenticated")
         .and_then(Value::as_bool)
-        .ok_or(UNEXPECTED)
+        .ok_or(UNEXPECTED)?;
+    let mut expired = false;
+    for key in ["test_mode_key", "live_mode_key"] {
+        let Some(key_value) = value.get(key) else {
+            continue;
+        };
+        let available = key_value
+            .get("available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        match key_value.get("expires_at") {
+            None | Some(Value::Null) => {}
+            Some(Value::Number(number)) => {
+                let at = number.as_u64().ok_or(UNEXPECTED)?;
+                if available && at <= now_secs {
+                    expired = true;
+                }
+            }
+            Some(_) => return Err("stripe key expiry has an unrecognized format"),
+        }
+    }
+    Ok(StripeStatus {
+        authenticated,
+        expired,
+    })
 }
 
 /// Number of valid remote names in `rclone listremotes`, one `name:` per line.

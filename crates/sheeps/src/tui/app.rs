@@ -160,8 +160,8 @@ impl App {
             overlay: Overlay::None,
             overlay_before_attach: None,
             integrations: super::integration_screen::Screen::new(
-                crate::integrations::probe_all,
-                crate::integrations::store::config_file(),
+                super::integration_screen::default_probe(),
+                super::integration_screen::default_config_file(),
             ),
             external: None,
             selected_bot_id,
@@ -579,6 +579,9 @@ impl App {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        if self.integrations.poll() {
+            self.needs_redraw = true;
+        }
         self.handle_event(InputEvent::Tick, now);
         let status = self.selected_bot().map(|bot| bot.status);
         self.animation.set_context(status, now);
@@ -1315,7 +1318,7 @@ impl App {
             }
             KeyCode::Char('n') if confirming => self.integrations_back(),
             KeyCode::Char('r') if !confirming => {
-                self.integrations.refresh();
+                self.integrations.refresh_all();
                 self.sync_integrations();
             }
             _ => {}
@@ -1338,14 +1341,25 @@ impl App {
     /// Runs the selected entry of the integrations overlay, keyboard or mouse.
     fn activate_integrations(&mut self) {
         let before = self.integrations.view();
+        let was_pending = self.integrations.pending().is_some();
         let command = self.integrations.activate(self.overlay_selected);
         if self.integrations.view() != before {
             self.overlay_selected = 0;
+        }
+        // A confirmation opens with focus on cancel, so enter never runs it.
+        if !was_pending && self.integrations.pending().is_some() {
+            self.overlay_selected = 1;
         }
         self.sync_integrations();
         if command.is_some() {
             self.external = command;
         }
+    }
+
+    /// Whether the event loop must discard queued input now (a list or a
+    /// confirmation just appeared).
+    pub fn take_drain_input(&mut self) -> bool {
+        self.integrations.take_drain()
     }
 
     fn current_row(&self) -> Option<ui::SidebarRow> {
