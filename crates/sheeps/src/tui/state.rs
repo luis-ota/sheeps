@@ -208,6 +208,7 @@ pub enum Overlay {
     Quit,
     Settings,
     About,
+    Integrations,
     /// Full-screen pasture view of the flock (see `canvas`).
     Canvas,
 }

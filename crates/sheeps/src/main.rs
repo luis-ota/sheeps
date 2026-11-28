@@ -7,6 +7,7 @@
 mod accounts;
 mod chat;
 mod cli;
+mod integrations;
 mod onboarding;
 mod paths;
 mod sanitize;
@@ -181,6 +182,23 @@ async fn main() -> ExitCode {
                 Err(error) => {
                     eprintln!(
                         "🐑 account thread failed: {}",
+                        crate::sanitize::text(&error.to_string())
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some(Command::Integrations(command)) => {
+            let run = tokio::task::spawn_blocking(move || integrations::cli::run(command)).await;
+            match run {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&error.message));
+                    ExitCode::from(error.code)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "🐑 integration thread failed: {}",
                         crate::sanitize::text(&error.to_string())
                     );
                     ExitCode::from(2)

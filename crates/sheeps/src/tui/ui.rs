@@ -1068,6 +1068,7 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
                 Overlay::Approval => 14.min(area.height.saturating_sub(2)),
                 Overlay::Quit => 10.min(area.height.saturating_sub(2)),
                 Overlay::Settings | Overlay::About => 11.min(area.height.saturating_sub(2)),
+                Overlay::Integrations => 22.min(area.height.saturating_sub(2)),
                 _ => 18.min(area.height.saturating_sub(2)),
             };
             Rect::new(
@@ -1096,6 +1097,7 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::Quit => ("quit sheeps?", p.honey),
         Overlay::Settings => ("settings", p.lavender),
         Overlay::About => ("about", p.lavender),
+        Overlay::Integrations => ("integrations", p.mint),
         Overlay::Canvas => ("canvas", p.mint),
         Overlay::None => ("", p.mint),
     };
@@ -1127,6 +1129,7 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::Quit => draw_quit(app, inner, buf, hits),
         Overlay::Settings => draw_settings(app, inner, buf, hits),
         Overlay::About => draw_about(app, inner, buf, hits),
+        Overlay::Integrations => super::integration_view::draw(app, inner, buf, hits),
         Overlay::Canvas => {}
         Overlay::None => {}
     }
@@ -2149,6 +2152,7 @@ mod tests {
                     Overlay::Quit,
                     Overlay::Settings,
                     Overlay::About,
+                    Overlay::Integrations,
                 ] {
                     if overlay == Overlay::None {
                         app.close_overlay();

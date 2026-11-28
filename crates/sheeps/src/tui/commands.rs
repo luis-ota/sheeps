@@ -18,6 +18,7 @@ pub enum CommandId {
     AppMenu,
     DetachTui,
     Settings,
+    Integrations,
     Reload,
     About,
     ToggleSidebar,
@@ -60,7 +61,7 @@ pub struct Command {
     pub context: CommandContext,
 }
 
-pub const COMMANDS: [Command; 36] = [
+pub const COMMANDS: [Command; 37] = [
     Command {
         id: CommandId::NavigateDown,
         category: "navigation",
@@ -157,6 +158,13 @@ pub const COMMANDS: [Command; 36] = [
         category: "interface",
         label: "settings",
         shortcut: "{leader} ,",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Integrations,
+        category: "interface",
+        label: "integrations",
+        shortcut: "{leader} i",
         context: CommandContext::Global,
     },
     Command {
@@ -316,10 +324,11 @@ pub const COMMANDS: [Command; 36] = [
 ];
 
 /// Visible top menu, in presentation order. Detach is the primary action.
-pub const APP_MENU_COMMANDS: [CommandId; 7] = [
+pub const APP_MENU_COMMANDS: [CommandId; 8] = [
     CommandId::DetachTui,
     CommandId::Quit,
     CommandId::Settings,
+    CommandId::Integrations,
     CommandId::Reload,
     CommandId::Help,
     CommandId::About,
@@ -406,6 +415,7 @@ pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
         KeyCode::Char('q') => Some(CommandId::Quit),
         KeyCode::Char('d') => Some(CommandId::DetachTui),
         KeyCode::Char(',') => Some(CommandId::Settings),
+        KeyCode::Char('i') => Some(CommandId::Integrations),
         KeyCode::Char('r') => Some(CommandId::Reload),
         KeyCode::Char('a') => Some(CommandId::About),
         _ => None,

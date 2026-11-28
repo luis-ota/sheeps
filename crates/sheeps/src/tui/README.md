@@ -63,6 +63,10 @@ actions:
   `leader ,`.
 - `reload` re-reads the runtime snapshot without restarting agents or
   terminals. `leader r`.
+- `integrations` lists the official third-party CLIs (instabox, stripe, gh,
+  rclone, gcloud) with their state; install and login run only after a
+  confirmation, and activation only records the owner's permission. See
+  [integrations](../../../../docs/product/integrations.md).
 - `help` and `about`.
 - `leader a` opens about.
 

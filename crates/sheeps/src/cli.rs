@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::accounts::{AccountsCommand, PoolsCommand};
+use crate::integrations::cli::IntegrationsCommand;
 
 /// Control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
@@ -64,6 +65,8 @@ pub enum Command {
     Accounts(AccountsCommand),
     /// inspect account pools and coordinated capacity waits
     Pools(PoolsCommand),
+    /// list, show and grant the owner's official third-party CLIs
+    Integrations(IntegrationsCommand),
     /// open the interactive TUI (the default when no subcommand is given)
     Tui {
         /// plain text: disables color, animation and unicode ornaments

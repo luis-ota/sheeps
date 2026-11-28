@@ -12,6 +12,7 @@ mod render;
 mod runtime;
 
 pub use cli::{AccountAction, AccountsCommand, PoolAction, PoolsCommand, WaitAction};
+pub(crate) use codex::{PinnedExecutable, pin_executable_resolved};
 pub use error::AccountCliError;
 
 use std::io::IsTerminal;

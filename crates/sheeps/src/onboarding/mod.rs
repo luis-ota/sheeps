@@ -10,7 +10,7 @@ mod detect;
 mod project;
 mod prompt;
 pub(crate) mod screen;
-mod write;
+pub(crate) mod write;
 
 use std::fs;
 use std::io::{self, IsTerminal, Write};
