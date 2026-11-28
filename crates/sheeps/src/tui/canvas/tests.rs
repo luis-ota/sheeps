@@ -421,6 +421,41 @@ fn ascii_frames_keep_animation_and_pulses_in_ascii() {
 }
 
 #[test]
+fn ascii_plain_message_pulse_uses_a_star_particle() {
+    let snapshot = fixture(6);
+    let mut state = CanvasState::new(Instant::now());
+    state.open(&snapshot, None);
+    let start = Instant::now();
+    state.push_message(
+        MessageEvent {
+            from: Endpoint::Foreman,
+            to: Endpoint::Sheep(snapshot.bots[1].id),
+            gate: false,
+        },
+        start,
+    );
+    let buffer = paint(
+        &mut state,
+        &snapshot,
+        false,
+        start + Duration::from_millis(450),
+        Rect::new(0, 0, 100, 40),
+    );
+    for cell in buffer.content() {
+        assert!(
+            cell.symbol().is_ascii(),
+            "non-ASCII symbol: {:?}",
+            cell.symbol()
+        );
+    }
+    assert!(
+        contains_symbol(&buffer, "*"),
+        "plain pulse particle in ASCII"
+    );
+    assert!(!contains_symbol(&buffer, "●"), "no unicode dot in ASCII");
+}
+
+#[test]
 fn reduced_motion_renders_still_and_schedules_no_frames() {
     let snapshot = fixture(6);
     let mut app = app_with(snapshot.clone(), Vec::new(), options(true, false));

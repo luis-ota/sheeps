@@ -10,13 +10,13 @@ use clap::{Parser, Subcommand};
 use crate::accounts::{AccountsCommand, PoolsCommand};
 use crate::integrations::cli::IntegrationsCommand;
 
-/// Control plane in the terminal for teams of autonomous agents.
+/// control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
 #[command(
     name = "sheeps",
     version,
     about = "control plane in the terminal for teams of autonomous agents",
-    long_about = "Control plane in the terminal for teams of autonomous agents.\n\nRun without a subcommand to open the interactive TUI, the same as `sheeps tui`. On the very first run it opens the dedicated first-run screen instead."
+    long_about = "control plane in the terminal for teams of autonomous agents.\n\nrun without a subcommand to open the interactive TUI, the same as `sheeps tui`. on the very first run it opens the dedicated first-run screen instead."
 )]
 pub struct Cli {
     /// skip the cinematic TUI entry screen
@@ -26,7 +26,7 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
-/// CLI subcommands.
+/// cli subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// detects the most-used local engine and creates the read-only bento config
@@ -191,7 +191,7 @@ mod tests {
             "tui",
             "chat",
             "bench",
-            "Run without a subcommand",
+            "run without a subcommand",
             "the default when no subcommand",
         ] {
             assert!(help.contains(expected), "help misses {expected}: {help}");
@@ -200,5 +200,41 @@ mod tests {
         let error = Cli::try_parse_from(["sheeps", "--help"]).expect_err("--help exits early");
         assert_eq!(error.kind(), ErrorKind::DisplayHelp);
         assert!(error.to_string().contains("tui"));
+    }
+
+    /// Every about, long_about and argument help we define starts lowercase.
+    /// clap's own `help`/`version` texts are excluded: they are not ours.
+    #[test]
+    fn every_help_text_starts_lowercase() {
+        fn assert_lowercase(label: &str, text: &str) {
+            if let Some(first) = text.chars().next() {
+                assert!(!first.is_uppercase(), "{label} starts uppercase: {text}");
+            }
+        }
+
+        fn check(command: &clap::Command, path: &str) {
+            let about = [command.get_about(), command.get_long_about()];
+            for text in about.into_iter().flatten() {
+                assert_lowercase(path, &text.to_string());
+            }
+            for arg in command.get_arguments() {
+                if matches!(arg.get_long(), Some("help" | "version")) {
+                    continue;
+                }
+                let label = format!("{path} --{}", arg.get_long().unwrap_or("arg"));
+                let help = [arg.get_help(), arg.get_long_help()];
+                for text in help.into_iter().flatten() {
+                    assert_lowercase(&label, &text.to_string());
+                }
+            }
+            for sub in command.get_subcommands() {
+                if sub.get_name() == "help" {
+                    continue;
+                }
+                check(sub, &format!("{path} {}", sub.get_name()));
+            }
+        }
+
+        check(&Cli::command(), "sheeps");
     }
 }

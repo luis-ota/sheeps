@@ -705,4 +705,5 @@ async fn eu_region_uses_eu_path_and_refuses_wrong_processing_region() {
 }
 
 mod accounting;
+mod search_fallback;
 mod web;

@@ -16,7 +16,7 @@ pub struct IntegrationsCommand {
     pub action: IntegrationAction,
 }
 
-/// Integration subcommands.
+/// integration subcommands.
 #[derive(Debug, Subcommand)]
 pub enum IntegrationAction {
     /// lists integrations with their state
