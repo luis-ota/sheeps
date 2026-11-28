@@ -250,7 +250,7 @@ pub struct TerminalRecord {
     pub status_ms: Option<u64>,
     /// `exact` or `inexact` after a Core crash.
     pub screen: String,
-    ///argv initial.
+    /// Initial argv.
     pub argv: Vec<String>,
     /// Initial directory.
     pub cwd: String,
