@@ -554,8 +554,10 @@ The gateway is connected to this contract. It is injected by
    charged. Only a call whose attempts were all documented no-charge refusals
    (400, 401, 402, 403, 429) releases the reservation. A timeout, 5xx, transport
    error, unreadable success or undocumented status keeps the reserved estimate,
-   and so does a later refusal in the same call (retries never clear the flag). A degraded success that followed an unknown first attempt
-   settles its actual cost plus that estimate.
+   and so does a later refusal in the same call (retries never clear the flag).
+   An undocumented status (`E_SEARCH_UNDOCUMENTED`) never starts a lite retry or
+   a stale-cache fallback. A degraded success that followed an unknown first
+   attempt settles its actual cost plus that estimate.
 4. `settle` records the actual cost on the reservation's original UTC day.
 5. `web.*` debits the per-minute request window, page counts and crawl jobs
    through the same contract, one atomic operation per gate.

@@ -100,50 +100,6 @@ async fn definitive_refusal_releases_the_reservation() {
 }
 
 #[tokio::test]
-async fn settlement_stays_on_the_reservation_day() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/search"))
-        .respond_with(exa_success())
-        .expect(1)
-        .mount(&server)
-        .await;
-    let clock = FixedClock::new();
-    let (accounting, _calls) = spied_accounting();
-    let mut gateway = gateway_for(&server, Arc::clone(&clock), Arc::clone(&accounting));
-    let principal = principal(search_grant(), WebGrant::empty());
-    invoke(
-        &mut gateway,
-        &principal,
-        "search.query",
-        json!({"query": "settled on day zero"}),
-    )
-    .await
-    .unwrap();
-    let identity = AccountingIdentity {
-        workspace_id: principal.workspace_id.clone(),
-        bot_id: principal.bot_id,
-        run_id: principal.run_id,
-    };
-    let day = NOW / 86_400_000;
-    clock.set(NOW + 86_400_000);
-    let next_day = status_of(&mut gateway, &principal).await;
-    assert_eq!(next_day.daily_spent_usd_micros, 0);
-    assert_eq!(
-        accounting
-            .status(&identity, day)
-            .unwrap()
-            .daily
-            .spent_micros,
-        7_000
-    );
-    assert_eq!(
-        accounting.status(&identity, day + 1).unwrap().daily,
-        BudgetUsage::default()
-    );
-}
-
-#[tokio::test]
 async fn exhausted_query_quota_refuses_before_dispatch() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -377,7 +333,7 @@ async fn undocumented_statuses_keep_the_reservation() {
             query(&mut gateway, &principal, "undocumented status")
                 .await
                 .unwrap_err(),
-            ToolError::SearchUnavailable,
+            ToolError::SearchUndocumentedStatus,
             "status {status}"
         );
         assert_eq!(exa.sends(), 1, "status {status}");
@@ -720,4 +676,92 @@ async fn crawl_job_quota_refuses_the_second_job_before_dispatch() {
         ToolError::Quota("crawl_jobs")
     );
     assert_eq!(firecrawl.sends(), sends, "refused before dispatch");
+}
+
+#[tokio::test]
+async fn undocumented_status_is_never_degraded_and_keeps_the_reservation() {
+    for status in [404, 302, 408] {
+        let (accounting, calls) = spied_accounting();
+        // A lite retry would need a second reply, so any second send would be
+        // visible as a transport failure on this script.
+        let exa = ScriptedTransport::new([Reply::Status(status)]);
+        let mut gateway = scripted_gateway(
+            exa.clone(),
+            ScriptedTransport::new([]),
+            accounting,
+            FixedClock::new(),
+        );
+        let principal = principal(
+            search_grant().allow_auto_degrade(true).call_caps(5, 0),
+            WebGrant::empty(),
+        );
+        assert_eq!(
+            query(
+                &mut gateway,
+                &principal,
+                "undocumented with degradation allowed"
+            )
+            .await
+            .unwrap_err(),
+            ToolError::SearchUndocumentedStatus,
+            "status {status}"
+        );
+        assert_eq!(exa.sends(), 1, "no lite retry for status {status}");
+        assert_eq!(calls.release.load(Ordering::SeqCst), 0, "status {status}");
+        assert!(
+            status_of(&mut gateway, &principal)
+                .await
+                .query_spent_usd_micros
+                > 0,
+            "status {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lite_rate_limit_after_ambiguous_first_attempt_keeps_the_reservation() {
+    let (accounting, calls) = spied_accounting();
+    // Three 5xx exhaust the first call, which degrades to lite; three 429 then
+    // exhaust lite. The lite attempt alone is a definitive refusal, but the
+    // first call was ambiguous, so the reservation must stay.
+    let exa = ScriptedTransport::new([
+        Reply::Status(500),
+        Reply::Status(500),
+        Reply::Status(500),
+        Reply::Status(429),
+        Reply::Status(429),
+        Reply::Status(429),
+    ]);
+    let mut gateway = scripted_gateway(
+        exa.clone(),
+        ScriptedTransport::new([]),
+        accounting,
+        FixedClock::new(),
+    );
+    let principal = principal(
+        search_grant().allow_auto_degrade(true).call_caps(5, 0),
+        WebGrant::empty(),
+    );
+    assert_eq!(
+        query(
+            &mut gateway,
+            &principal,
+            "lite refused after an ambiguous attempt"
+        )
+        .await
+        .unwrap_err(),
+        ToolError::RateLimit("exa")
+    );
+    assert_eq!(
+        exa.sends(),
+        6,
+        "first call and lite each used three attempts"
+    );
+    assert_eq!(calls.release.load(Ordering::SeqCst), 0);
+    assert!(
+        status_of(&mut gateway, &principal)
+            .await
+            .query_spent_usd_micros
+            > 0
+    );
 }

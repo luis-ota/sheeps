@@ -389,8 +389,9 @@ impl ExaClient {
                             }
                             sleep_backoff(self.retry, status_attempts, 0).await;
                         }
-                        // Not a documented no-charge refusal: keep the reservation.
-                        _ => return Err(failure(ToolError::SearchUnavailable, true)),
+                        // Not a documented status: the outcome is unknown, so the
+                        // reservation stays. The error is not a degradation trigger.
+                        _ => return Err(failure(ToolError::SearchUndocumentedStatus, true)),
                     }
                 }
                 Err(error) => {
