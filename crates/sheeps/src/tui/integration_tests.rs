@@ -5,6 +5,8 @@
 //! config file is never read: the screen's config is `None` under test. Grants
 //! are written only into a temporary config that onboarding has finished.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -255,7 +257,7 @@ fn install_is_shown_and_runs_only_after_an_explicit_y_once_the_grace_passes() {
         .filter(|ch| !matches!(ch, '│' | ' ' | '\n'))
         .collect();
     assert!(
-        joined.contains("-S--neededgithub-cli"),
+        joined.contains("installgh"),
         "the exact command is shown: {text}"
     );
 
@@ -269,7 +271,7 @@ fn install_is_shown_and_runs_only_after_an_explicit_y_once_the_grace_passes() {
     let command = app
         .take_external()
         .expect("confirmed install is handed over");
-    assert!(command.display().ends_with("-S --needed github-cli"));
+    assert!(command.display().ends_with("install gh"));
 }
 
 /// The top row of the clickable entry `index` in the last drawn frame.

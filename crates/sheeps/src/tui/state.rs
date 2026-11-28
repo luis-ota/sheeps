@@ -209,6 +209,8 @@ pub enum Overlay {
     Settings,
     About,
     Integrations,
+    /// Full-screen pasture view of the flock (see `canvas`).
+    Canvas,
 }
 
 /// Why the TUI loop ended. Detach only closes the TUI; quit explicitly stops

@@ -13,8 +13,11 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -51,8 +54,20 @@ pub const PROBE_VARS: [&str; 15] = [
 ];
 
 /// Extra variables for foreground commands: the terminal and the locale, so
-/// prompts render, plus the owner's user name.
-const INSTALL_VARS: [&str; 6] = ["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM"];
+/// prompts render, plus the owner's user name. `DISPLAY`, `WAYLAND_DISPLAY` and
+/// `BROWSER` let a vendor login open its page in the owner's browser; without
+/// them the login falls back to printing a URL. No token variable is listed.
+const FOREGROUND_VARS: [&str; 9] = [
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "BROWSER",
+];
 
 /// Why a probe produced no usable answer. Fixed text, never tool output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,23 +226,56 @@ fn probe_env() -> Vec<(OsString, OsString)> {
 }
 
 /// The environment of a foreground command: the probe allowlist plus the
-/// terminal and locale variables that prompts need.
+/// terminal, locale and browser variables that prompts and logins need.
 fn foreground_env() -> Vec<(OsString, OsString)> {
     let mut env = allowed_env(&PROBE_VARS);
-    env.extend(allowed_env(&INSTALL_VARS));
+    env.extend(allowed_env(&FOREGROUND_VARS));
     env.push((OsString::from("PATH"), safe_path()));
     env
+}
+
+/// Whether every ancestor of `path` and the file itself belong to root and are
+/// not writable by group or others. Only then is a privileged program trusted
+/// to run with `sudo`. A path that is a symlink or has any user-owned part is
+/// refused.
+#[cfg(unix)]
+pub fn root_owned_chain(path: &Path) -> bool {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if matches!(component, Component::RootDir) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Off unix nothing is pinned, so nothing is root-owned by proof.
+#[cfg(not(unix))]
+pub fn root_owned_chain(_path: &Path) -> bool {
+    false
 }
 
 /// Runs a trusted CLI with the probe environment and returns its exit code and
 /// at most `limit` bytes of stdout. The probe runs in its own process group,
 /// which is killed as a whole on timeout or overflow. Stderr is discarded.
+///
+/// `timeout` is the whole budget: reading the answer and waiting for exit share
+/// one deadline, so a probe never takes more than `timeout` plus the kill.
 pub fn probe(
     binary: &Trusted,
     args: &[&str],
     limit: usize,
     timeout: Duration,
 ) -> Result<Output, ProbeFailure> {
+    let deadline = Instant::now() + timeout;
     let mut command = binary.command();
     command
         .args(args)
@@ -235,8 +283,9 @@ pub fn probe(
         .envs(probe_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command.spawn().map_err(|_| ProbeFailure::Start)?;
     let Some(stdout) = child.stdout.take() else {
         finish(&mut child);
@@ -251,7 +300,7 @@ pub fn probe(
         let _ = sender.send(read.map(|_| bytes));
     });
 
-    let bytes = match receiver.recv_timeout(timeout) {
+    let bytes = match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) => {
             finish(&mut child);
@@ -266,7 +315,6 @@ pub fn probe(
         finish(&mut child);
         return Err(ProbeFailure::TooLarge);
     }
-    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -336,14 +384,17 @@ impl ExternalCommand {
 }
 
 /// Single-quotes text that is not a plain word, so the displayed line is exact.
+/// Control characters are removed first, so the line cannot hide or rewrite
+/// anything on the owner's screen.
 fn quote(text: &str) -> String {
-    let plain = !text.is_empty()
-        && text
+    let clean = crate::sanitize::text(text);
+    let plain = !clean.is_empty()
+        && clean
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || "-_./:=@%+,".contains(ch));
     if plain {
-        text.to_owned()
+        clean
     } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
+        format!("'{}'", clean.replace('\'', "'\\''"))
     }
 }

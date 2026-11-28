@@ -4,9 +4,12 @@
 //! real vendor CLI, reads the owner's config or touches the network.
 //!
 //! Pinning requires every ancestor directory to be private to this user, and
-//! `/tmp` is writable by everyone, so fixtures live directly under `$HOME`, as
-//! the account pin tests do. Each [`Scratch`] is `0755` (not group or other
-//! writable) and removes its directory on drop, so nothing is left behind.
+//! `/tmp` is writable by everyone. Fixtures therefore live under
+//! `$XDG_RUNTIME_DIR` when it exists, and under `$HOME` otherwise. Each
+//! [`Scratch`] is `0755` (not group or other writable) and removes its
+//! directory on drop, so nothing is left behind.
+
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -32,9 +35,13 @@ impl Scratch {
     /// Creates a fresh `0755` directory under `$HOME`, so every fixture passes
     /// the pinning checks.
     pub fn new(name: &str) -> Self {
-        let base = std::env::var_os("HOME")
+        // $XDG_RUNTIME_DIR (/run/user/<uid>) is private to the user and has
+        // root-owned ancestors, so it passes the checks; $HOME is the fallback.
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
-            .expect("HOME is set for fixtures");
+            .filter(|dir| dir.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .expect("XDG_RUNTIME_DIR or HOME is set for fixtures");
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -84,15 +91,15 @@ impl Drop for Scratch {
 /// A trusted install command for TUI tests. The fixtures are removed once the
 /// command is built; the pinned descriptors keep the command valid.
 pub fn sample_install_command() -> ExternalCommand {
+    // Homebrew installs run without sudo, so the sample does not need root-owned files.
     let scratch = Scratch::new("sample-install");
-    let sudo = scratch.trusted("sudo", "exit 0");
-    let pacman = scratch.trusted("pacman", "exit 0");
+    let brew = scratch.trusted("brew", "exit 0");
     let tools = Tools {
         manager: Some(Manager {
-            kind: Kind::Pacman,
-            binary: pacman,
+            kind: Kind::Brew,
+            binary: brew,
         }),
-        sudo: Some(sudo),
+        sudo: None,
     };
     install_command("github", &tools).expect("sample install command")
 }
@@ -143,39 +150,96 @@ fn missing_cli_offers_no_command_without_a_trusted_manager() {
 }
 
 #[test]
-fn privileged_install_runs_sudo_and_the_pinned_manager_or_nothing() {
+fn privileged_install_refuses_a_manager_and_sudo_owned_by_the_user() {
+    // Fixtures are owned by this user, exactly like ~/.local/bin/pacman. sudo
+    // would run that manager by path, so the recipe must refuse to build.
     let scratch = Scratch::new("install-recipe");
     let sudo = scratch.trusted("sudo", "exit 0");
     let pacman = scratch.trusted("pacman", "exit 0");
     let tools = Tools {
         manager: Some(Manager {
             kind: Kind::Pacman,
-            binary: pacman.clone(),
+            binary: pacman,
         }),
-        sudo: Some(sudo.clone()),
-    };
-    let command = install_command("github", &tools).expect("pacman recipe for gh");
-    let text = command.display();
-    assert!(
-        text.starts_with(&sudo.path().display().to_string()),
-        "sudo is the program: {text}"
-    );
-    assert!(text.contains(&format!(
-        "{} -S --needed github-cli",
-        pacman.path().display()
-    )));
-
-    let without_sudo = Tools {
-        sudo: None,
-        ..tools.clone()
+        sudo: Some(sudo),
     };
     assert!(
-        install_command("github", &without_sudo).is_none(),
-        "no trusted sudo, no command"
+        install_command("github", &tools).is_none(),
+        "a user-owned manager cannot be run with sudo"
     );
     assert!(
         install_command("instabox", &tools).is_none(),
         "instabox stays manual"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn root_owned_chain_accepts_system_paths_and_refuses_user_owned_ones() {
+    assert!(process::root_owned_chain(Path::new("/usr/bin/env")));
+    let scratch = Scratch::new("chain");
+    let user_owned = scratch.script(scratch.path(), "pacman", "exit 0", 0o755);
+    assert!(
+        !process::root_owned_chain(&user_owned),
+        "a file and ancestors owned by the user are refused"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_recipe_runs_without_sudo_and_is_built_from_the_pinned_manager() {
+    let scratch = Scratch::new("brew-recipe");
+    let brew = scratch.trusted("brew", "exit 0");
+    let tools = Tools {
+        manager: Some(Manager {
+            kind: Kind::Brew,
+            binary: brew.clone(),
+        }),
+        sudo: None,
+    };
+    let command = install_command("github", &tools).expect("brew recipe for gh");
+    assert!(
+        command
+            .display()
+            .starts_with(&brew.path().display().to_string())
+    );
+    assert!(command.display().ends_with("install gh"));
+}
+
+#[cfg(unix)]
+#[test]
+fn pinned_descriptor_stays_open_while_the_handle_is_held() {
+    let scratch = Scratch::new("cloexec");
+    let script = scratch.script(scratch.path(), "pinned", "exit 0", 0o755);
+    let found = find_in(vec![scratch.path().to_path_buf()], "pinned");
+    let Found::Trusted(_pinned) = found else {
+        panic!("fixture must be trusted");
+    };
+    let target = fs::canonicalize(&script).expect("canonical");
+    let mut seen = 0;
+    for entry in fs::read_dir("/proc/self/fd").expect("fd table").flatten() {
+        let Ok(link) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        if link != target {
+            continue;
+        }
+        seen += 1;
+    }
+    // Held open on purpose: a script run through /proc/self/fd/<n> reads itself
+    // by that name, so the descriptor must survive exec. It closes on drop.
+    assert!(seen >= 1, "the pinned descriptor is open while held");
+}
+
+#[test]
+fn display_removes_control_characters_from_arguments() {
+    let scratch = Scratch::new("display-controls");
+    let tool = scratch.trusted("tool", "exit 0");
+    let command = process::ExternalCommand::new(tool, vec!["a\u{7}b\u{1b}[31m".to_owned()]);
+    let text = command.display();
+    assert!(
+        !text.chars().any(|ch| ch.is_control()),
+        "no control characters: {text:?}"
     );
 }
 
@@ -567,17 +631,29 @@ fn install_recipes_are_fixed_argv_without_shell() {
     let scratch = Scratch::new("recipes");
     let sudo = scratch.trusted("sudo", "exit 0");
     let apt = scratch.trusted("apt-get", "exit 0");
-    let tools = Tools {
+    let privileged = Tools {
         manager: Some(Manager {
             kind: Kind::AptGet,
             binary: apt,
         }),
         sudo: Some(sudo),
     };
-    let rclone = install_command("rclone", &tools).expect("apt recipe for rclone");
+    assert!(
+        install_command("rclone", &privileged).is_none(),
+        "a user-owned apt-get is never run through sudo"
+    );
+    let brew = scratch.trusted("brew", "exit 0");
+    let unprivileged = Tools {
+        manager: Some(Manager {
+            kind: Kind::Brew,
+            binary: brew,
+        }),
+        sudo: None,
+    };
+    let rclone = install_command("rclone", &unprivileged).expect("brew recipe for rclone");
     assert!(rclone.display().ends_with("install rclone"));
     assert!(
-        install_command("gcloud", &tools).is_none(),
+        install_command("gcloud", &privileged).is_none(),
         "gcloud has no apt recipe"
     );
 }

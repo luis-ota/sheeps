@@ -21,8 +21,10 @@ use crate::integrations::{
 pub type Probe = fn(&str, &IntegrationsConfig) -> Report;
 
 /// A check still running after this long is reported as failed, so the owner
-/// is never left looking at "checking..." forever.
-const CHECK_DEADLINE: Duration = Duration::from_secs(10);
+/// is never left looking at "checking..." forever. The worst real case is a
+/// version probe (2 s) followed by an auth probe (4 s), each with one shared
+/// deadline, plus the kill of its process group; 15 s leaves room above that.
+const CHECK_DEADLINE: Duration = Duration::from_secs(15);
 
 /// A confirmation cannot be accepted this soon after it appears, so a key or a
 /// click already in flight cannot run a command the owner has not read.
@@ -208,10 +210,34 @@ impl Screen {
         self.drain = true;
     }
 
-    /// Checks every integration again, keeping the current view.
-    pub fn refresh_all(&mut self) {
-        for index in 0..self.slots.len() {
-            self.start_probe(index);
+    /// Checks again: one integration (`Some`), or every integration that is not
+    /// checking already (`None`). A row that is checking is never restarted, so
+    /// a second `r` cannot stack checks on the same row.
+    pub fn refresh(&mut self, index: Option<usize>) {
+        match index {
+            Some(index) => {
+                if self
+                    .slots
+                    .get(index)
+                    .is_some_and(|slot| slot.report.is_none())
+                {
+                    self.message = Some("already checking".to_owned());
+                    return;
+                }
+                self.start_probe(index);
+            }
+            None => {
+                let idle: Vec<usize> = self
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, slot)| slot.report.is_some())
+                    .map(|(index, _)| index)
+                    .collect();
+                for index in idle {
+                    self.start_probe(index);
+                }
+            }
         }
         self.message = Some("checking...".to_owned());
     }
@@ -325,10 +351,7 @@ impl Screen {
 
     fn request(&mut self, index: usize, action: Action) {
         match action {
-            Action::Refresh => {
-                self.start_probe(index);
-                self.message = Some("checking...".to_owned());
-            }
+            Action::Refresh => self.refresh(Some(index)),
             Action::Deactivate => self.set_grant(index, false),
             Action::Install
                 if self

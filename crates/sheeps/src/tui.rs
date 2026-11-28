@@ -10,9 +10,12 @@
 
 pub(crate) mod animation;
 mod app;
+pub(crate) mod canvas;
 mod commands;
 mod herdr_runtime;
 mod input;
+#[cfg(test)]
+mod integration_menu_tests;
 mod integration_screen;
 #[cfg(test)]
 mod integration_tests;
@@ -281,10 +284,12 @@ fn run_external<B: Backend>(
 /// tokio, so the handler is installed without `unsafe`. Without a runtime there
 /// is no listener, and the caller's terminal behavior is unchanged.
 struct InterruptGuard {
+    #[cfg(unix)]
     _listeners: Vec<tokio::signal::unix::Signal>,
 }
 
 impl InterruptGuard {
+    #[cfg(unix)]
     fn install() -> Self {
         use tokio::signal::unix::{SignalKind, signal};
         if tokio::runtime::Handle::try_current().is_err() {
@@ -299,6 +304,12 @@ impl InterruptGuard {
         Self {
             _listeners: listeners,
         }
+    }
+
+    /// Off unix there are no SIGINT/SIGQUIT listeners to register.
+    #[cfg(not(unix))]
+    fn install() -> Self {
+        Self {}
     }
 }
 

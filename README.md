@@ -180,10 +180,32 @@ curl -fsSLo install.sh https://raw.githubusercontent.com/luis-ota/sheeps/main/in
 less install.sh
 sh install.sh             # latest stable release
 sh install.sh v1.2.3      # an explicit published version
+sh install.sh --quiet     # no animation and no step lines
 ```
 
 Piping straight into a shell also works, but runs code you have not read:
 `curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh`.
+
+On an interactive terminal the installer shows a small animation while the
+download and checksum run: the sheep, a few feature cards and a progress bar
+with bytes, speed and ETA. Each card status describes the release being
+installed: `in this release`, `experimental`, `planned` or `not wired yet`.
+The ETA appears only when the archive size is known from the release metadata
+(accepted only as a plain decimal with no leading zero and at most 15 digits)
+and a speed has been measured; otherwise the bar shows progress with no number.
+The animation draws only to stderr and reads no network data: its inputs are
+the phase text, that validated size and the size of the local download file.
+Speed uses `date +%s` (GNU, BSD and busybox); without it no speed or ETA is
+shown. The animation stops before the install step and before any error
+message is printed, and it restores the cursor on success, on error and on
+Ctrl-C, SIGHUP or SIGTERM.
+
+The animation is off when output is redirected or piped, when `TERM` is unset
+or `dumb`, when the terminal is narrower than 70 columns, and when `NO_COLOR`,
+`CI` or `SHEEPS_NO_ANIMATION` is set to any value. In a non-UTF-8 locale the
+sheep and bars use ASCII. `--quiet` (alias `--no-animation`) turns it off
+explicitly and also hides the step lines; errors and the result are still
+printed.
 
 The installer downloads the archive and `SHA256SUMS`, verifies the archive's
 checksum, and only then extracts and installs the binary atomically. A checksum

@@ -10,6 +10,7 @@
 //! `config.toml.lock`, so two sheeps processes cannot lose each other's update.
 
 use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -67,12 +68,13 @@ pub fn save(path: Option<&Path>, integrations: IntegrationsConfig) -> Result<(),
 /// file is created `0600` and never followed as a symlink.
 fn with_lock<T>(path: &Path, action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let lock_path = path.with_extension("toml.lock");
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
         .open(&lock_path)
         .map_err(|_| "config lock unavailable".to_owned())?;
     file.lock_exclusive()

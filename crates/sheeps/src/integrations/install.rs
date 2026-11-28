@@ -10,7 +10,7 @@
 //! path is root-owned on every system that ships these managers, and sudo's own
 //! checks still apply.
 
-use super::process::{ExternalCommand, Trusted, find_on_path, trusted_or_none};
+use super::process::{ExternalCommand, Trusted, find_on_path, root_owned_chain, trusted_or_none};
 
 /// Package managers sheeps can recognize.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,12 @@ pub fn install_command(id: &str, tools: &Tools) -> Option<ExternalCommand> {
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     if privileged {
         let sudo = tools.sudo.clone()?;
+        // `sudo` will run the manager by its path, so that path and every
+        // ancestor must be root-owned. A manager under the owner's home
+        // (for example ~/.local/bin/pacman) is refused.
+        if !root_owned_chain(manager.binary.path()) || !root_owned_chain(sudo.path()) {
+            return None;
+        }
         let mut sudo_args = vec![manager.binary.path().display().to_string()];
         sudo_args.extend(args);
         Some(ExternalCommand::new(sudo, sudo_args))

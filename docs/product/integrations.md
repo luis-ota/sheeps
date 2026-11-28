@@ -66,6 +66,13 @@ Every program sheeps runs is a `Trusted` executable, validated by
   inode ran;
 - a missing or untrusted executable is never run. The report says `cli refused`
   with a fixed reason.
+- **Descriptor inheritance (known limit).** The pinned descriptor is **not**
+  close-on-exec. A script such as `gcloud` runs through `/proc/self/fd/<n>`, and
+  its interpreter reads the script by that name, so the descriptor must survive
+  `exec`. The descriptor stays open while its `Trusted` handle lives and closes
+  when the handle is dropped. A child started by sheeps can see it, which is why
+  every program sheeps runs, including `sudo`, is itself a trusted executable and
+  is run with a cleared environment.
 
 Pinning is Linux only. Elsewhere the report says that automatic checks and
 installs need Linux, and nothing is run.
@@ -117,9 +124,10 @@ signed in.
 
 Opening the overlay starts one check per integration on its own thread. The
 results travel through a channel that the event loop drains on every tick. Rows
-show `checking...` until their result lands. A check still running after 10 s is
+show `checking...` until their result lands. A check still running after 15 s is
 reported as `error` ("the check did not finish in time"), so nothing waits
-forever. Refresh checks only the selected integration. Activate and deactivate
+forever. Refresh checks only the selected integration, and `r` ignores a row that is
+already checking. Activate and deactivate
 never probe: the row changes locally.
 
 ## 7. install and login
@@ -132,9 +140,11 @@ never probe: the row changes locally.
   privileged recipes run `sudo <manager>`, and both must be trusted. Without
   them, the report says "no trusted install command here; follow the official
   guide" and nothing runs.
-- `sudo` runs the manager by its validated absolute path. That path is owned by
-  root on every system that ships these managers, and sudo's own checks still
-  apply. The password is typed in the terminal; sheeps never supplies it and
+- A privileged recipe is built only when the package manager **and every ancestor
+  of its path, and `sudo` too,** belong to root (uid 0) and are not writable by
+  group or others. `sudo` runs the manager by that same validated path. A manager
+  under the owner's home, such as `~/.local/bin/pacman`, is refused and gets no
+  install command. sudo's own checks still apply. The password is typed in the terminal; sheeps never supplies it and
   never uses non-interactive sudo.
 - instabox's documented installer is `npx instabox@latest`. It also signs in and
   installs agent skills into several home directories, so sheeps shows the guide
@@ -152,10 +162,26 @@ sits on the last rows of the body, away from the buttons of the screen under it.
 
 **Terminal handover.** The alternate screen, raw mode and mouse capture are
 released; the command's output is shown with a line that says what runs; sheeps
-returns when the owner presses enter. While the command runs, SIGINT (Ctrl+C) and
-SIGQUIT (Ctrl+\) are caught by sheeps, so they reach the command but do not end
-sheeps. This uses tokio's signal listeners, not `unsafe` code. The exit code is
-shown, and the integration that ran is checked again.
+returns when the owner presses enter. The exit code is shown, and the integration
+that ran is checked again.
+
+**Ctrl+C during a command.** Before the first confirmed command, SIGINT and
+SIGQUIT keep their default behavior. When a command runs, sheeps registers tokio
+listeners for both signals, so Ctrl+C reaches the command (it shares the terminal's
+process group) and sheeps catches the signal instead of ending. Dropping the
+listeners at the end of the command does **not** restore the default handler: tokio
+keeps its process-wide handler installed. So after the first confirmed command, the
+rest of that sheeps process catches SIGINT and SIGQUIT and discards them. The TUI
+reads Ctrl+C as a key while it is in raw mode, so the owner does not notice this.
+Non-interactive uses that rely on Ctrl+C ending sheeps are affected by this
+limit. This is a known limit, not a restored state.
+
+**Hand-over environment.** A foreground command receives the allowlist plus
+`DISPLAY`, `WAYLAND_DISPLAY` and `BROWSER`, so a vendor login can open its page
+in the owner's browser. Without a display, the login falls back to printing a URL,
+which the owner can open elsewhere. `GH_TOKEN`, `GITHUB_TOKEN`, `STRIPE_API_KEY`
+and other token variables are never passed to a probe or a command, so a token in
+the owner's environment cannot change what sheeps checks.
 
 ## 8. activation
 
@@ -166,9 +192,13 @@ Activation records the owner's permission. It does **not** run anything.
   (one owner per installation).
 - It is refused unless the CLI is installed and signed in, and unless onboarding
   has finished. A grant never creates a config.
-- Every read-modify-write holds an exclusive lock on `config.toml.lock` (created
-  `0600`, never followed as a symlink), so two processes cannot lose each other's
-  update.
+- Grant changes are read-modify-write under an exclusive lock on
+  `config.toml.lock` (created `0600`, never followed as a symlink). This serializes
+  grant writers with each other. **It does not lock against the onboarding
+  writer:** onboarding writes the config on its own, without this lock. In practice
+  onboarding finishes before any grant can be recorded, so the two do not overlap.
+  An onboarding rerun that replaces the config while a grant is being written can
+  still lose that grant.
 - A grant is **not** an execution path. Each use by a sheep still passes through
   the existing action mediation: default deny, the human gate and the turn-aware
   grant. Nothing in this delivery calls an integration from a sheep.
@@ -191,7 +221,8 @@ TUI:
   row.
 - Confirmation: `y` runs, `enter` runs only when `run` is focused, `esc` or `n`
   cancels. Mouse: the `run` and `cancel` rows.
-- `r` checks every integration again. `esc` returns to the list; from the list it
+- `r` checks the integration in view again (in the list: every idle one), and
+ignores a row that is still checking. `esc` returns to the list; from the list it
   closes the overlay.
 
 CLI:
@@ -213,8 +244,11 @@ the screen.
 Tests use fixture executables, never a real CLI, and never read the owner's
 config. Fixtures must pass the same pinning checks as real CLIs, which means a
 private ancestry. `/tmp` is writable by everyone, so fixtures live under
-`$HOME/.cache/sheeps-tests`, and each fixture directory is removed when its
-`Scratch` is dropped. Config stores use the temporary directory, which only the
+`$XDG_RUNTIME_DIR` (`/run/user/<uid>`, private to the user, with root-owned
+ancestors) when it exists, and under `$HOME` otherwise. Each fixture directory is
+`0755` and is removed when its `Scratch` is dropped. Privileged recipes are tested
+with user-owned fixtures, which must be refused; the accepting path is covered by
+the brew recipe, which needs no `sudo`. Config stores use the temporary directory, which only the
 write path inspects. The tests cover: each state, the exact gh flags, expired
 logins for gh, stripe and gcloud, stripe key expiry formats, the version and
 auth leaks, timeout, oversize, the environment allowlist, closed stdin, the

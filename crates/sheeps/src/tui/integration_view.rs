@@ -27,7 +27,7 @@ pub(super) fn draw(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<H
     let slots = app.integrations.slots().to_vec();
     let view = app.integrations.view();
     let pending = app.integrations.pending();
-    let message = app.integrations.message().map(str::to_owned);
+    let message = app.integrations.message().map(crate::sanitize::text);
     let rows = match view {
         View::Detail(index) => app.integrations.rows(index),
         View::List => Vec::new(),
@@ -65,8 +65,9 @@ pub(super) fn draw(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<H
         );
     }
     let footer = match (pending.is_some(), view, unicode) {
-        (true, _, true) => "enter run · esc cancel",
-        (true, _, false) => "enter run - esc cancel",
+        // Focus starts on cancel, so the hint never promises that enter runs.
+        (true, _, true) => "y run · enter on the focused row · esc cancel",
+        (true, _, false) => "y run - enter on the focused row - esc cancel",
         (false, View::List, true) => "↑↓ move · enter open · r refresh · esc close",
         (false, View::List, false) => "^/v move - enter open - r refresh - esc close",
         (false, View::Detail(_), true) => "↑↓ move · enter run · esc back",
@@ -270,8 +271,13 @@ impl Canvas<'_> {
                 .fg(self.palette.honey)
                 .add_modifier(Modifier::BOLD),
         );
-        // The exact command is wrapped, never clipped: the owner reads all of it.
-        let command_lines = wrap(&format!("  $ {detail}"), body.width as usize, 4);
+        // The exact command wraps over rows. Past four rows the last row ends
+        // with `...`, so the cut is visible and never silent.
+        let command_lines = wrap(
+            &crate::sanitize::text(&format!("  $ {detail}")),
+            body.width as usize,
+            4,
+        );
         for (offset, line) in command_lines.iter().enumerate() {
             self.text(
                 Rect::new(body.x, body.y + 1 + offset as u16, body.width, 1),
