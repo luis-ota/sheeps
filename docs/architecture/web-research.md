@@ -323,7 +323,7 @@ Never record the raw query (unless a workspace opts in with `audit_search_querie
 | `search` 402 | `E_BUDGET` | no | none |
 | `search` 400 | `E_SEARCH_BAD_REQUEST` | no | none |
 | `search` returns zero results | success with `results=[]` | no | none |
-| EU region unavailable | `E_SEARCH_REGION` | no | none; **never** US |
+| EU region unavailable | `E_SEARCH_REGION` | no | none; **never** US. Exa documents no region tag, so the 403 → `E_SEARCH_REGION` mapping is hypothetical; a regional block observed in practice is an HTML 403 from the edge and maps to `E_SEARCH_DENIED` |
 | DLP blocked | `E_SECRET_IN_QUERY` | no | none |
 | taint blocked | `E_SEARCH_TAINTED_QUERY` | no | none |
 | `web.*` serve down | `E_UNAVAILABLE` | no | §9.2 |
@@ -555,9 +555,15 @@ The gateway is connected to this contract. It is injected by
    (400, 401, 402, 403, 429) releases the reservation. A timeout, 5xx, transport
    error, unreadable success or undocumented status keeps the reserved estimate,
    and so does a later refusal in the same call (retries never clear the flag).
-   An undocumented status (`E_SEARCH_UNDOCUMENTED`) never starts a lite retry or
-   a stale-cache fallback. A degraded success that followed an unknown first
-   attempt settles its actual cost plus that estimate.
+   A status Exa does not list for `/search` (`E_SEARCH_UNDOCUMENTED`) never
+   starts a lite retry or a stale-cache fallback, and keeps the reservation.
+   A degraded success that followed an unknown first attempt settles its actual
+   cost plus that estimate.
+   Exa's error reference (checked 2026-11-28) says a `503 SERVICE_OVERLOADED`
+   request "was not processed and is not billed". Keeping the reservation on a
+   5xx anyway is deliberate: the gateway cannot prove that the 503 came from
+   Exa's own edge rather than from an intermediary, so the estimate stays
+   counted. This over-counts spend and never under-counts.
 4. `settle` records the actual cost on the reservation's original UTC day.
 5. `web.*` debits the per-minute request window, page counts and crawl jobs
    through the same contract, one atomic operation per gate.
