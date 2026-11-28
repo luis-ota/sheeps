@@ -2,7 +2,7 @@
 
 Status: implemented local slice, not a completed M0-M5 release. Date: 2026-11-26.
 
-This document describes the code shipped on `feat/sheeps-accounts`. The product
+This document describes the code shipped on `main`. The product
 and architecture proposals remain the contract; this note records what the slice
 actually guarantees and what still requires qualification.
 

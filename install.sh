@@ -512,7 +512,7 @@ mv -f -- "$staged" "$target" || fail "cannot install to $target"
 staged=
 
 stop_anim
-printf 'Installed %s to %s\n' "$tag" "$target"
+printf 'installed %s to %s\n' "$tag" "$target"
 case ":$PATH:" in
   *":$dest:"*) ;;
   *) printf 'note: %s is not on PATH\n' "$dest" >&2 ;;

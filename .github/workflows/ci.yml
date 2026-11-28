@@ -1,9 +1,11 @@
 name: CI
 
 on:
-  # Branch pushes only: tag pushes belong to the release workflow.
+  # Pushes to main only. Branch work is checked by pull_request instead, so a
+  # push to a feature branch does not run the same jobs twice on the shared
+  # instabox slot. Tag pushes belong to the release workflow.
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
