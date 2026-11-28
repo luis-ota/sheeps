@@ -1,6 +1,6 @@
 # Canvas: the pasture view
 
-**Status:** implemented in the TUI; message traffic waits for a real event source (see [limitations](#7-limitations)).
+**Status:** implemented in the TUI; message traffic waits for a real event source (see [limitations](#9-limitations)).
 **Branch:** `feat/sheeps-canvas`.
 
 The canvas is a full-screen view of the flock. Each sheep is the real `SheepFace`

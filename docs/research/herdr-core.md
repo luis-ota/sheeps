@@ -1,113 +1,113 @@
-# Estudo do herdr-core
+# herdr-core study
 
-**Data de pesquisa:** 24/11/2026  
-**Metodo:** documentacao publica e repositorios acessiveis. Nenhum experimento com o runtime foi executado nesta etapa.
+**Research date:** 24/11/2026  
+**Method:** public documentation and accessible repositories. No experiment with the runtime was run at this stage.
 
-## 1. Conclusao
+## 1. Conclusion
 
-O Sheeps deve usar **`herdr-core` (`hc`) como runtime de execucao**, nao o Herdr TUI.
+sheeps should use **`herdr-core` (`hc`) as its execution runtime**, not the Herdr TUI.
 
-A separacao correta e:
+The correct separation is:
 
-- **Herdr Core:** mantem processos, terminais, PTYs, eventos e comunicacao entre agentes.
-- **Sheeps:** control plane responsavel por bots, runs, filas, permissoes, aprovacoes, memoria, conectores, auditoria e interface.
-- **Agentes/provedores:** executam dentro dos terminais criados pelo Core.
+- **Herdr Core:** keeps processes, terminals, PTYs, events and communication between agents.
+- **sheeps:** control plane responsible for bots, runs, queues, permissions, approvals, memory, connectors, audit and the interface.
+- **Agents/providers:** run inside the terminals created by the Core.
 
-O Core e uma boa base, mas **nao e sandbox, sistema de permissoes, fila, scheduler, banco de memoria ou normalizador de protocolos de agentes**. Essas responsabilidades precisam existir no Sheeps.
+The Core is a good foundation, but **it is not a sandbox, permission system, queue, scheduler, memory database or normalizer of agent protocols**. Those responsibilities must exist in sheeps.
 
-## 2. Core, TUI e App sao produtos distintos
+## 2. Core, TUI and App are distinct products
 
-| Componente | Papel | Uso recomendado no Sheeps |
+| Component | Role | Recommended use in sheeps |
 |---|---|---|
-| `herdr-core` / `hc` | Runtime headless de terminais persistentes | **Base obrigatoria** |
-| Herdr TUI / `herdr` | Multiplexador com workspaces, deteccao de agentes por tela e plugins | Opcional como cliente; evitar como dependencia central |
-| Herdr App | Cliente desktop/mobile construido sobre o Core | Referencia de UX, nao dependencia |
+| `herdr-core` / `hc` | Headless runtime for persistent terminals | **Required foundation** |
+| Herdr TUI / `herdr` | Multiplexer with workspaces, screen-based agent detection and plugins | Optional as a client; avoid as a core dependency |
+| Herdr App | Desktop/mobile client built on the Core | UX reference, not a dependency |
 
-A documentacao confirma que TUI e App possuem servidores separados e nao compartilham agentes iniciados entre eles. [10]
+The documentation confirms that the TUI and the App run separate servers, and agents started in one are not shared with the other. [10]
 
-## 3. Capacidades documentadas do Core
+## 3. Documented Core capabilities
 
-| Area | O que existe | Limite importante |
+| Area | What exists | Important limit |
 |---|---|---|
-| **CLI** | `hc run`, `ls`, `get`, `attach`, `read`, `send`, `keys`, `wait`, `kill`, `label`, `keep`, `exec`, `file`, `put`, `events`, `machine`, `server`, `schema` | CLI e conveniente, mas gera processos adicionais; usar API no caminho quente |
-| **API** | JSON-RPC 2.0 por socket Unix, named pipe no Windows ou stdin/stdout via `hc connect`; schema OpenRPC | API local sem autenticacao por cliente |
-| **Runtime** | Servidor background e processos “holder” que mantem os terminais vivos | Processos rodam com o usuario do Core |
-| **Sessoes** | `HC_SESSION` separa terminais e diretorio de estado | Sessoes nao sao fronteira de seguranca |
-| **Terminais** | Criar, nomear, rotular, ler, enviar input, aguardar, interromper, anexar e observar | `blocked` nao impede chamadas forcadas |
-| **Delegacao** | Terminais filhos; pais recebem mensagens e filhos terminam com o pai por padrao | `--outlive-parent` permite escopo maior |
-| **Status** | Apenas o que o programa reporta por OSC 7501 | Core nao interpreta telas nem conhece marcas de agentes |
-| **Eventos** | Criacao, status, exit, titulo, foreground, tamanho, documentos etc. | Historico de eventos nao e duravel; reconexao exige reconciliacao |
-| **Persistencia** | Registros de terminais, telas, historico, maquinas, peers, documentos e logs | Estado nao e criptografado; pode conter segredos |
-| **Documentos** | `doc.get`/`doc.set` com CAS, ate 1 MiB por valor | Nao substitui um banco relacional |
-| **Maquinas** | Federacao de cores por SSH ou conexao customizada | SSH prove transporte/autenticacao; Core nao adiciona outra camada |
-| **Atualizacao** | `server.restart` e update preservam programas em execucao por meio dos holders | Recuperacao apos perda do programa abre shell novo; nao reexecuta a tarefa |
-| **Licenca** | Apache 2.0 | Permite construir e distribuir sobre o Core |
+| **CLI** | `hc run`, `ls`, `get`, `attach`, `read`, `send`, `keys`, `wait`, `kill`, `label`, `keep`, `exec`, `file`, `put`, `events`, `machine`, `server`, `schema` | The CLI is convenient but spawns extra processes; use the API on the hot path |
+| **API** | JSON-RPC 2.0 over a Unix socket, a named pipe on Windows, or stdin/stdout via `hc connect`; OpenRPC schema | Local API without per-client authentication |
+| **Runtime** | Background server and “holder” processes that keep terminals alive | Processes run as the Core's user |
+| **Sessions** | `HC_SESSION` separates terminals and the state directory | Sessions are not a security boundary |
+| **Terminals** | Create, name, label, read, send input, wait, interrupt, attach and observe | `blocked` does not prevent forced calls |
+| **Delegation** | Child terminals; parents receive messages, and children end with the parent by default | `--outlive-parent` allows a wider scope |
+| **Status** | Only what the program reports via OSC 7501 | The Core does not interpret screens nor know agent markers |
+| **Events** | Creation, status, exit, title, foreground, size, documents, etc. | Event history is not durable; reconnection requires reconciliation |
+| **Persistence** | Records of terminals, screens, history, machines, peers, documents and logs | State is not encrypted; it may contain secrets |
+| **Documents** | `doc.get`/`doc.set` with CAS, up to 1 MiB per value | Does not replace a relational database |
+| **Machines** | Federation of cores over SSH or a custom connection | SSH provides transport/authentication; the Core adds no other layer |
+| **Updates** | `server.restart` and updates keep running programs alive through the holders | Recovery after losing the program opens a new shell; it does not re-run the task |
+| **License** | Apache 2.0 | Allows building and distributing on top of the Core |
 
-Fontes: README, comandos, API, seguranca e changelog do Core. [1–9]
+Sources: Core README, commands, API, security and changelog. [1–9]
 
-## 4. O que o Core nao oferece
+## 4. What the Core does not offer
 
-- Banco de bots, threads, runs ou aprovacoes.
-- Fila duravel ou scheduler.
-- RBAC, autenticacao de API ou isolamento por agente.
-- Memoria semantica ou busca.
-- Catalogo de ferramentas ou broker de credenciais.
-- Garantia generica de retomar a conversa interna de um agente apos reboot.
-- API de plugins, workspaces e deteccao por tela: essas capacidades pertencem ao **TUI**, nao ao Core.
+- A database of bots, threads, runs or approvals.
+- A durable queue or scheduler.
+- RBAC, API authentication or per-agent isolation.
+- Semantic memory or search.
+- A tool catalog or credential broker.
+- A general guarantee of resuming an agent's internal conversation after a reboot.
+- Plugin API, workspaces and screen detection: these capabilities belong to the **TUI**, not the Core.
 
-## 5. Nuances criticas
+## 5. Critical nuances
 
-1. **Status nao e conclusao.**  
-   `idle`, `done`, `blocked`, `error` e ausencia de status tem semanticas diferentes. Saida com codigo zero tambem nao prova que a tarefa foi cumprida.
+1. **Status is not completion.**  
+   `idle`, `done`, `blocked`, `error` and a missing status have different meanings. Exit with code zero also does not prove that the task was completed.
 
-2. **Eventos nao sao log duravel.**  
-   O Core pode enviar `missed`/`events_lost`. A sequencia reinicia quando o processo do Core reinicia. O banco do Sheeps deve ser a fonte da verdade. [4][5]
+2. **Events are not a durable log.**  
+   The Core may send `missed`/`events_lost`. The sequence restarts when the Core process restarts. sheeps' database must be the source of truth. [4][5]
 
-3. **Sessao nao e isolamento.**  
-   Qualquer processo do mesmo usuario pode selecionar a mesma sessao e controlar seus terminais. [3]
+3. **A session is not isolation.**  
+   Any process of the same user can select the same session and control its terminals. [3]
 
-4. **`hc kill` nao garante fim de todos os processos.**  
-   No Unix, processos deliberadamente destacados com `nohup`/`setsid` podem sobreviver. Sandboxes devem ser destruidos como unidade. [2]
+4. **`hc kill` does not guarantee that all processes end.**  
+   On Unix, processes deliberately detached with `nohup`/`setsid` may survive. Sandboxes must be destroyed as a unit. [2]
 
-5. **API e preview 0.x.**  
-   O protocolo esta na geracao 1, mas metodos e campos podem evoluir. Fixar versao e testar contrato e obrigatorio. [4][9]
+5. **The API is a 0.x preview.**  
+   The protocol is on generation 1, but methods and fields may evolve. Pinning the version and testing the contract are mandatory. [4][9]
 
-## 6. Implicacoes para o Sheeps
+## 6. Implications for sheeps
 
-- O adaptador do Core deve ser estreito e substituivel.
-- O estado canonico de runs, politicas e aprovacoes fica fora do Herdr.
-- O Sheeps precisa reconciliar snapshots apos reconexao.
-- Nenhuma automacao deve inferir sucesso apenas por `idle` ou exit zero.
-- Um terminal por run simplifica isolamento e auditoria.
-- Aprovacoes do Sheeps devem proteger acoes externas estruturadas; prompts internos do provider vao para humanos no MVP.
-- Multiplas maquinas podem entrar depois via SSH, sem mudar o dominio.
+- The Core adapter must be narrow and replaceable.
+- The canonical state of runs, policies and approvals lives outside Herdr.
+- sheeps must reconcile snapshots after reconnection.
+- No automation should infer success from `idle` or exit zero alone.
+- One terminal per run simplifies isolation and audit.
+- sheeps approvals must protect structured external actions; internal provider prompts go to humans in the MVP.
+- Multiple machines can be added later via SSH, without changing the domain.
 
-## 7. Validacoes necessarias
+## 7. Required validations
 
-| Hipotese | Experimento | Criterio de aceite |
+| Hypothesis | Experiment | Acceptance criterion |
 |---|---|---|
-| Retomada da conversa do provider apos cold restart | Rodar tarefa, capturar session ID, encerrar Core e reiniciar host | Mesmo contexto recuperado ou fallback explicito sem rerun |
-| Status OSC 7501 confiavel nos providers escolhidos | Testar sucesso, bloqueio, cancelamento e erro em cada CLI | Nenhum `idle` falso tratado como autorizacao para enviar input |
-| `terminal.wait` distingue turno corretamente | Enviar varios prompts e observar `turn`, `started` e status | Cada prompt corresponde ao turno esperado |
-| Core funciona bem em container | Subir `hc` e conectar via `hc connect`/stdio | Attach, eventos, upload e cancelamento funcionam |
-| Reconciliacao cobre perda de eventos | Derrubar subscriber, atrasar leitura e reconectar | Estado final igual ao snapshot autoritativo |
-| Atualizacoes nao quebram o adaptador | Testar versao minima, atual e preview | Contrato passa ou degrada com erro explicito |
+| The provider conversation can be resumed after a cold restart | Run a task, capture the session ID, stop the Core and restart the host | Same context recovered, or an explicit fallback without rerun |
+| OSC 7501 status is reliable in the chosen providers | Test success, blocking, cancellation and error in each CLI | No false `idle` treated as authorization to send input |
+| `terminal.wait` distinguishes turns correctly | Send several prompts and observe `turn`, `started` and status | Each prompt matches the expected turn |
+| The Core works well in a container | Start `hc` and connect via `hc connect`/stdio | Attach, events, upload and cancellation work |
+| Reconciliation covers event loss | Drop the subscriber, delay reading and reconnect | Final state equals the authoritative snapshot |
+| Updates do not break the adapter | Test minimum, current and preview versions | Contract passes or degrades with an explicit error |
 
-A lista completa de experimentos esta na [arquitetura alvo](../architecture/target.md#12-incertezas-e-experimentos-necessarios).
+The full list of experiments is in the [target architecture](../architecture/target.md#12-uncertainties-and-required-experiments).
 
-## 8. Fontes
+## 8. Sources
 
-Acessadas em **24/11/2026**, salvo quando indicado:
+Accessed on **24/11/2026**, unless otherwise indicated:
 
-1. [Herdr Core — visao geral](https://herdr.dev/core/)
-2. [README do herdr-core](https://github.com/herdrdev/herdr-core)
-3. [Seguranca e trust do herdr-core](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md)
-4. [API do herdr-core](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md)
-5. [OpenRPC schema do herdr-core](https://github.com/herdrdev/herdr-core/blob/master/schema/hc.openrpc.json)
-6. [Referencia de comandos](https://github.com/herdrdev/herdr-core/blob/master/docs/commands.md)
-7. [Templates de agentes](https://github.com/herdrdev/herdr-core/blob/master/docs/templates.md)
-8. [Maquinas e SSH](https://github.com/herdrdev/herdr-core/blob/master/docs/machines.md)
-9. [Changelog do Core — 0.1.22, 22/11/2026](https://github.com/herdrdev/herdr-core/blob/master/CHANGELOG.md)
-10. [Herdr — distincao entre App, Core e TUI](https://herdr.dev/)
-11. [Documentacao do Herdr TUI](https://herdr.dev/tui/docs/)
+1. [Herdr Core — overview](https://herdr.dev/core/)
+2. [herdr-core README](https://github.com/herdrdev/herdr-core)
+3. [herdr-core security and trust](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md)
+4. [herdr-core API](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md)
+5. [herdr-core OpenRPC schema](https://github.com/herdrdev/herdr-core/blob/master/schema/hc.openrpc.json)
+6. [Command reference](https://github.com/herdrdev/herdr-core/blob/master/docs/commands.md)
+7. [Agent templates](https://github.com/herdrdev/herdr-core/blob/master/docs/templates.md)
+8. [Machines and SSH](https://github.com/herdrdev/herdr-core/blob/master/docs/machines.md)
+9. [Core changelog — 0.1.22, 22/11/2026](https://github.com/herdrdev/herdr-core/blob/master/CHANGELOG.md)
+10. [Herdr — distinction between App, Core and TUI](https://herdr.dev/)
+11. [Herdr TUI documentation](https://herdr.dev/tui/docs/)
 12. [Program Status Protocol — OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)

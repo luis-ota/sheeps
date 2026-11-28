@@ -1,107 +1,53 @@
 # sheeps-herdr
 
-Adaptador do `herdr-core` (`hc`) para o Sheeps.
+Adapter for `herdr-core` (`hc`) in sheeps.
 
-Este é o único crate que conhece JSON-RPC, `hc connect`, sockets, aliases de
-máquina e versões do Core. Ele entrega **fatos** do runtime (registros,
-eventos, resultados de operações) e não decide sucesso de run, aprovação,
-fila nem política: `idle`, `done` e exit code `0` não são sucesso.
+This is the only crate that knows JSON-RPC, `hc connect`, sockets, machine aliases and Core versions. It delivers **facts** about the runtime (records, events, operation results) and does not decide run success, approval, queueing or policy: `idle`, `done` and exit code `0` are not success.
 
-## Contrato
+## Contract
 
-- Base de pesquisa: `hc 0.1.22` (OpenRPC oficial fixado em
-  `tests/fixtures/herdr/0.1.22/`), geração de protocolo `1`.
-- Transporte: `hc connect --json` + JSON Lines, JSON-RPC 2.0, IDs
-  monotônicos, reader e writer independentes, linha padrão limitada a 8 MiB.
-- A lista `methods` do `hello` é a autoridade de capacidades; a versão
-  sozinha não autoriza chamadas opcionais.
-- `ValidationMode::Compatible` aceita versões mais novas na mesma geração com
-  aviso; `ValidationMode::Strict` recusa qualquer versão diferente da testada.
+- Research baseline: `hc 0.1.22` (official OpenRPC pinned in `tests/fixtures/herdr/0.1.22/`), protocol generation `1`.
+- Transport: `hc connect --json` + JSON Lines, JSON-RPC 2.0, monotonic IDs, independent reader and writer, default line limited to 8 MiB.
+- The `methods` list of `hello` is the authority for capabilities; the version alone does not authorize optional calls.
+- `ValidationMode::Compatible` accepts newer versions in the same generation with a warning; `ValidationMode::Strict` rejects any version different from the tested one.
 
-## Porta
+## Port
 
-`HerdrPort` cobre `connect`, `spawn`, `get`, `list`, `send`, `read`, `wait`,
-`set_labels`, `set_keep`, `interrupt`, `kill`, `cancel_tree`, `subscribe` e
-`attach_plan`. O único adapter público é `HerdrClient`, que fala com o
-`herdr-core` real via `hc connect`.
+`HerdrPort` covers `connect`, `spawn`, `get`, `list`, `send`, `read`, `wait`, `set_labels`, `set_keep`, `interrupt`, `kill`, `cancel_tree`, `subscribe` and `attach_plan`. The only public adapter is `HerdrClient`, which talks to the real `herdr-core` via `hc connect`.
 
-Doubles de teste não fazem parte da API: `FakeTransport` só existe em
-`#[cfg(test)]` e o transporte roteirizado do teste de contrato vive em
-`tests/contract.rs`. Fixtures ficam em `tests/fixtures/herdr/<versão>/`, fora
-do build da biblioteca.
+Test doubles are not part of the API: `FakeTransport` exists only under `#[cfg(test)]`, and the scripted transport of the contract test lives in `tests/contract.rs`. Fixtures live in `tests/fixtures/herdr/<version>/`, outside the library build.
 
-Labels canônicas: `sheeps=true`, `sheeps.herd`, `sheeps.bot_id`,
-`sheeps.run_id`, `sheeps.attempt`, `sheeps.spawn_id`. Elas são validadas
-localmente (ULIDs, `attempt` positivo) e não podem ser removidas nem
-sobrescritas por um patch de labels de outro run/spawn.
+Canonical labels: `sheeps=true`, `sheeps.herd`, `sheeps.bot_id`, `sheeps.run_id`, `sheeps.attempt`, `sheeps.spawn_id`. They are validated locally (ULIDs, positive `attempt`) and cannot be removed or overwritten by a label patch from another run/spawn.
 
-`TerminalRef` guarda `core_id`, `machine_id` permanente e `terminal_id`; o
-alias da máquina é volátil e sempre resolvido por `machine.list`.
+`TerminalRef` stores `core_id`, the permanent `machine_id` and `terminal_id`; the machine alias is volatile and is always resolved via `machine.list`.
 
-## Invariantes de segurança
+## Security invariants
 
-- **Timeout é resultado ambíguo.** O Core pode ter executado a operação. A
-  conexão entra em estado ambíguo e não aceita novas chamadas não idempotentes
-  até uma leitura autoritativa.
-- **Sem retry cego** de `terminal.run`, `terminal.send`, `terminal.label`,
-  `terminal.keep`, `terminal.interrupt`, `terminal.kill` e `terminal.wait`.
-- `spawn` usa `argv` explícito (nunca `sh -c` por padrão), `no_parent=true`
-  quando não há pai, tamanho `120x40` e reconciliação por `sheeps.spawn_id`.
-  Um spawn pendente retorna `SpawnPending` e não é repetido.
-- `cancel_tree` valida ownership antes de cada mutação, interrompe folhas
-  primeiro, escala para kill com passes limitados e devolve
-  `CancelOutcome { complete, remaining, errors, detached_processes_may_survive }`.
-  `complete = false` significa que a limpeza não foi provada.
-- Eventos usam conexão dedicada (`hc connect` plain), snapshot inicial
-  atômico, heartbeat, `missed` e detecção de gap; a fila do consumidor é
-  limitada e enche-la produz `Lagged`/`ReconcileRequired` em vez de silêncio.
-- Erros nunca incluem saída de terminal; `stderr` do `hc` é apenas contado.
+- **A timeout is an ambiguous result.** The Core may have executed the operation. The connection enters an ambiguous state and does not accept new non-idempotent calls until an authoritative read.
+- **No blind retry** of `terminal.run`, `terminal.send`, `terminal.label`, `terminal.keep`, `terminal.interrupt`, `terminal.kill` and `terminal.wait`.
+- `spawn` uses an explicit `argv` (never `sh -c` by default), `no_parent=true` when there is no parent, size `120x40`, and reconciliation by `sheeps.spawn_id`. A pending spawn returns `SpawnPending` and is not repeated.
+- `cancel_tree` validates ownership before each mutation, interrupts leaves first, escalates to kill with bounded passes, and returns `CancelOutcome { complete, remaining, errors, detached_processes_may_survive }`. `complete = false` means that cleanup was not proven.
+- Events use a dedicated connection (`hc connect` plain), an atomic initial snapshot, heartbeat, `missed` and gap detection; the consumer queue is bounded, and filling it produces `Lagged`/`ReconcileRequired` instead of silence.
+- Errors never include terminal output; the `hc` `stderr` is only counted.
 
-## Limitações conhecidas
+## Known limitations
 
-1. **Somente modo plain.** O cliente faz `hello` com `framed=false` e não
-   implementa canais/framing; se o Core responder framed, a subscrição falha
-   com `NeedsFramed`.
-2. **Attach não é reimplementado.** `attach_plan` devolve um `AttachPlan` para
-   a CLI executar `hc attach` (com `--observe`, `--history`, `HC_SESSION`,
-   stdio herdado e exigência de TTY).
-3. **Reconciliação automática só existe para `spawn`.** Depois de um timeout
-   em outras operações o chamador precisa chamar `close()`, abrir uma conexão
-   nova e obter uma leitura autoritativa (`get`/`list`) antes de repetir a
-   operação; o crate não adivinha o resultado nem repete chamadas não
-   idempotentes.
-4. **Cancelamento é best-effort.** Processos destacados podem sobreviver
-   (`detached_processes_may_survive` em Unix), e uma interrupção pode retornar
-   `InterruptEffect::StillWorking`; o cliente nunca transforma isso em sucesso.
-5. **`terminal.read` pode ser parcial.** `complete=false` e `how=screen`
-   indicam que só a tela foi lida; o texto não é transcrição autoritativa.
-6. **`terminal.wait` com timeout é check-in.** `WaitOutcome::is_check_in()`
-   cobre `timeout`, `message` e `not_started`.
-7. **Sem log persistente de eventos.** Um gap ou fila cheia exige snapshot
-   novo (`ReconcileRequired`); não há replay garantido.
-8. **Alias de máquina é volátil.** Alias desconhecido falha fechado com
-   `MachineUnknown`; nada é inventado a partir do nome.
-9. **Identidade do Core é permanente.** Se `core.id` mudar (estado apagado),
-   `TerminalRef` antigos são recusados com `Conflict` em vez de migrados.
-10. **Composition root pendente.** `crates/sheeps` ainda usa a interface
-    síncrona antiga (incluindo `use sheeps_herdr::StubHerdr;`) e não foi
-    alterado por este trabalho; ele não compila e a validação deste crate é
-    `cargo test -p sheeps-herdr`.
+1. **Plain mode only.** The client does `hello` with `framed=false` and does not implement channels/framing; if the Core responds framed, the subscription fails with `NeedsFramed`.
+2. **Attach is not reimplemented.** `attach_plan` returns an `AttachPlan` for the CLI to run `hc attach` (with `--observe`, `--history`, `HC_SESSION`, inherited stdio and the TTY requirement).
+3. **Automatic reconciliation exists only for `spawn`.** After a timeout in other operations, the caller must call `close()`, open a new connection and obtain an authoritative read (`get`/`list`) before repeating the operation; the crate does not guess the result and does not repeat non-idempotent calls.
+4. **Cancellation is best-effort.** Detached processes may survive (`detached_processes_may_survive` on Unix), and an interrupt may return `InterruptEffect::StillWorking`; the client never turns that into success.
+5. **`terminal.read` may be partial.** `complete=false` and `how=screen` indicate that only the screen was read; the text is not an authoritative transcript.
+6. **`terminal.wait` with a timeout is a check-in.** `WaitOutcome::is_check_in()` covers `timeout`, `message` and `not_started`.
+7. **No persistent event log.** A gap or a full queue requires a new snapshot (`ReconcileRequired`); there is no guaranteed replay.
+8. **The machine alias is volatile.** An unknown alias fails closed with `MachineUnknown`; nothing is inferred from the name.
+9. **The Core identity is permanent.** If `core.id` changes (state erased), old `TerminalRef`s are refused with `Conflict` instead of being migrated.
+10. **Composition root wired to `HerdrClient`.** `crates/sheeps` reaches the Core through `HerdrClient` behind the `HerdrPort` trait (`src/chat/mod.rs`, `src/tui/herdr_runtime.rs`), and the workspace builds with it. The offline tests in this crate cover the adapter only, not the application wiring.
 
-## Testes
+## Tests
 
-- Offline: `cargo test -p sheeps-herdr` cobre handshake, capacidades,
-  correlação de IDs, decoder JSONL, timeout sem retry, erros JSON-RPC,
-  labels/ownership, reducer de eventos, árvore de cancelamento e attach,
-  usando a fixture `tests/fixtures/herdr/0.1.22/contract.jsonl`.
-- Contrato real (opt-in): `HERDR_CONTRACT_HC=/caminho/hc cargo test
-  -p sheeps-herdr --test integration_hc -- --ignored`. O teste usa `HOME`/
-  `XDG_*` descartáveis e sessão exclusiva; nunca toca o estado do usuário.
+- Offline: `cargo test -p sheeps-herdr` covers the handshake, capabilities, ID correlation, JSONL decoder, timeout without retry, JSON-RPC errors, labels/ownership, event reducer, cancellation tree and attach, using the fixture `tests/fixtures/herdr/0.1.22/contract.jsonl`.
+- Real contract (opt-in): `HERDR_CONTRACT_HC=/path/to/hc cargo test -p sheeps-herdr --test integration_hc -- --ignored`. The test uses disposable `HOME`/`XDG_*` and an exclusive session; it never touches the user's state.
 
-## Manutenção
+## Maintenance
 
-Ao subir a versão do Core: atualizar `SUPPORTED_CORE_VERSION`, substituir as
-fixtures (`hc.openrpc.json`, `released.openrpc.json`, `contract.jsonl`),
-rever `map_rpc_error`, `REQUIRED_METHODS`/`OPTIONAL_METHODS` e
-rodar o teste opt-in com o `hc` real. O `README` das fixtures registra a
-origem e o SHA-256 do OpenRPC fixado.
+When bumping the Core version: update `SUPPORTED_CORE_VERSION`, replace the fixtures (`hc.openrpc.json`, `released.openrpc.json`, `contract.jsonl`), review `map_rpc_error`, `REQUIRED_METHODS`/`OPTIONAL_METHODS`, and run the opt-in test with the real `hc`. The fixtures' `README` records the origin and the SHA-256 of the pinned OpenRPC.

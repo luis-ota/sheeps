@@ -246,7 +246,7 @@ Rules:
 - `stopped` is clean; a hard kill leaves `unknown` until recovery.
 - `awake`, `paused`, `draining`, and `stopped` are internal lifecycle states; the TUI renders `sleeping`, `working`, `blocked`, and `unknown` with text plus glyph, never a spinner alone.
 
-Run states remain those in the [target architecture](target.md#3-modelo-de-dominio): `queued`, `provisioning`, `starting`, `running`, `waiting_approval`, `blocked_human`, `needs_review`, `succeeded`, `failed`, `cancelled`, `unknown`.
+Run states remain those in the [target architecture](target.md#3-domain-model): `queued`, `provisioning`, `starting`, `running`, `waiting_approval`, `blocked_human`, `needs_review`, `succeeded`, `failed`, `cancelled`, `unknown`.
 
 ### 3.3 Scheduler and cron
 

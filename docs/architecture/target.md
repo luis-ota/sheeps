@@ -1,119 +1,119 @@
-# Arquitetura alvo do Sheeps
+# sheeps target architecture
 
-**Status:** proposta de pesquisa, nao aprovada.  
-**Data:** 24/11/2026  
-**Premissa:** Sheeps e um control plane local-first sobre `herdr-core`; Herdr executa terminais, Sheeps decide e registra.
+**Status:** research proposal, not approved.  
+**Date:** 24/11/2026  
+**Premise:** sheeps is a local-first control plane on top of `herdr-core`; Herdr runs the terminals, sheeps decides and records.
 
-Consulte primeiro o [estudo do herdr-core](../research/herdr-core.md) para capacidades e limites verificados.
+Start with the [herdr-core study](../research/herdr-core.md) for verified capabilities and limits.
 
-## 1. Visao geral
+## 1. Overview
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ Experiencia                                                  │
-│ TUI Sheeps · CLI · Web/desktop opcional · Chat · MCP         │
+│ Experience                                                   │
+│ sheeps TUI · CLI · optional web/desktop · Chat · MCP         │
 └─────────────────────────────┬────────────────────────────────┘
                               │
 ┌─────────────────────────────▼────────────────────────────────┐
-│ API e identidade                                             │
-│ Autenticacao · RBAC · membership · rate limits · auditoria   │
+│ API and identity                                             │
+│ Authentication · RBAC · membership · rate limits · audit     │
 └─────────────────────────────┬────────────────────────────────┘
                               │
 ┌─────────────────────────────▼────────────────────────────────┐
-│ Control plane do Sheeps                                      │
+│ sheeps control plane                                         │
 │ Bot Registry · Run Coordinator · Mailbox · Policy Engine     │
 │ Approval Service · Memory · Scheduler · Connector Broker     │
 └───────────┬───────────────────────────────┬──────────────────┘
             │                               │
 ┌───────────▼──────────────┐    ┌───────────▼──────────────────┐
-│ Fila e estado duravel    │    │ Observabilidade              │
-│ SQLite/Postgres          │    │ Logs · traces · metricas     │
-│ Outbox/inbox · runs      │    │ Timeline · custo · auditoria │
+│ Durable queue and state  │    │ Observability                │
+│ SQLite/Postgres          │    │ Logs · traces · metrics      │
+│ Outbox/inbox · runs      │    │ Timeline · cost · audit      │
 └───────────┬──────────────┘    └───────────────────────────────┘
             │
 ┌───────────▼──────────────────────────────────────────────────┐
 │ Runtime Adapter                                              │
-│ Herdr Client · Provider Adapters · reconciliacao de eventos  │
+│ Herdr Client · Provider Adapters · event reconciliation      │
 └───────────┬──────────────────────────────────────────────────┘
-            │ socket local / hc connect / SSH
+            │ local socket / hc connect / SSH
 ┌───────────▼──────────────────────────────────────────────────┐
 │ Execution hosts                                              │
-│ Sandbox/VM ou usuario dedicado                               │
-│  └─ herdr-core → holder → PTY → agente + processos filhos     │
+│ Sandbox/VM or dedicated user                                 │
+│  └─ herdr-core → holder → PTY → agent + child processes       │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-## 2. Camadas e componentes
+## 2. Layers and components
 
-### 2.1 Experiencia
+### 2.1 Experience
 
-- **TUI Sheeps:** interface primaria, terminal-native.
-- **CLI:** automacao e depuracao.
-- **Inbox:** estados “trabalhando”, “precisa de voce”, “pronto para revisao”, “falhou”.
-- **Attach:** observar ou assumir o terminal real.
-- **Web/mobile/chat:** adaptadores posteriores sobre a mesma API.
+- **sheeps TUI:** primary, terminal-native interface.
+- **CLI:** automation and debugging.
+- **Inbox:** states “working”, “needs you”, “ready for review”, “failed”.
+- **Attach:** observe or take over the real terminal.
+- **Web/mobile/chat:** later adapters over the same API.
 
 ### 2.2 Control plane
 
-- **Bot Registry:** identidade, papel, instrucoes, provedor, workspace, ferramentas, orcamento, proprietario e versao da politica.
-- **Run Coordinator:** maquina de estados e ciclo de vida de cada execucao.
-- **Mailbox:** mensagens entre pessoas, bots e runs.
-- **Policy Engine:** decide o que pode executar sem aprovacao.
-- **Approval Service:** pedidos com payload exato, expiracao e identidade do aprovador.
-- **Scheduler:** cron, eventos e execucoes manuais.
-- **Memory Service:** recuperacao e consolidacao de conhecimento.
-- **Connector Broker:** executa acoes externas sem entregar segredos ao modelo.
+- **Bot Registry:** identity, role, instructions, provider, workspace, tools, budget, owner and policy version.
+- **Run Coordinator:** state machine and lifecycle of each run.
+- **Mailbox:** messages between people, bots and runs.
+- **Policy Engine:** decides what can run without approval.
+- **Approval Service:** requests with the exact payload, expiry and approver identity.
+- **Scheduler:** cron, events and manual runs.
+- **Memory Service:** knowledge retrieval and consolidation.
+- **Connector Broker:** runs external actions without handing secrets to the model.
 
 ### 2.3 Runtime Adapter
 
-- Encapsula JSON-RPC do `hc`.
-- Mantem uma conexao de eventos por Core.
-- Reconcilia snapshots apos reconexao.
-- Traduz status do Core para estados do Sheeps.
-- Gerencia labels como `sheeps=true`, `bot_id`, `run_id`, `attempt`.
-- Implementa cancelamento em arvore de terminais filhos.
-- Esconde detalhes volateis do Herdr do dominio.
+- Wraps the `hc` JSON-RPC.
+- Keeps one event connection per Core.
+- Reconciles snapshots after reconnection.
+- Translates Core status into sheeps states.
+- Manages labels such as `sheeps=true`, `bot_id`, `run_id`, `attempt`.
+- Implements cancellation across the child terminal tree.
+- Hides Herdr's volatile details from the domain.
 
 ### 2.4 Provider Adapters
 
-Cada adapter deve declarar:
+Each adapter must declare:
 
-- Comando e argumentos de inicio.
-- Modo de permissao suportado.
-- Forma de detectar inicio e conclusao.
-- Como capturar session ID, quando disponivel.
-- Como extrair uso/custo, quando disponivel.
-- Como retomar apos falha ou reboot.
-- Quais acoes exigem aprovacao humana.
+- Start command and arguments.
+- Supported permission mode.
+- How to detect start and completion.
+- How to capture the session ID, when available.
+- How to extract usage/cost, when available.
+- How to resume after a failure or reboot.
+- Which actions require human approval.
 
-O terminal e o adaptador universal; SDKs, ACP ou protocolos nativos sao complementares quando fornecem dados estruturados.
+The terminal is the universal adapter; SDKs, ACP or native protocols are complementary when they provide structured data.
 
 ### 2.5 Data plane
 
-- **MVP:** SQLite em WAL, um writer, transacoes sincronas.
-- **Escala/equipe:** PostgreSQL e fila duravel, por exemplo `pg-boss`.
-- Artefatos em filesystem versionado ou object storage.
-- Transcricoes podem ser persistidas, mas nao devem ser enviadas por padrao a telemetria.
+- **MVP:** SQLite in WAL mode, one writer, synchronous transactions.
+- **Scale/team:** PostgreSQL and a durable queue, for example `pg-boss`.
+- Artifacts in a versioned filesystem or object storage.
+- Transcripts may be persisted, but should not be sent to telemetry by default.
 
-Bun documenta WAL como adequado para leitores concorrentes e um escritor; transacoes assincronas nao devem envolver `await` dentro do callback transacional. [18]  
-O `pg-boss` oferece schedules, retries, backoff, heartbeat, singleton e chaves de deduplicacao. [19]
+Bun documents WAL as suitable for concurrent readers and one writer; asynchronous transactions must not `await` inside the transactional callback. [18]  
+`pg-boss` provides schedules, retries, backoff, heartbeat, singleton and deduplication keys. [19]
 
-## 3. Modelo de dominio
+## 3. Domain model
 
-| Entidade | Responsabilidade |
+| Entity | Responsibility |
 |---|---|
-| **Bot** | Identidade persistente, instrucoes, provedor e politicas |
-| **Thread** | Conversa/contexto duravel associado a um bot |
-| **Run** | Uma tarefa com inicio, fim e criterios de aceite |
-| **Attempt** | Uma tentativa de execucao do run |
-| **Terminal binding** | Vinculo entre attempt e terminal do `hc` |
-| **Approval** | Acao sensivel aguardando decisao humana |
-| **Artifact** | Arquivo, relatorio, diff ou saida produzida |
-| **Memory** | Fato, decisao, preferencia, licao ou procedimento |
-| **Schedule** | Gatilho recorrente ou eventual |
-| **Connector grant** | Autorizacao escopada para um servico externo |
+| **Bot** | Persistent identity, instructions, provider and policies |
+| **Thread** | Durable conversation/context associated with a bot |
+| **Run** | One task with a start, an end and acceptance criteria |
+| **Attempt** | One execution attempt of a run |
+| **Terminal binding** | Link between an attempt and an `hc` terminal |
+| **Approval** | Sensitive action awaiting a human decision |
+| **Artifact** | File, report, diff or produced output |
+| **Memory** | Fact, decision, preference, lesson or procedure |
+| **Schedule** | Recurring or one-off trigger |
+| **Connector grant** | Scoped authorization for an external service |
 
-### Maquina de estados do run
+### Run state machine
 
 ```text
 queued
@@ -129,354 +129,354 @@ queued
       → unknown
 ```
 
-Regras:
+Rules:
 
-- `idle` do Core nao significa sucesso.
-- `done` significa “resultado pronto para inspecao”, nao “aceito”.
-- `blocked` deve ser classificado como permissao, pergunta ou autenticacao.
-- Ausencia de status ou falha de classificacao vira `unknown`.
-- Exit deve ser combinado com criterios de aceite e artefatos.
-- Toda transicao grave registra `policy_version`, `attempt` e IDs de correlacao.
+- `idle` from the Core does not mean success.
+- `done` means “result ready for inspection”, not “accepted”.
+- `blocked` must be classified as permission, question or authentication.
+- A missing status or a classification failure becomes `unknown`.
+- Exit must be combined with acceptance criteria and artifacts.
+- Every significant transition records `policy_version`, `attempt` and correlation IDs.
 
-## 4. Fluxo de execucao
+## 4. Execution flow
 
-1. **Ingresso**  
-   TUI, CLI, chat ou webhook envia a tarefa. A API autentica e normaliza o pedido.
+1. **Ingress**  
+   TUI, CLI, chat or webhook sends the task. The API authenticates and normalizes the request.
 
-2. **Criacao do run**  
-   O Sheeps cria o run com uma chave de idempotencia e congela um snapshot da configuracao do bot e da politica.
+2. **Run creation**  
+   sheeps creates the run with an idempotency key and freezes a snapshot of the bot configuration and policy.
 
 3. **Pre-flight**  
-   Verifica orcamento, conectores permitidos, risco da tarefa, disponibilidade do executor e criterios de aceite.
+   Checks budget, allowed connectors, task risk, executor availability and acceptance criteria.
 
-4. **Agendamento**  
-   A fila escolhe um executor, adquire o lock do workspace e reserva recursos.
+4. **Scheduling**  
+   The queue picks an executor, acquires the workspace lock and reserves resources.
 
-5. **Provisionamento**  
-   Cria branch/worktree, diretorio de artefatos e ambiente. Injeta apenas segredos necessarios naquele run.
+5. **Provisioning**  
+   Creates the branch/worktree, artifact directory and environment. Injects only the secrets needed for that run.
 
-6. **Inicio no Herdr**  
-   Cria um terminal com labels de rastreabilidade, inicia o provider adapter e envia a tarefa. O wrapper reporta `working` via OSC 7501 quando o provedor ainda nao o fizer.
+6. **Start in Herdr**  
+   Creates a terminal with traceability labels, starts the provider adapter and sends the task. The wrapper reports `working` via OSC 7501 when the provider does not do so itself.
 
-7. **Acompanhamento**  
-   Consome eventos do Core, atualiza o run, detecta timeouts, silencio anormal e perda de conexao. Em `missed`, reconstroi o estado por leituras autoritativas.
+7. **Monitoring**  
+   Consumes Core events, updates the run, detects timeouts, abnormal silence and connection loss. On `missed`, it rebuilds state from authoritative reads.
 
-8. **Aprovacao ou bloqueio**  
-   O run pausa. A interface mostra acao exata, motivo, destino, payload e expiracao. Nenhum agente pode aprovar a si proprio.
+8. **Approval or blocking**  
+   The run pauses. The interface shows the exact action, reason, destination, payload and expiry. No agent may approve itself.
 
-9. **Conclusao**  
-   Le resultado e artefatos, executa verificacoes, classifica sucesso/falha e extrai memoria candidata.
+9. **Completion**  
+   Reads the result and artifacts, runs checks, classifies success/failure and extracts candidate memory.
 
-10. **Limpeza**  
-    Libera lock, encerra processos filhos, remove segredos temporarios e preserva auditoria. Retries so sao automaticos para falhas transientes de infraestrutura.
+10. **Cleanup**  
+    Releases the lock, ends child processes, removes temporary secrets and preserves audit. Retries are automatic only for transient infrastructure failures.
 
-### Delegacao entre agentes
+### Delegation between agents
 
-Usar parent-child do Herdr para ciclo de vida, mas **mensagens estruturadas do Sheeps** para resultados.
+Use Herdr's parent-child relationship for lifecycle, but **structured sheeps messages** for results.
 
-O modelo nao deve receber `hc` irrestrito por padrao. Ele deve receber uma ferramenta como `delegate_task`, que aplica:
+The model must not receive unrestricted `hc` by default. It should receive a tool such as `delegate_task`, which enforces:
 
-- escopo do destinatario;
-- orcamento;
-- workspace permitido;
-- limite de profundidade;
-- prazo;
-- politica de aprovacao herdada ou mais restrita.
+- recipient scope;
+- budget;
+- permitted workspace;
+- depth limit;
+- deadline;
+- approval policy inherited or stricter.
 
-Um caso particular e o [capataz](capataz.md): uma ovelha com grants de gestao, que propoe planos e nunca aprova. Ele nao cria um segundo modelo de dominio; reusa bot, run, cerca, aprovacao e rastro, acrescentando intent, plano congelado e auditoria encadeada como evolucao pos-MVP. A liberacao e por fases F0–F3, com mutacoes amplas apenas apos o gate de seguranca/testes.
+A special case is the [capataz](capataz.md): a sheep with management grants, which proposes plans and never approves. It does not create a second domain model; it reuses bot, run, fence, approval and trail, adding intent, a frozen plan and chained audit as post-MVP evolution. Release happens in phases F0–F3, with broad mutations only after the security/testing gate.
 
-## 5. Isolamento e seguranca
+## 5. Isolation and security
 
-### 5.1 Perfis de execucao
+### 5.1 Execution profiles
 
-| Perfil | Isolamento | Uso |
+| Profile | Isolation | Use |
 |---|---|---|
-| **Trusted local** | Usuario dedicado, workspace restrito | Tarefas internas explicitamente confiaveis |
-| **Sandbox** | Container/VM descartavel por bot ou run | Padrao para codigo ou conteudo nao confiavel |
-| **Remote** | Host separado, SSH/Tailscale, Core remoto | Execucao sempre ligada ou dados que devem permanecer em outra maquina |
+| **Trusted local** | Dedicated user, restricted workspace | Internal tasks explicitly trusted |
+| **Sandbox** | Disposable container/VM per bot or run | Default for untrusted code or content |
+| **Remote** | Separate host, SSH/Tailscale, remote Core | Always-on execution or data that must stay on another machine |
 
-Recomendacao: **Sandbox como padrao**, trusted local como opt-in consciente.
+Recommendation: **sandbox as the default**, trusted local as a conscious opt-in.
 
-### 5.2 Controles obrigatorios
+### 5.2 Mandatory controls
 
-- Nunca executar Core ou agentes como root.
-- Um Core por dominio de confianca; nao compartilhar sessao entre bots nao confiaveis.
-- Workspace montado read-write; restante do filesystem read-only.
-- Sem Docker socket, chaves SSH do host, credenciais cloud ou token administrativo do Sheeps dentro do sandbox.
-- Egress por allowlist; bloquear metadata endpoints e redes internas.
-- Segredos injetados por run, com curta duracao.
-- Broker de conectores fora do sandbox.
-- Prompts, paginas web e saidas de ferramentas tratados como dados nao confiaveis.
-- Aprovacoes vinculadas ao hash do payload, versao da politica e expiracao.
-- Webhooks assinados, com replay protection.
-- Logs e telemetria com redacao; conteudo de terminal nao sai da maquina por padrao.
-- Supply chain: fixar versao do `hc`, verificar hashes e acompanhar o changelog. O Core nao oferece assinatura independente do manifesto em todos os cenarios. [3]
+- Never run the Core or agents as root.
+- One Core per trust domain; do not share a session between untrusted bots.
+- Workspace mounted read-write; the rest of the filesystem read-only.
+- No Docker socket, host SSH keys, cloud credentials or the sheeps administrative token inside the sandbox.
+- Egress by allowlist; block metadata endpoints and internal networks.
+- Secrets injected per run, short-lived.
+- Connector broker outside the sandbox.
+- Prompts, web pages and tool outputs treated as untrusted data.
+- Approvals bound to the payload hash, policy version and expiry.
+- Signed webhooks, with replay protection.
+- Logs and telemetry redacted; terminal content does not leave the machine by default.
+- Supply chain: pin the `hc` version, verify hashes and follow the changelog. The Core does not offer an independent manifest signature in all scenarios. [3]
 
-### 5.3 O problema da aprovacao por terminal
+### 5.3 The terminal approval problem
 
-O Core nao e permission broker. `blocked` pode bloquear um `send` normal, mas `force` contorna isso. [3][5]
+The Core is not a permission broker. `blocked` can block a normal `send`, but `force` bypasses it. [3][5]
 
-Portanto:
+Therefore:
 
-- nao usar parsing de tela como autoridade para aprovar comandos;
-- nao usar `send --force` automaticamente;
-- permissoes do provider e sandbox sao a primeira barreira;
-- aprovacoes do Sheeps devem ocorrer em acoes externas estruturadas: enviar mensagem, publicar, merge, deploy, pagar, apagar;
-- prompts de permissao do provider devem ir para humanos no MVP.
+- do not use screen parsing as authority to approve commands;
+- do not use `send --force` automatically;
+- provider and sandbox permissions are the first barrier;
+- sheeps approvals must happen on structured external actions: sending a message, publishing, merging, deploying, paying, deleting;
+- provider permission prompts must go to humans in the MVP.
 
-## 6. Memoria
+## 6. Memory
 
-Adotar cinco camadas:
+Adopt five layers:
 
-1. **Working context:** estado atual do run.
-2. **Episodic:** resumos de runs, decisoes e artefatos.
-3. **Semantic:** fatos, preferencias e relacoes.
-4. **Procedural:** skills e playbooks versionados.
-5. **Team knowledge:** conhecimento compartilhado e revisavel.
+1. **Working context:** current state of the run.
+2. **Episodic:** summaries of runs, decisions and artifacts.
+3. **Semantic:** facts, preferences and relationships.
+4. **Procedural:** versioned skills and playbooks.
+5. **Team knowledge:** shared, reviewable knowledge.
 
-Regras:
+Rules:
 
-- toda memoria tem escopo, origem, data, confianca e status de verificacao;
-- conteudo externo entra como “nao confiavel”;
-- memoria nunca concede permissao;
-- segredos e credenciais sao rejeitados;
-- consolidacao ocorre apos o run, nao durante cada passo;
-- usuario pode editar, arquivar e esquecer;
-- MVP: SQLite FTS e arquivos Markdown por bot; busca vetorial e opcional posterior.
+- every memory has scope, origin, date, confidence and verification status;
+- external content enters as “untrusted”;
+- memory never grants permission;
+- secrets and credentials are rejected;
+- consolidation happens after the run, not during every step;
+- the user can edit, archive and forget;
+- MVP: SQLite FTS and Markdown files per bot; vector search is optional later.
 
-Esse modelo segue os padroes publicos de memoria, aprovacoes e rotinas do agentes.chat. [13][14]
+This model follows the public memory, approval and routine patterns of agentes.chat. [13][14]
 
-## 7. Filas e scheduler
+## 7. Queues and scheduler
 
-### Semantica recomendada
+### Recommended semantics
 
-- fila duravel com estados `created`, `active`, `retry`, `completed`, `failed`, `cancelled`;
-- um run ativo por bot no MVP;
-- lock exclusivo por workspace para escrita;
-- prioridade para interacao humana sobre rotinas;
-- backoff exponencial com jitter;
-- retry apenas para erro transiente;
-- nunca reexecutar automaticamente acao externa sem idempotency key;
-- outbox transacional para mensagens e acoes externas;
-- inbox para eventos recebidos;
-- cron com timezone explicito e politica de ocorrencias perdidas;
-- rotina nunca sobreposta a ela mesma;
-- pausa apos falhas repetidas;
-- orcamento verificado antes de cada chamada ao provedor.
+- durable queue with states `created`, `active`, `retry`, `completed`, `failed`, `cancelled`;
+- one active run per bot in the MVP;
+- exclusive workspace lock for writes;
+- priority for human interaction over routines;
+- exponential backoff with jitter;
+- retry only for transient errors;
+- never re-execute an external action automatically without an idempotency key;
+- transactional outbox for messages and external actions;
+- inbox for received events;
+- cron with an explicit timezone and a policy for missed occurrences;
+- a routine never overlaps itself;
+- pause after repeated failures;
+- budget verified before each provider call.
 
-No alvo com PostgreSQL, `pg-boss` cobre schedule, singleton, retry, heartbeat e dead-letter. [19]
+In the PostgreSQL target, `pg-boss` covers schedule, singleton, retry, heartbeat and dead-letter. [19]
 
-## 8. Observabilidade
+## 8. Observability
 
-### Eventos e timeline
+### Events and timeline
 
-Cada run deve ter uma timeline com:
+Each run must have a timeline with:
 
-- criacao e gatilho;
-- provisionamento;
-- inicio do terminal;
-- mudancas de status;
-- aprovacoes e decisoes;
-- delegados;
-- artefatos;
-- conclusao e motivo;
-- custos e retries.
+- creation and trigger;
+- provisioning;
+- terminal start;
+- status changes;
+- approvals and decisions;
+- delegations;
+- artifacts;
+- completion and reason;
+- costs and retries.
 
-### Metricas
+### Metrics
 
-- profundidade e idade da fila;
-- runs ativos por bot/host;
-- tempo ate primeiro output;
-- tempo bloqueado aguardando humano;
-- latencia de aprovacao;
-- taxa de sucesso, falha e retry;
-- custo por bot/run;
-- CPU, RAM e disco por executor;
-- atraso do consumidor de eventos;
-- frequencia de reconciliacao e `events_lost`.
+- queue depth and age;
+- active runs per bot/host;
+- time to first output;
+- time blocked waiting for a human;
+- approval latency;
+- success, failure and retry rate;
+- cost per bot/run;
+- CPU, RAM and disk per executor;
+- event consumer lag;
+- reconciliation frequency and `events_lost`.
 
-### Logs, traces e auditoria
+### Logs, traces and audit
 
-- OpenTelemetry para traces e metricas.
-- Logs estruturados com `run_id`, `attempt_id`, `bot_id`, `terminal`.
-- Auditoria append-only para decisoes de politica e aprovacao.
-- Telemetria sem prompts, arquivos, nomes de clientes ou conteudo de terminal.
-- `sheeps attach --observe` para depuracao sem assumir o input.
+- OpenTelemetry for traces and metrics.
+- Structured logs with `run_id`, `attempt_id`, `bot_id`, `terminal`.
+- Append-only audit for policy and approval decisions.
+- Telemetry without prompts, files, client names or terminal content.
+- `sheeps attach --observe` for debugging without taking over input.
 
-## 9. Integracoes
+## 9. Integrations
 
-### Nativas
+### Native
 
-- Herdr Core para terminais, eventos e arquivos.
-- Providers via CLI, SDK ou ACP quando disponivel.
-- Git para branches, worktrees e artefatos.
+- Herdr Core for terminals, events and files.
+- Providers via CLI, SDK or ACP when available.
+- Git for branches, worktrees and artifacts.
 
-### Camada de conectores
+### Connector layer
 
-- MCP para ferramentas externas.
+- MCP for external tools.
 - GitHub/GitLab, Sentry, Linear, Notion, Drive, Slack.
-- Acoes de leitura liberadas por escopo.
-- Escritas sensiveis passam pelo Approval Service.
+- Read actions released by scope.
+- Sensitive writes go through the Approval Service.
 
-### Canais de interacao
+### Interaction channels
 
-- TUI e CLI primeiro.
-- Slack/Telegram/Discord/WhatsApp depois.
-- Web e mobile sobre a mesma API.
-- Voz e computer use sao extensoes, nao requisitos do Core.
+- TUI and CLI first.
+- Slack/Telegram/Discord/WhatsApp later.
+- Web and mobile over the same API.
+- Voice and computer use are extensions, not Core requirements.
 
-Os padroes de produto vindos de OpenBot, MausBot e Grok Bot sao uteis: bots persistentes, threads independentes, handoff, rotinas, inbox e attach ao vivo. [15–17]
+The product patterns from OpenBot, MausBot and Grok Bot are useful: persistent bots, independent threads, handoff, routines, inbox and live attach. [15–17]
 
-## 10. Estrategia de testes
+## 10. Test strategy
 
-### Unitarios
+### Unit
 
-- maquina de estados do run;
-- Policy Engine e matriz de aprovacao;
-- idempotencia e transicoes da fila;
-- redacao de segredos;
-- escopo e resolucao de memoria;
-- validacao de webhooks.
+- run state machine;
+- Policy Engine and approval matrix;
+- idempotency and queue transitions;
+- secret redaction;
+- memory scope and resolution;
+- webhook validation.
 
-### Contrato
+### Contract
 
-- testar contra o OpenRPC da versao fixada do `hc`;
-- validar respostas, erros e campos opcionais;
-- garantir compatibilidade com versoes minimas suportadas;
-- nunca confiar em IDs ou nomes previstos; usar os retornados pelo Core.
+- test against the OpenRPC of the pinned `hc` version;
+- validate responses, errors and optional fields;
+- ensure compatibility with minimum supported versions;
+- never trust predicted IDs or names; use those returned by the Core.
 
-### Integracao com Core real
+### Integration with a real Core
 
-Usar `HC_SESSION` e diretorios XDG descartaveis. [3]
+Use `HC_SESSION` and disposable XDG directories. [3]
 
-- agente falso deterministico que emite OSC 7501;
-- fluxos `idle → working → blocked → done/error`;
-- prompt grande e bracketed paste;
-- exit com e sem codigo;
-- filhos, delegacao e cancelamento em arvore;
-- `server restart`, update e perda do holder;
-- `keep`, perda de programa e recuperacao com shell novo;
-- reconexao de maquina remota;
-- eventos atrasados, `missed` e sequencia reiniciada;
-- disco cheio, `spawn_pending` e nome duplicado.
+- deterministic fake agent that emits OSC 7501;
+- `idle → working → blocked → done/error` flows;
+- large prompt and bracketed paste;
+- exit with and without a code;
+- children, delegation and tree cancellation;
+- `server restart`, update and loss of the holder;
+- `keep`, loss of the program and recovery with a new shell;
+- reconnection of a remote machine;
+- delayed events, `missed` and a restarted sequence;
+- full disk, `spawn_pending` and duplicate names.
 
 ### E2E
 
-- criar bot;
-- enviar tarefa;
-- trabalhar em worktree;
-- solicitar aprovacao;
-- aprovar/recusar;
-- entregar artefato;
-- revisar e concluir;
-- assumir terminal e interromper.
+- create bot;
+- send task;
+- work in a worktree;
+- request approval;
+- approve/refuse;
+- deliver artifact;
+- review and complete;
+- take over the terminal and interrupt.
 
-### Seguranca e caos
+### Security and chaos
 
-- prompt injection tentando acessar outro workspace;
-- tentativa de exfiltracao por conector;
-- aprovacao replayada ou expirada;
-- webhook forjado;
-- SSRF e acesso a metadata cloud;
-- kill do Core, holder, container e rede;
-- verificar ausencia de efeitos externos duplicados.
+- prompt injection trying to access another workspace;
+- exfiltration attempt through a connector;
+- replayed or expired approval;
+- forged webhook;
+- SSRF and access to cloud metadata;
+- kill the Core, holder, container and network;
+- verify the absence of duplicate external effects.
 
-CI deve rodar em `instabox-medium`, com `hc` fixado e estado isolado, conforme o padrao de infraestrutura adotado pelo projeto.
+CI must run on `instabox-medium`, with `hc` pinned and isolated state, following the infrastructure standard adopted by the project.
 
-## 11. MVP recomendado
+## 11. Recommended MVP
 
-### Objetivo
+### Goal
 
-Entregar **bots autonomos locais, terminal-first, com isolamento, aprovacao e persistencia**, sem tentar reproduzir todas as plataformas de uma vez.
+Deliver **local autonomous bots, terminal-first, with isolation, approval and persistence**, without trying to reproduce every platform at once.
 
-### Incluido
+### Included
 
-- Linux inicialmente; macOS depois.
-- TUI e CLI do Sheeps.
-- Um provider inicial, preferencialmente OpenCode ou Codex, mais adapter terminal generico.
-- Bots persistentes e runs/threads independentes.
-- Um terminal Herdr por run.
-- SQLite WAL com fila e outbox duraveis.
-- Agendamento manual e cron simples.
-- Limite de um run ativo por bot.
-- Worktree/branch por run.
-- Sandbox descartavel como padrao.
-- Aprovacao para merge, deploy, envio externo e delecao.
-- Memoria FTS basica e resumos de runs.
-- Inbox, timeline, logs e attach.
-- Uma integracao segura, por exemplo GitHub read-only + abertura de PR mediante aprovacao.
-- Delegacao limitada via ferramenta do Sheeps.
+- Linux first; macOS later.
+- sheeps TUI and CLI.
+- One initial provider, preferably OpenCode or Codex, plus a generic terminal adapter.
+- Persistent bots and independent runs/threads.
+- One Herdr terminal per run.
+- SQLite WAL with a durable queue and outbox.
+- Manual scheduling and simple cron.
+- Limit of one active run per bot.
+- Worktree/branch per run.
+- Disposable sandbox as the default.
+- Approval for merge, deploy, external sending and deletion.
+- Basic FTS memory and run summaries.
+- Inbox, timeline, logs and attach.
+- One safe integration, for example GitHub read-only + opening a PR upon approval.
+- Limited delegation via a sheeps tool.
 
-### Fora do MVP
+### Out of scope for the MVP
 
 - multi-tenancy;
-- marketplace de bots;
-- voz;
+- bot marketplace;
+- voice;
 - computer use;
-- autoaperfeicoamento irrestrito;
-- juiz LLM para cada comando;
-- retomada garantida da conversa interna do provider apos reboot;
-- multiplos provedores com paridade total;
-- workflows visuais complexos;
-- cloud gerenciado.
+- unrestricted self-improvement;
+- LLM judge for each command;
+- guaranteed resumption of the provider's internal conversation after a reboot;
+- multiple providers with full parity;
+- complex visual workflows;
+- managed cloud.
 
-### Evolucao sugerida
+### Suggested evolution
 
-1. **Spike:** provar Core, status, isolamento e recuperacao.
-2. **MVP local:** um bot, um run, uma fila, uma aprovacao.
-3. **Produto:** multiplos bots, rotinas, memoria e conectores.
-4. **Equipe:** Postgres, RBAC, multi-host e canais compartilhados.
-5. **Plataforma:** templates, workflows, telemetria avancada e cloud opcional.
+1. **Spike:** prove Core, status, isolation and recovery.
+2. **Local MVP:** one bot, one run, one queue, one approval.
+3. **Product:** multiple bots, routines, memory and connectors.
+4. **Team:** Postgres, RBAC, multi-host and shared channels.
+5. **Platform:** templates, workflows, advanced telemetry and optional cloud.
 
-## 12. Incertezas e experimentos necessarios
+## 12. Uncertainties and required experiments
 
-| Hipotese | Experimento | Criterio de aceite |
+| Hypothesis | Experiment | Acceptance criterion |
 |---|---|---|
-| E possivel retomar a conversa do provider apos cold restart | Rodar tarefa, capturar session ID, encerrar Core e reiniciar host | Mesmo contexto recuperado ou fallback explicito sem rerun |
-| Status OSC 7501 e confiavel nos providers escolhidos | Testar sucesso, bloqueio, cancelamento e erro em cada CLI | Nenhum `idle` falso tratado como autorizacao para enviar input |
-| `terminal.wait` distingue turno corretamente | Enviar varios prompts e observar `turn`, `started` e status | Cada prompt corresponde ao turno esperado |
-| Aprovacoes podem ser exatas o bastante | Comparar telas do provider com SDK/ACP disponivel | Acao identificavel sem scraping; caso contrario, aprovacao sempre humana |
-| Sandbox realmente contem o agente | Tentar escapar por filesystem, rede, processos filhos e socket do Core | Acesso somente ao workspace e egress permitido |
-| Cancelamento encerra toda a arvore | Criar filhos e processos destacados e cancelar o run | Nenhum processo sobrevive a destruicao do sandbox |
-| Reconciliacao cobre perda de eventos | Derrubar subscriber, atrasar leitura e reconectar | Estado final igual ao snapshot autoritativo |
-| Workspaces simultaneos sao seguros | Dois runs editando o mesmo repo | Lock impede conflito ou worktrees isolam completamente |
-| Uso/custo pode ser contabilizado | Comparar logs do provider com telemetria disponivel | Custo observavel ou estimativa claramente marcada |
-| Core funciona bem em container | Subir `hc` e conectar via `hc connect`/stdio | Attach, eventos, upload e cancelamento funcionam |
-| Recursos sao previsiveis | Benchmark com 1, 4 e 8 bots | CPU/RAM dentro do orcamento definido |
-| Atualizacoes nao quebram o adapter | Testar versoes minima, atual e preview | Contrato passa ou degrada com erro explicito |
+| The provider conversation can be resumed after a cold restart | Run a task, capture the session ID, stop the Core and restart the host | Same context recovered, or an explicit fallback without rerun |
+| OSC 7501 status is reliable in the chosen providers | Test success, blocking, cancellation and error in each CLI | No false `idle` treated as authorization to send input |
+| `terminal.wait` distinguishes turns correctly | Send several prompts and observe `turn`, `started` and status | Each prompt matches the expected turn |
+| Approvals can be exact enough | Compare provider screens with the available SDK/ACP | Action identifiable without scraping; otherwise approval is always human |
+| The sandbox really contains the agent | Try to escape via filesystem, network, child processes and the Core socket | Access only to the workspace and allowed egress |
+| Cancellation ends the whole tree | Create children and detached processes and cancel the run | No process survives sandbox destruction |
+| Reconciliation covers event loss | Drop the subscriber, delay reading and reconnect | Final state equals the authoritative snapshot |
+| Simultaneous workspaces are safe | Two runs editing the same repo | Lock prevents conflict or worktrees isolate completely |
+| Usage/cost can be accounted for | Compare provider logs with available telemetry | Cost observable or estimate clearly marked |
+| The Core works well in a container | Start `hc` and connect via `hc connect`/stdio | Attach, events, upload and cancellation work |
+| Resources are predictable | Benchmark with 1, 4 and 8 bots | CPU/RAM within the defined budget |
+| Updates do not break the adapter | Test minimum, current and preview versions | Contract passes or degrades with an explicit error |
 
-## 13. Recomendacao final
+## 13. Final recommendation
 
-Construir o Sheeps como um **orquestrador local-first sobre `herdr-core`**, com estes limites:
+Build sheeps as a **local-first orchestrator on top of `herdr-core`**, with these limits:
 
-1. **Herdr executa; Sheeps decide.**
-2. **Terminal e transporte universal, nao fonte de verdade sobre sucesso.**
-3. **Sandbox e padrao; sessao do Herdr nao e isolamento.**
-4. **Aprovacao humana protege acoes externas sensiveis.**
-5. **Banco duravel do Sheeps e a fonte da verdade; eventos do Core sao sinais.**
-6. **Memoria informa, mas nunca amplia permissoes.**
-7. **MVP pequeno e verificavel antes de equipes, cloud ou marketplace.**
+1. **Herdr runs; sheeps decides.**
+2. **The terminal is the universal transport, not the source of truth about success.**
+3. **Sandbox is the default; a Herdr session is not isolation.**
+4. **Human approval protects sensitive external actions.**
+5. **sheeps' durable database is the source of truth; Core events are signals.**
+6. **Memory informs, but never expands permissions.**
+7. **A small, verifiable MVP comes before teams, cloud or marketplace.**
 
-## 14. Fontes
+## 14. Sources
 
-Acessadas em **24/11/2026**, salvo quando indicado:
+Accessed on **24/11/2026**, unless otherwise noted:
 
-1. [Herdr Core — visao geral](https://herdr.dev/core/)
-2. [README do herdr-core](https://github.com/herdrdev/herdr-core)
-3. [Seguranca e trust do herdr-core](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md)
-4. [API do herdr-core](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md)
-5. [OpenRPC schema do herdr-core](https://github.com/herdrdev/herdr-core/blob/master/schema/hc.openrpc.json)
-6. [Referencia de comandos](https://github.com/herdrdev/herdr-core/blob/master/docs/commands.md)
-7. [Templates de agentes](https://github.com/herdrdev/herdr-core/blob/master/docs/templates.md)
-8. [Maquinas e SSH](https://github.com/herdrdev/herdr-core/blob/master/docs/machines.md)
-9. [Changelog do Core — 0.1.22, 22/11/2026](https://github.com/herdrdev/herdr-core/blob/master/CHANGELOG.md)
-10. [Herdr — distincao entre App, Core e TUI](https://herdr.dev/)
-11. [Documentacao do Herdr TUI](https://herdr.dev/tui/docs/)
+1. [Herdr Core — overview](https://herdr.dev/core/)
+2. [herdr-core README](https://github.com/herdrdev/herdr-core)
+3. [herdr-core security and trust](https://github.com/herdrdev/herdr-core/blob/master/docs/security.md)
+4. [herdr-core API](https://github.com/herdrdev/herdr-core/blob/master/schema/README.md)
+5. [herdr-core OpenRPC schema](https://github.com/herdrdev/herdr-core/blob/master/schema/hc.openrpc.json)
+6. [Command reference](https://github.com/herdrdev/herdr-core/blob/master/docs/commands.md)
+7. [Agent templates](https://github.com/herdrdev/herdr-core/blob/master/docs/templates.md)
+8. [Machines and SSH](https://github.com/herdrdev/herdr-core/blob/master/docs/machines.md)
+9. [Core changelog — 0.1.22, 22/11/2026](https://github.com/herdrdev/herdr-core/blob/master/CHANGELOG.md)
+10. [Herdr — distinction between App, Core and TUI](https://herdr.dev/)
+11. [Herdr TUI documentation](https://herdr.dev/tui/docs/)
 12. [Program Status Protocol — OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)
 13. [agentes.chat](https://agentes.chat/)
-14. [Memoria](https://agentes.chat/pt/docs/memory), [aprovacoes](https://agentes.chat/pt/docs/approvals) e [rotinas](https://agentes.chat/pt/recursos/rotinas-e-missoes) — paginas atualizadas em 14/11/2026
-15. [OpenBot](https://openbot.run/pt) e [README/arquitetura](https://github.com/nightly-labs/openbot)
-16. [MausBot](https://mausbot.com/), [seguranca](https://docs.openmausbot.com/docs/security) e [rotinas](https://docs.openmausbot.com/docs/features/automation)
-17. [Grok Bot](https://x.ai/bot) e [Grok Bot 101](https://x.ai/bot/guides/grok-bot-101)
-18. [Bun SQLite — WAL e transacoes](https://github.com/oven-sh/bun/blob/main/docs/runtime/sqlite.mdx), consultado via Context7
-19. [pg-boss — filas, schedules e retries](https://github.com/timgit/pg-boss), consultado via Context7
+14. [Memory](https://agentes.chat/pt/docs/memory), [approvals](https://agentes.chat/pt/docs/approvals) and [routines](https://agentes.chat/pt/recursos/rotinas-e-missoes) — pages updated on 14/11/2026
+15. [OpenBot](https://openbot.run/pt) and [README/architecture](https://github.com/nightly-labs/openbot)
+16. [MausBot](https://mausbot.com/), [security](https://docs.openmausbot.com/docs/security) and [routines](https://docs.openmausbot.com/docs/features/automation)
+17. [Grok Bot](https://x.ai/bot) and [Grok Bot 101](https://x.ai/bot/guides/grok-bot-101)
+18. [Bun SQLite — WAL and transactions](https://github.com/oven-sh/bun/blob/main/docs/runtime/sqlite.mdx), consulted via Context7
+19. [pg-boss — queues, schedules and retries](https://github.com/timgit/pg-boss), consulted via Context7
