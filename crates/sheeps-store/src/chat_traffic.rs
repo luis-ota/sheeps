@@ -2,9 +2,11 @@
 //!
 //! Only ids and kinds leave this module. Nothing here reads message parts,
 //! queue bodies, commands or any other content column. The cursor is the
-//! SQLite `rowid` high-water mark of each append-only table: `messages` rejects
-//! deletes by trigger and `chat_approvals` only changes state, so rowids only
-//! grow and a committed row is never skipped.
+//! SQLite `rowid` high-water mark of each table. `messages` is append-only by
+//! trigger (no update of identity, no delete). `chat_approvals` is append-only
+//! by convention only: rows are inserted and their state changes, and no
+//! trigger forbids deletes. A gate is reported only while it is still
+//! `pending` at poll time, so a decided or expired gate is skipped.
 
 use rusqlite::params;
 use sheeps_core::chat::Origin;

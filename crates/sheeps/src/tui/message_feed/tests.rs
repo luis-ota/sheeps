@@ -2,8 +2,10 @@
 //! test changes do not touch them.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sheeps_core::chat::{MessageId, Origin, Part, PartId, QueueItemId, SessionId};
 use sheeps_core::ids::BotId;
@@ -12,6 +14,7 @@ use sheeps_store::chat_model::{
     NewChatMessage, NewChatPart, NewChatSession, NewQueueItem, SubmitChatMessage,
 };
 use sheeps_store::chat_traffic::{ChatTrafficKind, ChatTrafficRecord};
+use sheeps_store::migrations::SCHEMA_VERSION;
 use sheeps_store::{ReaderStore, Store};
 use ulid::Ulid;
 
@@ -313,4 +316,209 @@ fn events_drained_while_the_canvas_is_closed_are_discarded() {
     app.show_canvas();
     app.canvas_tick(now, true);
     assert_eq!(app.canvas.pulse_count(), 1);
+}
+
+/// Polls until `ready` holds, failing the test after ten seconds.
+fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "condition not reached in 10s");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Creates a store at `path` with one session for `sheep`.
+fn store_with_session(path: &Path, sheep: BotId) -> (Store, SessionId) {
+    let mut store = Store::open(path).expect("open store");
+    let session = SessionId::from_ulid(Ulid::new());
+    let row = NewChatSession {
+        id: session,
+        flock_id: "flock-a".to_owned(),
+        bot_id: sheep.to_string(),
+        title: "chat".to_owned(),
+        adapter_id: "test".to_owned(),
+        created_at: ts(1),
+    };
+    store.create_chat_session(row).expect("session");
+    (store, session)
+}
+
+fn human_event(sheep: BotId) -> MessageEvent {
+    MessageEvent {
+        from: Endpoint::Foreman,
+        to: Endpoint::Sheep(sheep),
+        gate: false,
+    }
+}
+
+/// A feed that polls every 10 ms, with `sheep` on the roster and the canvas open.
+fn open_feed(path: PathBuf, sheep: BotId) -> MessageFeed {
+    let feed = MessageFeed::watch_every(path, Duration::from_millis(10));
+    feed.set_roster([sheep]);
+    feed.set_open(true);
+    feed
+}
+
+/// Drains until at least one event arrives, returning all of them.
+fn next_events(feed: &MessageFeed) -> Vec<MessageEvent> {
+    let mut events = Vec::new();
+    wait_until(|| {
+        events.extend(feed.drain());
+        !events.is_empty()
+    });
+    events
+}
+
+#[test]
+fn watch_emits_new_traffic_and_never_replays_history() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("state.sqlite3");
+    let sheep = bot();
+    let (mut store, session) = store_with_session(&path, sheep);
+    write_human(&mut store, session, "history", 2);
+
+    let feed = open_feed(path, sheep);
+    wait_until(|| feed.completed_polls() >= 1);
+    write_human(&mut store, session, "new", 3);
+
+    assert_eq!(next_events(&feed), vec![human_event(sheep)]);
+}
+
+#[test]
+fn a_store_that_appears_later_is_picked_up() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("state.sqlite3");
+    let sheep = bot();
+    let feed = open_feed(path.clone(), sheep);
+
+    // Several polls find no store; they must not emit or panic.
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(feed.completed_polls(), 0);
+    assert!(feed.drain().is_empty());
+
+    let (mut store, session) = store_with_session(&path, sheep);
+    wait_until(|| feed.completed_polls() >= 1);
+    write_human(&mut store, session, "after it appeared", 3);
+
+    assert_eq!(next_events(&feed), vec![human_event(sheep)]);
+}
+
+/// Writes a database that is not a herd store at the current version, so the
+/// reader must refuse it without panicking.
+fn foreign_database(path: &Path, version: i64) {
+    let connection = rusqlite::Connection::open(path).expect("foreign database");
+    connection
+        .execute_batch("CREATE TABLE unrelated (x INTEGER);")
+        .expect("unrelated table");
+    connection
+        .pragma_update(None, "user_version", version)
+        .expect("user_version");
+}
+
+#[test]
+fn unusable_schemas_never_panic_and_emit_nothing() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let sheep = bot();
+    // Not initialized, right version without the herd tables, and newer than supported.
+    let versions = [0, SCHEMA_VERSION, SCHEMA_VERSION + 1];
+    for (index, version) in versions.into_iter().enumerate() {
+        let path = directory.path().join(format!("foreign-{index}.sqlite3"));
+        foreign_database(&path, version);
+        let feed = open_feed(path, sheep);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(feed.completed_polls(), 0, "version {version} was read");
+        assert!(feed.drain().is_empty());
+        let worker = feed.worker.as_ref().expect("worker thread");
+        assert!(!worker.is_finished(), "worker died on version {version}");
+    }
+}
+
+#[test]
+fn dropping_the_feed_ends_the_worker() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let feed = open_feed(directory.path().join("missing.sqlite3"), bot());
+    let queue = Arc::clone(&feed.queue);
+    assert!(Arc::strong_count(&queue) > 1, "the worker holds the queue");
+    // `drop` joins the worker, so when it returns the worker has ended.
+    drop(feed);
+    assert_eq!(Arc::strong_count(&queue), 1);
+}
+
+#[test]
+fn closing_the_canvas_stops_polling_and_reopening_starts_from_the_end() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("state.sqlite3");
+    let sheep = bot();
+    let (mut store, session) = store_with_session(&path, sheep);
+    let feed = open_feed(path, sheep);
+    wait_until(|| feed.completed_polls() >= 1);
+
+    feed.set_open(false);
+    // A poll that was already running finishes first; then nothing reads.
+    std::thread::sleep(Duration::from_millis(50));
+    let paused_at = feed.completed_polls();
+    write_human(&mut store, session, "written while closed", 2);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(feed.completed_polls(), paused_at, "polled while closed");
+
+    feed.set_open(true);
+    wait_until(|| feed.completed_polls() > paused_at);
+    write_human(&mut store, session, "written after reopening", 3);
+
+    let events = next_events(&feed);
+    assert_eq!(
+        events.len(),
+        1,
+        "the message written while closed is not shown"
+    );
+}
+
+#[test]
+fn a_store_with_lower_high_water_marks_restarts_from_its_end() {
+    // One directory per store: the writer lock lives next to the database.
+    let first_dir = tempfile::tempdir().expect("temp dir");
+    let second_dir = tempfile::tempdir().expect("temp dir");
+    let sheep = bot();
+    let known: HashSet<BotId> = [sheep].into_iter().collect();
+
+    let first = first_dir.path().join("state.sqlite3");
+    let (mut store, session) = store_with_session(&first, sheep);
+    for (index, text) in ["one", "two", "three"].into_iter().enumerate() {
+        write_human(&mut store, session, text, 2 + index as u64);
+    }
+    let reader = ReaderStore::open(&first).expect("reader");
+    let mut tracker = Tracker::default();
+    let mut out = Vec::new();
+    tracker.step(&reader, &known, &mut out).expect("first poll");
+    write_human(&mut store, session, "four", 9);
+    tracker
+        .step(&reader, &known, &mut out)
+        .expect("second poll");
+    assert_eq!(out, vec![human_event(sheep)]);
+
+    // A restored store has fewer rows, so its high-water marks are lower.
+    let second = second_dir.path().join("state.sqlite3");
+    let (mut restored, restored_session) = store_with_session(&second, sheep);
+    write_human(&mut restored, restored_session, "only", 2);
+    let restored_reader = ReaderStore::open(&second).expect("restored reader");
+    out.clear();
+    tracker
+        .step(&restored_reader, &known, &mut out)
+        .expect("reset poll");
+    assert!(out.is_empty(), "the restored history is not replayed");
+
+    write_human(&mut restored, restored_session, "after restore", 3);
+    tracker
+        .step(&restored_reader, &known, &mut out)
+        .expect("next poll");
+    assert_eq!(out, vec![human_event(sheep)]);
+}
+
+#[test]
+fn closing_the_feed_empties_the_queue() {
+    let feed = MessageFeed::idle();
+    feed.set_open(true);
+    push(&feed.queue, vec![human_event(bot())]);
+    feed.set_open(false);
+    assert!(feed.drain().is_empty());
 }

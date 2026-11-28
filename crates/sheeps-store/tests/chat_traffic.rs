@@ -94,6 +94,10 @@ fn appended(store: &mut Store, session: SessionId, origin: Origin, text: &str, n
 
 /// A pending gate requested by the session, through the coordinator's path.
 fn gate(store: &mut Store, session: SessionId, now: u64) -> String {
+    gate_with_ttl(store, session, now, 600_000)
+}
+
+fn gate_with_ttl(store: &mut Store, session: SessionId, now: u64, ttl_ms: u64) -> String {
     let command = ActionCommand::new(
         ActionKind::Exec,
         vec!["cargo".into(), "test".into()],
@@ -110,7 +114,7 @@ fn gate(store: &mut Store, session: SessionId, now: u64) -> String {
         None,
         "policy-1",
         ts(now),
-        600_000,
+        ttl_ms,
     )
     .unwrap();
     let id = approval.id.to_string();
@@ -279,6 +283,47 @@ fn content_never_leaves_the_store_read() {
     ] {
         assert!(!debug.contains(secret), "{secret} leaked into traffic");
     }
+}
+
+#[test]
+fn messages_and_gates_page_independently_and_an_expired_gate_is_skipped() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let mut store = open(&directory);
+    let session = new_session(&mut store, "bot-a");
+
+    let mut expected = vec![
+        human(&mut store, session, "m1", 2),
+        gate(&mut store, session, 3),
+        human(&mut store, session, "m2", 4),
+        appended(&mut store, session, Origin::Sheep, "m3", 5),
+        gate(&mut store, session, 6),
+    ];
+    // Pending gate that expires before the poll: it must not be reported.
+    let expired = gate_with_ttl(&mut store, session, 7, 100);
+    let closed = store.expire_chat_approvals(ts(1_000)).expect("expire");
+    assert_eq!(closed, 1, "only the short gate expires");
+    expected.sort();
+
+    // One row per table per call: records interleave between the two tables.
+    let reader = ReaderStore::open(database_path(&directory)).expect("reader");
+    let mut cursor = ChatTrafficCursor::default();
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let (records, next) = reader.chat_traffic_after(cursor, 1).expect("traffic");
+        assert!(records.len() <= 2, "at most one row per table per call");
+        seen.extend(records.iter().map(|record| record.id.clone()));
+        if records.is_empty() {
+            break;
+        }
+        cursor = next;
+    }
+
+    seen.sort();
+    assert_eq!(seen, expected, "every live row is read exactly once");
+    assert!(
+        !seen.contains(&expired),
+        "an expired gate is never reported"
+    );
 }
 
 #[test]

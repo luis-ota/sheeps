@@ -39,32 +39,46 @@ Two identity spaces exist and nothing joins them:
   `sheeps.bot`, not `sheeps.bot_id`.
 
 Consequence: a chat sheep named `mimosa` has no canvas tile, so no event can name
-it. The source only emits when a chat session's `bot_id` is the canonical ULID of
-a bot that is on the canvas roster, the explicit identity contract. Nothing
-guesses names, and nothing invents an id.
+it. The source emits only when a chat session's `bot_id` is the canonical `BotId`
+of a bot on the roster. Nothing guesses names, and nothing invents an id.
+
+**Current state, checked in this repository:** no producer writes the
+`sheeps.bot_id` label. The roster therefore has no chat tiles, and the feed does
+not emit in any supported installation today. The `--bot <ULID>` path is not a
+working option: `sheeps chat` only starts a session, and nothing gives the herd
+terminal that label. Making the feed emit needs a producer that labels the terminal
+with the canonical id.
 
 ## 4. Chosen source and how it is read
 
 - **Source:** the chat store (`messages`, `chat_approvals` joined to
   `chat_sessions`), read through a `ReaderStore`. That is the same store the chat
-  route writes; the herd TUI does not read it today, so the TUI opens it read-only.
+  route writes. The herd TUI opens it read-only and never creates or migrates it.
 - **Ids and kinds only.** The read never touches `message_parts`,
   `queue_items`, `command_json` or any content column. The record carries the
   stored id, the session bot string and the kind.
-- **Cursor:** the SQLite `rowid` high-water mark of each table. Both tables are
-  append-only (triggers forbid deletes on `messages`; `chat_approvals` only
-  changes state). `rowid` therefore only grows, and no committed row is skipped. No
-  migration is needed: the existing tables and their `rowid` order are enough.
-- **Start from the end:** the first successful open stores the current maxima and
-  emits nothing, so history written before the canvas opened never appears.
+- **Cursor:** the SQLite `rowid` high-water mark of each table. `messages` is
+  append-only by trigger. `chat_approvals` is append-only by convention only: no
+  trigger forbids deletes, so a deleted row would simply never be seen. A gate is
+  reported only while it is still `pending` at poll time, so a decided or expired
+  gate is skipped. If a poll finds a high-water mark lower than the cursor (a
+  restored or replaced store), the cursor restarts at the store's end.
+- **Start from the end:** the first successful read after the canvas opens stores
+  the current maxima and emits nothing, so history never appears. Reopening the
+  canvas starts again from the end.
 - **Bounded reads:** at most 64 rows per table per poll; a rowid range scan with
   `LIMIT`, no full scans.
-- **Off the UI thread:** a feed thread polls once per second, through its own
-  read-only connection, and pushes mapped events into a queue of at most 256.
-  `drain_message_events` only takes what is queued. The oldest events are dropped
+- **Only while the canvas is open:** the worker thread polls once per second, and
+  only while the canvas is open. Each poll opens a read-only connection, reads, and
+  closes it, so no connection is held across polls: a restore is not blocked, and
+  an old inode is never read. While the canvas is closed the worker does not touch
+  the store, and closing clears the queue.
+- **Off the UI thread:** mapped events go into a queue of at most 256;
+  `drain_message_events` only takes what is queued, and the oldest are dropped
   first. The UI thread never waits for the store.
-- **Store missing or not migrated:** the reader never creates or migrates a
-  database; the feed stays idle and retries each second. No events are invented.
+- **Store missing, unusable or not at the supported schema:** the reader never
+  creates or migrates a database. The worker retries on each poll and emits
+  nothing; it does not panic.
 
 ## 5. Mapping to canvas endpoints
 

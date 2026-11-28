@@ -81,8 +81,13 @@ The badge text is the authoritative state. Colour and motion only support it.
 
 ### Where the events come from
 
-The HerdrRuntime reads the chat store (`state.sqlite3`) read-only, in a background
-thread, once per second. It never creates or migrates the store. Each poll reads
+The HerdrRuntime reads the chat store (`state.sqlite3`) read-only, from a
+background thread, once per second and only while the canvas is open. Each poll
+opens the store, reads, and closes it again: no connection is held between polls,
+so a `sheeps restore` is never blocked and an old file is never read. While the
+canvas is closed nothing touches the store. Reopening the canvas starts from the
+end of the traffic. The reader never creates or migrates the store; a missing or
+incompatible store emits nothing and is retried on the next poll. Each poll reads
 at most 64 new rows per table, by `rowid`, and queues at most 256 events; the
 oldest are dropped first. The UI thread only takes the queue.
 
@@ -91,11 +96,18 @@ oldest are dropped first. The UI thread only takes the queue.
 | human message in a session | foreman | the session's sheep | no |
 | sheep reply in a session | the session's sheep | foreman | no |
 | sheep to sheep `{from, to}` | sheep or foreman (`capataz`) | sheep or foreman | no |
-| pending gate in a session | the session's sheep | foreman | yes |
+| gate still `pending` when polled | the session's sheep | foreman | yes |
 
-System messages are not traffic and produce nothing. The feed starts from the
-store's end, so history written before the canvas opened is never shown. Only ids
-and kinds are read: no message text, command or reason reaches the canvas.
+A gate is reported only while it is still pending at poll time. A gate that was
+decided or expired before the poll is skipped. System messages are not traffic and
+produce nothing. Only ids and kinds are read: no message text, command or reason
+reaches the canvas.
+
+**Nothing is emitted in any supported installation today.** A sheep is drawn as a
+tile only when the herd roster has its canonical `BotId`, from a terminal labelled
+`sheeps.bot_id`. No producer in this repository writes that label, so the roster
+has no chat tiles, and the feed has no endpoint to name. The wiring is real and
+tested, but it is dormant until a producer exists.
 
 ## 6. Interaction
 
@@ -154,21 +166,25 @@ keys and says `paused` while the motion is paused.
 
 ## 9. Limitations
 
-- **Message source: what is covered.** Chat messages (human, sheep reply,
-  sheep to sheep) and pending gates written by `sheeps chat` reach the canvas as
-  pulses. The read is tested against a real store: the events carry the right
-  endpoints, the history before the start is not replayed, the rows per poll are
-  bounded, content never leaves the store read, and an unknown endpoint emits
-  nothing. Closed-canvas drains are discarded.
-- **Message source: what is not covered.** The canvas names sheep by the herd
-  `BotId` from the `sheeps.bot_id` terminal label. Chat sessions are named by a
-  free string (`sheeps chat --bot`, default `mimosa`) and their terminals carry
-  `sheeps.bot` instead. Nothing joins the two, so on a stock install **no event is
-  emitted**: the chat sheep is not a tile. Pulses appear only when a chat session's
-  `--bot` is the canonical ULID of a bot on the canvas roster. Joining the two
-  identities is a producer change, not a reader change. Details and the rejected
-  candidates (herdr events, run approvals, handoffs) are in
-  `docs/architecture/canvas-messages.md`.
+- **Message source: what is covered.** The chat-store reader is tested against a
+  real store and the background worker end to end: traffic written after the
+  feed starts arrives with the right endpoints; history is not replayed; a store
+  that appears later is picked up; an unusable schema neither panics nor emits;
+  dropping the feed ends the worker; closing the canvas stops polling and
+  reopening starts from the end; a restore with lower high-water marks restarts
+  from its end; messages and gates page independently; an expired gate is
+  skipped; content never leaves the store read; an unknown endpoint emits
+  nothing.
+- **Message source: what is not covered.** The roster has no chat tiles today.
+  Chat sessions are named by a free string (`sheeps chat --bot`, default
+  `mimosa`), and no producer in this repository writes the `sheeps.bot_id` label
+  that the canvas uses for tiles. So no message is emitted in any supported
+  installation. The feed does not invent endpoints, and this document does not
+  promise a `--bot <ULID>` path: that path does not exist. Joining the two
+  identities is a producer change, not a reader change. A restore is detected only
+  when its high-water marks are lower; a restore with equal or higher marks is
+  read as continuing traffic. Details and the rejected candidates (herdr events,
+  run approvals, handoffs) are in `docs/architecture/canvas-messages.md`.
 - **No mentions or handoffs.** No store path writes them, so no pulse is drawn for
   them. `MessageEvent` has only `gate` as a kind, so chat and gate pulses are not
   told apart beyond the honey colour.

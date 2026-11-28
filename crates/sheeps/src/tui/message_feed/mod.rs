@@ -1,23 +1,29 @@
 //! Message source for the canvas: chat traffic from the durable store.
 //!
-//! [`MessageFeed`] owns a thread that reads the chat store once per
-//! [`POLL_INTERVAL`] through a read-only `ReaderStore`, maps each record to a
-//! canvas [`MessageEvent`] and queues it. The UI thread only takes the queue in
-//! `drain`; it never waits for the store.
+//! [`MessageFeed`] owns a worker thread. While the canvas is open, the worker
+//! polls the chat store every [`POLL_INTERVAL`]: it opens a read-only
+//! `ReaderStore`, reads the new traffic, maps it to canvas [`MessageEvent`]s,
+//! queues them and drops the connection again. No connection is kept between
+//! polls, so a `sheeps restore` that replaces the file is never blocked and the
+//! worker never reads an old inode. While the canvas is closed the worker does
+//! not touch the store at all. Reopening the canvas starts again from the end
+//! of the traffic.
 //!
+//! The UI thread only takes the queue in `drain`; it never waits for the store.
 //! An event is emitted only when both endpoints are known: the foreman by its
 //! config id, a sheep by a `BotId` on the latest snapshot roster. Anything else
-//! is dropped, so nothing is invented. Phase 1 findings and the limits are in
+//! is dropped. Phase 1 findings and the limits are in
 //! `docs/architecture/canvas-messages.md`.
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::{HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use sheeps_core::ids::BotId;
@@ -26,7 +32,7 @@ use sheeps_store::{ReaderStore, StoreError};
 
 use crate::tui::canvas::{Endpoint, MessageEvent};
 
-/// How often the store is read. The UI never waits for this.
+/// How often the store is read while the canvas is open.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Rows read per table on each poll, so one poll has bounded work.
 pub const MAX_ROWS_PER_POLL: usize = 64;
@@ -37,42 +43,90 @@ pub const FOREMAN_ID: &str = "capataz";
 
 type Queue = Arc<Mutex<VecDeque<MessageEvent>>>;
 type Roster = Arc<Mutex<HashSet<BotId>>>;
+type Activity = Arc<Mutex<OpenState>>;
+
+/// Whether the canvas is open. `generation` changes on every open or close,
+/// so the worker knows to start again from the end after a reopen.
+#[derive(Debug, Default, Clone, Copy)]
+struct OpenState {
+    open: bool,
+    generation: u64,
+}
 
 /// Queue of canvas events fed by a background reader of the chat store.
 pub struct MessageFeed {
     queue: Queue,
     roster: Roster,
+    activity: Activity,
+    completed: Arc<AtomicU64>,
     /// Dropping the sender wakes the worker, which then exits.
-    _stop: Option<Sender<()>>,
+    stop: Option<Sender<()>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl MessageFeed {
-    /// No source: `drain` always returns nothing.
+    /// No source: `drain` always returns nothing and no thread runs.
     pub fn idle() -> Self {
         Self {
             queue: Queue::default(),
             roster: Roster::default(),
-            _stop: None,
+            activity: Activity::default(),
+            completed: Arc::new(AtomicU64::new(0)),
+            stop: None,
+            worker: None,
         }
     }
 
-    /// Starts a reader for the chat store at `path`. The store is opened
-    /// read-only and never created or migrated here; until it opens, the feed
-    /// stays quiet and retries on every poll.
+    /// Starts a worker for the chat store at `path`. The store is never created
+    /// or migrated here; while it is missing or unusable the worker retries on
+    /// every poll and emits nothing.
     pub fn watch(path: PathBuf) -> Self {
+        Self::watch_every(path, POLL_INTERVAL)
+    }
+
+    fn watch_every(path: PathBuf, interval: Duration) -> Self {
         let queue = Queue::default();
         let roster = Roster::default();
+        let activity = Activity::default();
+        let completed = Arc::new(AtomicU64::new(0));
         let (stop, stop_rx) = mpsc::channel();
-        let worker_queue = Arc::clone(&queue);
-        let worker_roster = Arc::clone(&roster);
-        let spawned = thread::Builder::new()
+        let worker = Worker {
+            path,
+            interval,
+            queue: Arc::clone(&queue),
+            roster: Arc::clone(&roster),
+            activity: Arc::clone(&activity),
+            completed: Arc::clone(&completed),
+            stop: stop_rx,
+        };
+        let handle = thread::Builder::new()
             .name("sheeps-canvas-messages".into())
-            .spawn(move || run(&path, &worker_queue, &worker_roster, &stop_rx));
+            .spawn(move || worker.run())
+            .ok();
         Self {
             queue,
             roster,
+            activity,
+            completed,
             // A thread that cannot start leaves the feed idle, never invented.
-            _stop: spawned.is_ok().then_some(stop),
+            stop: handle.is_some().then_some(stop),
+            worker: handle,
+        }
+    }
+
+    /// Opens or closes the feed. Closing stops polling and clears the queue;
+    /// opening starts again from the end of the traffic.
+    pub fn set_open(&self, open: bool) {
+        {
+            let mut state = lock(&self.activity);
+            if state.open == open {
+                return;
+            }
+            state.open = open;
+            state.generation = state.generation.wrapping_add(1);
+        }
+        if !open {
+            lock(&self.queue).clear();
         }
     }
 
@@ -92,30 +146,64 @@ impl MessageFeed {
         }
         queue.drain(..).collect()
     }
+
+    /// Polls that read the store successfully since the feed started.
+    #[cfg(test)]
+    fn completed_polls(&self) -> u64 {
+        self.completed.load(Ordering::SeqCst)
+    }
 }
 
-/// Worker loop: one poll per interval until the feed is dropped.
-fn run(path: &Path, queue: &Queue, roster: &Roster, stop: &Receiver<()>) {
-    let mut reader: Option<ReaderStore> = None;
-    let mut tracker = Tracker::default();
-    loop {
-        match stop.recv_timeout(POLL_INTERVAL) {
-            Err(RecvTimeoutError::Timeout) => {}
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+impl Drop for MessageFeed {
+    fn drop(&mut self) {
+        // Disconnecting wakes the worker at once; joining makes the end
+        // deterministic. A poll already in flight finishes first.
+        self.stop.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
-        if reader.is_none() {
-            reader = ReaderStore::open(path).ok();
-        }
-        let Some(store) = reader.as_ref() else {
-            continue;
-        };
-        // Copy the roster so the UI thread never waits for a query.
-        let known: HashSet<BotId> = lock(roster).clone();
-        let mut events = Vec::new();
-        match tracker.step(store, &known, &mut events) {
-            Ok(()) => push(queue, events),
-            // Reopen on the next poll; the cursor is kept.
-            Err(_) => reader = None,
+    }
+}
+
+struct Worker {
+    path: PathBuf,
+    interval: Duration,
+    queue: Queue,
+    roster: Roster,
+    activity: Activity,
+    completed: Arc<AtomicU64>,
+    stop: Receiver<()>,
+}
+
+impl Worker {
+    fn run(self) {
+        let mut tracker = Tracker::default();
+        let mut generation = None;
+        loop {
+            match self.stop.recv_timeout(self.interval) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+            }
+            let state = *lock(&self.activity);
+            if !state.open {
+                continue;
+            }
+            if generation != Some(state.generation) {
+                // Reopened (or first open): the first poll only records the end.
+                tracker = Tracker::default();
+                generation = Some(state.generation);
+            }
+            // Opened per poll and dropped at its end: no connection is held
+            // across polls, so restores are not blocked and no old inode is read.
+            let Ok(store) = ReaderStore::open(&self.path) else {
+                continue;
+            };
+            let known: HashSet<BotId> = lock(&self.roster).clone();
+            let mut events = Vec::new();
+            if tracker.step(&store, &known, &mut events).is_ok() {
+                push(&self.queue, events);
+                self.completed.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -141,8 +229,8 @@ impl Tracker {
                 self.cursor = Some(head);
                 return Ok(());
             }
-            // The store was replaced by one with lower rowids: start again
-            // from its end, as on the first poll.
+            // The store now has lower high-water marks than the cursor (a
+            // restore or a replaced file): start again from its end.
             Some(cursor) if head.messages < cursor.messages || head.gates < cursor.gates => {
                 self.cursor = Some(head);
                 return Ok(());

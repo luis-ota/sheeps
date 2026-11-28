@@ -122,6 +122,9 @@ pub trait RuntimePort: Send {
     fn drain_message_events(&mut self) -> Vec<super::canvas::MessageEvent> {
         Vec::new()
     }
+    /// Whether the canvas is on screen. A source that reads a store polls only
+    /// while it is open; reopening starts again from the end of the traffic.
+    fn set_canvas_open(&mut self, _open: bool) {}
     /// Explicitly stop the runtime and its agents. Detaching the TUI must not
     /// call this; only the quit confirmation does.
     fn shutdown(&mut self) -> Result<(), String> {

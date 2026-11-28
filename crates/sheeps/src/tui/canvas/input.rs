@@ -84,6 +84,8 @@ impl App {
     /// redraw is requested. `poll` is true on the runtime poll cadence, which is
     /// when messages are drained.
     pub(crate) fn canvas_tick(&mut self, now: Instant, poll: bool) {
+        self.runtime
+            .set_canvas_open(self.overlay == Overlay::Canvas);
         if self.overlay != Overlay::Canvas {
             // Drain and discard: nothing queued while closed is shown later.
             if poll {

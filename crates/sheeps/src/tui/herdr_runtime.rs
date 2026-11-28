@@ -138,6 +138,10 @@ impl RuntimePort for HerdrRuntime {
         self.messages.drain()
     }
 
+    fn set_canvas_open(&mut self, open: bool) {
+        self.messages.set_open(open);
+    }
+
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
         self.call(|reply| Request::Bind(bot_id, reply), ACTOR_TIMEOUT)
     }
