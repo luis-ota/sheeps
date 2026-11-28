@@ -1,5 +1,7 @@
 //! Search validation, cache, budget, and Exa dispatch.
 
+mod reservation;
+
 use serde::Serialize;
 use serde_json::Value;
 use sheeps_core::hash::ContentHash;
@@ -7,7 +9,10 @@ use sheeps_core::time::Timestamp;
 use time::OffsetDateTime;
 use url::Url;
 
-use super::{AuditDraft, Authorization, WebToolsGateway, age_secs, search_timeout};
+use super::{
+    AuditDraft, Authorization, WebToolsGateway, accounting_error, accounting_identity, age_secs,
+    saturating_u32, search_timeout, utc_day,
+};
 use crate::audit::{CacheLayer, Provider};
 use crate::authorization::{ContentTaint, Principal, RequestMeta, SearchRegion};
 use crate::budget::BudgetScope;
@@ -22,6 +27,7 @@ use crate::search::adapter::{ExaRequest, ExaResponse};
 use crate::search::cache::{CachedSearch, CachedSearchPayload};
 use crate::search::dlp::{normalize_objective, normalize_query, screen_json, screen_query};
 use crate::web::sanitize::{sanitize_text, truncate_utf8};
+use reservation::SearchReservation;
 
 const ISO_COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
 
@@ -75,22 +81,18 @@ impl WebToolsGateway {
                         self.begin_pending(principal, draft, class).await?;
                         draft.provider = Some(Provider::Exa);
                         draft.region = Some(principal.search.region);
+                        let snapshot = self
+                            .accounting
+                            .status(&accounting_identity(principal), utc_day(now))
+                            .map_err(accounting_error)?;
                         let outcome = ToolOutcome::SearchStatus(SearchStatusOutcome {
                             region: principal.search.region,
                             data_class: principal.search.data_class,
-                            query_calls: self.quotas.query_calls(principal),
-                            deep_calls: self.quotas.deep_calls(principal),
-                            query_spent_usd_micros: self.budgets.run_spent(
-                                principal,
-                                BudgetScope::Search,
-                                now,
-                            ),
-                            deep_spent_usd_micros: self.budgets.run_spent(
-                                principal,
-                                BudgetScope::SearchDeep,
-                                now,
-                            ),
-                            daily_spent_usd_micros: self.budgets.daily_spent(principal, now),
+                            query_calls: saturating_u32(snapshot.query_calls),
+                            deep_calls: saturating_u32(snapshot.deep_calls),
+                            query_spent_usd_micros: snapshot.search.committed_micros(),
+                            deep_spent_usd_micros: snapshot.search_deep.committed_micros(),
+                            daily_spent_usd_micros: snapshot.daily.committed_micros(),
                             stale_fallback_enabled: principal.search.allow_stale,
                         });
                         Ok((outcome, class, approved))
@@ -200,44 +202,20 @@ impl WebToolsGateway {
             }
         }
 
-        let run_limit = if prepared.deep {
-            principal.search.deep_run_budget_micros
-        } else {
-            principal.search.run_budget_micros
-        };
-        self.budgets.reserve(
-            principal,
-            prepared.scope,
-            prepared.estimate,
-            run_limit,
-            principal.search.daily_budget_micros,
-            now,
-        )?;
-        let max_queries = principal
-            .search
-            .max_queries_per_run
-            .min(self.limits.max_queries_per_run);
-        let max_deep = principal
-            .search
-            .max_deep_calls_per_run
-            .min(self.limits.max_deep_calls_per_run);
-        if let Err(error) =
-            self.quotas
-                .record_search(principal, prepared.deep, max_queries, max_deep, 20, now)
-        {
-            // A failed release keeps the reservation on disk. That only
-            // over-counts spend, and the quota error is the one to report.
-            self.budgets
-                .release(principal, prepared.scope, prepared.estimate, now)
-                .ok();
-            return Err(error);
-        }
+        let SearchReservation {
+            identity,
+            operation_id,
+        } = self.reserve_search(principal, &prepared, now)?;
 
         let timeout = search_timeout(prepared.lite, prepared.deep);
         let first = self.exa.search(prepared.provider.clone(), timeout).await;
-        let (response, degraded) = match first {
-            Ok(response) => (response, false),
-            Err(error) => {
+        // `unknown_charge`: a failed first attempt may have been charged before a
+        // lite retry succeeded. Its reserved estimate then stays on the books.
+        let (response, degraded, unknown_charge) = match first {
+            Ok(response) => (response, false, false),
+            Err(failure) => {
+                let ambiguous = failure.may_have_charged;
+                let error = failure.error;
                 let can_degrade = !prepared.deep
                     && prepared.provider.search_type == "auto"
                     && principal.search.allow_auto_degrade
@@ -250,11 +228,14 @@ impl WebToolsGateway {
                     let mut lite = prepared.provider.clone();
                     lite.search_type = "lite".into();
                     match self.exa.search(lite, search_timeout(true, false)).await {
-                        Ok(response) => (response, true),
-                        Err(lite_error) => {
-                            self.budgets
-                                .release(principal, prepared.scope, prepared.estimate, now)
-                                .ok();
+                        Ok(response) => (response, true, ambiguous),
+                        Err(lite_failure) => {
+                            let lite_error = lite_failure.error;
+                            self.release_if_uncharged(
+                                &identity,
+                                &operation_id,
+                                ambiguous || lite_failure.may_have_charged,
+                            );
                             if prepared.cacheable
                                 && principal.search.allow_stale
                                 && matches!(
@@ -280,9 +261,7 @@ impl WebToolsGateway {
                         }
                     }
                 } else {
-                    self.budgets
-                        .release(principal, prepared.scope, prepared.estimate, now)
-                        .ok();
+                    self.release_if_uncharged(&identity, &operation_id, ambiguous);
                     if prepared.cacheable
                         && principal.search.allow_stale
                         && matches!(
@@ -311,8 +290,14 @@ impl WebToolsGateway {
         let actual = response
             .actual_cost_micros
             .unwrap_or_else(|| estimate_for_type(&final_type));
-        self.budgets
-            .settle(principal, prepared.scope, prepared.estimate, actual, now)?;
+        let charged = if unknown_charge {
+            actual.saturating_add(prepared.estimate)
+        } else {
+            actual
+        };
+        self.accounting
+            .settle(&identity, &operation_id, charged)
+            .map_err(accounting_error)?;
         draft.cost_actual_usd_micros = actual;
         draft.cost_source = if response.actual_cost_micros.is_some() {
             CostSource::Provider

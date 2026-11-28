@@ -8,7 +8,12 @@ use serde_json::{Value, json};
 use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
-use super::{AuditDraft, Authorization, WebToolsGateway, WebToolsLimits};
+use sheeps_core::accounting::{QuotaScope, WEB_CRAWL_JOBS, WEB_MINUTE_REQUESTS, WEB_PAGES};
+
+use super::{
+    AuditDraft, Authorization, WebToolsGateway, WebToolsLimits, minute_window, new_operation_id,
+    quota_dimension,
+};
 use crate::audit::Provider;
 use crate::authorization::{ContentTaint, Principal, RequestMeta, WebGrant};
 use crate::class::{ApprovalClass, WebTool};
@@ -200,8 +205,18 @@ impl WebToolsGateway {
                 .verify_connect(&url.addresses, &observed)
                 .await?;
         }
-        self.quotas
-            .record_web_request(principal, principal.web.max_requests_per_minute, now)?;
+        self.debit_quota(
+            principal,
+            &new_operation_id(),
+            now,
+            vec![quota_dimension(
+                WEB_MINUTE_REQUESTS,
+                QuotaScope::Bot,
+                minute_window(now),
+                1,
+                u64::from(principal.web.max_requests_per_minute),
+            )],
+        )?;
         let outcome = match prepared.kind {
             WebKind::Read {
                 url,
@@ -210,8 +225,18 @@ impl WebToolsGateway {
                 if let Some(outcome) = self.idempotent_get(&idempotency_key, now) {
                     return Ok((outcome, prepared.class, approved));
                 }
-                self.quotas
-                    .reserve_pages(principal, 1, principal.web.max_pages_per_run, now)?;
+                self.debit_quota(
+                    principal,
+                    &new_operation_id(),
+                    now,
+                    vec![quota_dimension(
+                        WEB_PAGES,
+                        QuotaScope::Run,
+                        0,
+                        1,
+                        u64::from(principal.web.max_pages_per_run),
+                    )],
+                )?;
                 let outcome = self.web_read(principal, url, draft, now).await?;
                 self.idempotent_put(idempotency_key, outcome.clone(), now);
                 outcome
@@ -224,18 +249,34 @@ impl WebToolsGateway {
                 if let Some(outcome) = self.idempotent_get(&idempotency_key, now) {
                     return Ok((outcome, prepared.class, approved));
                 }
-                self.quotas
-                    .reserve_pages(principal, 1, principal.web.max_pages_per_run, now)?;
+                self.debit_quota(
+                    principal,
+                    &new_operation_id(),
+                    now,
+                    vec![quota_dimension(
+                        WEB_PAGES,
+                        QuotaScope::Run,
+                        0,
+                        1,
+                        u64::from(principal.web.max_pages_per_run),
+                    )],
+                )?;
                 let outcome = self.web_links(principal, url, limit, draft, now).await?;
                 self.idempotent_put(idempotency_key, outcome.clone(), now);
                 outcome
             }
             WebKind::Batch { urls, input_digest } => {
-                self.quotas.reserve_pages(
+                self.debit_quota(
                     principal,
-                    urls.len() as u32,
-                    principal.web.max_pages_per_run,
+                    &new_operation_id(),
                     now,
+                    vec![quota_dimension(
+                        WEB_PAGES,
+                        QuotaScope::Run,
+                        0,
+                        urls.len() as u64,
+                        u64::from(principal.web.max_pages_per_run),
+                    )],
                 )?;
                 self.web_batch(principal, urls, input_digest, draft, now)
                     .await?
@@ -247,13 +288,21 @@ impl WebToolsGateway {
                 include_paths,
                 exclude_paths,
             } => {
-                self.quotas.reserve_pages(
+                self.debit_quota(
                     principal,
-                    limit as u32,
-                    principal.web.max_pages_per_run,
+                    &new_operation_id(),
                     now,
+                    vec![
+                        quota_dimension(
+                            WEB_PAGES,
+                            QuotaScope::Run,
+                            0,
+                            limit as u64,
+                            u64::from(principal.web.max_pages_per_run),
+                        ),
+                        quota_dimension(WEB_CRAWL_JOBS, QuotaScope::Run, 0, 1, 1),
+                    ],
                 )?;
-                self.quotas.reserve_job(principal, 1, now)?;
                 self.web_crawl_start(
                     principal,
                     url,

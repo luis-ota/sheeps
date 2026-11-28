@@ -343,10 +343,10 @@ fn actual_overspend_is_recorded_and_blocks_new_reservations_on_original_day() {
 fn quota_set_rolls_back_earlier_dimensions_and_operation_marker() {
     let (_directory, owner, adapter) = fixture();
     adapter.debit(&debit_request("first")).unwrap();
-    assert_eq!(
+    assert!(matches!(
         adapter.debit(&debit_request("denied")),
-        Err(AccountingError::QuotaLimit)
-    );
+        Err(AccountingError::QuotaLimit(counter)) if counter == "a_run_requests" || counter == "z_bot_requests"
+    ));
     assert_eq!(count(&owner, "web_accounting_quota_operations"), 1);
     assert_eq!(count(&owner, "web_accounting_quota_debits"), 2);
     // The first dimension of the failed request was rolled back as well.
@@ -396,7 +396,10 @@ fn quota_windows_bot_sharing_and_workspace_isolation() {
     adapter.debit(&debit_request("first")).unwrap();
     let mut request = debit_request("other-run");
     request.identity.run_id = RunId::from_ulid(ulid::Ulid::from(7_u128));
-    assert_eq!(adapter.debit(&request), Err(AccountingError::QuotaLimit));
+    assert!(matches!(
+        adapter.debit(&request),
+        Err(AccountingError::QuotaLimit(_))
+    ));
     request.identity.workspace_id = "workspace-b".into();
     adapter.debit(&request).unwrap();
     request.identity = identity();
@@ -406,7 +409,10 @@ fn quota_windows_bot_sharing_and_workspace_isolation() {
     adapter.debit(&request).unwrap();
     request.operation_id = "inclusive-boundary".into();
     request.dimensions[1].window_start_ms = 200;
-    assert_eq!(adapter.debit(&request), Err(AccountingError::QuotaLimit));
+    assert!(matches!(
+        adapter.debit(&request),
+        Err(AccountingError::QuotaLimit(_))
+    ));
 }
 
 #[test]
@@ -523,7 +529,10 @@ fn concurrent_requests_share_one_owner_and_cannot_oversubscribe() {
         })
         .collect();
     for thread in threads {
-        assert_eq!(thread.join().unwrap(), Err(AccountingError::QuotaLimit));
+        assert!(matches!(
+            thread.join().unwrap(),
+            Err(AccountingError::QuotaLimit(_))
+        ));
     }
 }
 
@@ -561,4 +570,27 @@ fn invalid_numeric_ranges_and_duplicate_dimensions_fail_without_writes() {
     );
     assert_eq!(count(&owner, "web_accounting_quota_operations"), 0);
     assert_eq!(count(&owner, "web_accounting_reservations"), 0);
+}
+
+#[test]
+fn global_quota_counts_every_workspace_in_the_store() {
+    let (_directory, _owner, adapter) = fixture();
+    let global = |operation: &str| {
+        let mut request = debit_request(operation);
+        request.dimensions = vec![QuotaDimension {
+            counter: PROVIDER_SECOND_CALLS.into(),
+            scope: QuotaScope::Global,
+            window_start_ms: 0,
+            amount: 1,
+            limit: 1,
+        }];
+        request
+    };
+    adapter.debit(&global("global-a")).unwrap();
+    let mut other = global("global-b");
+    other.identity.workspace_id = "workspace-b".into();
+    assert!(matches!(
+        adapter.debit(&other),
+        Err(AccountingError::QuotaLimit(_))
+    ));
 }

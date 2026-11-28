@@ -216,6 +216,33 @@ pub struct ExaClient {
     retry: RetryPolicy,
 }
 
+/// A failed logical search and whether a provider charge may have happened.
+///
+/// `may_have_charged` is false only when every attempt ended in a refusal the
+/// provider documents as uncharged (400, 401, 402, 403, 429). The caller must
+/// keep its reservation whenever it is true.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExaFailure {
+    /// Error reported to the caller.
+    pub error: ToolError,
+    /// Whether any attempt may have been charged.
+    pub may_have_charged: bool,
+}
+
+fn failure(error: ToolError, may_have_charged: bool) -> ExaFailure {
+    ExaFailure {
+        error,
+        may_have_charged,
+    }
+}
+
+impl ExaFailure {
+    /// Failure before any request was sent.
+    fn definitive(error: ToolError) -> Self {
+        failure(error, false)
+    }
+}
+
 impl ExaClient {
     /// Region this client is configured for. The gateway refuses a principal
     /// asking for any other region before cache lookup or HTTP dispatch.
@@ -297,23 +324,38 @@ impl ExaClient {
     }
 
     /// Execute one logical search with bounded retries.
-    pub async fn search(&self, request: ExaRequest, timeout: Duration) -> ToolResult<ExaResponse> {
-        let body = request.body()?;
+    ///
+    /// A failure reports whether any attempt may have been charged. Retries
+    /// never clear that flag: a 5xx, a timeout or any unexpected status keeps
+    /// the caller's reservation even when a later attempt is a refusal.
+    pub async fn search(
+        &self,
+        request: ExaRequest,
+        timeout: Duration,
+    ) -> Result<ExaResponse, ExaFailure> {
+        let body = request.body().map_err(ExaFailure::definitive)?;
         let url = format!("{}/search", self.endpoint);
         let mut status_attempts = 0;
         let mut transport_attempts = 0;
+        let mut ambiguous = false;
         loop {
-            let http = HttpRequest::post_json(&url, &body)?
+            let http = HttpRequest::post_json(&url, &body)
+                .map_err(ExaFailure::definitive)?
                 .header("x-api-key", self.key.expose_secret())
                 .timeout(timeout);
             match self.transport.send(http).await {
                 Ok(response) => {
-                    verify_region(&response, self.region)?;
-                    match response.status {
-                        200 => return parse_success(response, request.search_type.clone()),
-                        400 => return Err(ToolError::SearchBadRequest),
-                        401 => return Err(ToolError::SearchAuth),
-                        402 => return Err(ToolError::Budget("provider")),
+                    // A received response may carry a charge, whatever its status.
+                    verify_region(&response, self.region).map_err(|error| failure(error, true))?;
+                    let status = response.status;
+                    match status {
+                        200 => {
+                            return parse_success(response, request.search_type.clone())
+                                .map_err(|error| failure(error, true));
+                        }
+                        400 => return Err(failure(ToolError::SearchBadRequest, ambiguous)),
+                        401 => return Err(failure(ToolError::SearchAuth, ambiguous)),
+                        402 => return Err(failure(ToolError::Budget("provider"), ambiguous)),
                         403 => {
                             let tag = response
                                 .json::<RawError>()
@@ -321,15 +363,17 @@ impl ExaClient {
                                 .and_then(|error| error.tag)
                                 .unwrap_or_default()
                                 .to_ascii_lowercase();
-                            if tag.contains("region") {
-                                return Err(ToolError::SearchRegion);
-                            }
-                            return Err(ToolError::SearchDenied);
+                            let error = if tag.contains("region") {
+                                ToolError::SearchRegion
+                            } else {
+                                ToolError::SearchDenied
+                            };
+                            return Err(failure(error, ambiguous));
                         }
                         429 => {
                             status_attempts += 1;
                             if status_attempts >= self.retry.status_attempts {
-                                return Err(ToolError::RateLimit("exa"));
+                                return Err(failure(ToolError::RateLimit("exa"), ambiguous));
                             }
                             let retry_after = response
                                 .header("retry-after")
@@ -338,16 +382,21 @@ impl ExaClient {
                             sleep_backoff(self.retry, status_attempts, retry_after).await;
                         }
                         500..=599 => {
+                            ambiguous = true;
                             status_attempts += 1;
                             if status_attempts >= self.retry.status_attempts {
-                                return Err(ToolError::SearchUnavailable);
+                                return Err(failure(ToolError::SearchUnavailable, true));
                             }
                             sleep_backoff(self.retry, status_attempts, 0).await;
                         }
-                        _ => return Err(ToolError::SearchBadRequest),
+                        // Not a documented status: the outcome is unknown, so the
+                        // reservation stays. The error is not a degradation trigger.
+                        _ => return Err(failure(ToolError::SearchUndocumentedStatus, true)),
                     }
                 }
                 Err(error) => {
+                    // The request may have reached the provider before it failed.
+                    ambiguous = true;
                     transport_attempts += 1;
                     if transport_attempts >= self.retry.transport_attempts
                         || !matches!(
@@ -355,10 +404,11 @@ impl ExaClient {
                             ToolError::Http | ToolError::HttpTimeout | ToolError::SearchTimeout
                         )
                     {
-                        return Err(match error {
+                        let error = match error {
                             ToolError::HttpTimeout => ToolError::SearchTimeout,
                             other => other,
-                        });
+                        };
+                        return Err(failure(error, true));
                     }
                     sleep_backoff(self.retry, transport_attempts, 0).await;
                 }

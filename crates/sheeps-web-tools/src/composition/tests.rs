@@ -98,8 +98,7 @@ fn full_builder(dir: &Path) -> CompositionBuilder {
         .cell_digest(cell())
         .exa_region(SearchRegion::Us)
         .firecrawl_endpoint("http://127.0.0.1:3002")
-        .budgets(BudgetLedger::open(dir.join("budget.sqlite3")).unwrap())
-        .quotas(QuotaLedger::open(dir.join("quota.sqlite3")).unwrap())
+        .accounting(crate::test_accounting::owned_accounting())
 }
 
 /// Netns root in which the `web-cell` name used by these tests is this
@@ -346,28 +345,10 @@ fn each_missing_dependency_and_volatile_store_fails_closed() {
         ToolError::InvalidRequest("composition.firecrawl_endpoint")
     );
     let mut b = full_builder(dir);
-    b.budgets = None;
+    b.accounting = None;
     assert_eq!(
         WebToolsComposition::new(b).unwrap_err(),
-        ToolError::InvalidRequest("composition.budgets")
-    );
-    let mut b = full_builder(dir);
-    b.budgets = Some(BudgetLedger::default());
-    assert_eq!(
-        WebToolsComposition::new(b).unwrap_err(),
-        ToolError::Budget("store")
-    );
-    let mut b = full_builder(dir);
-    b.quotas = None;
-    assert_eq!(
-        WebToolsComposition::new(b).unwrap_err(),
-        ToolError::InvalidRequest("composition.quotas")
-    );
-    let mut b = full_builder(dir);
-    b.quotas = Some(QuotaLedger::default());
-    assert_eq!(
-        WebToolsComposition::new(b).unwrap_err(),
-        ToolError::Quota("store")
+        ToolError::InvalidRequest("composition.accounting")
     );
 }
 
