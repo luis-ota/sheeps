@@ -1,4 +1,4 @@
-//! Hash SHA-256 canônico para specs e payloads de aprovação.
+//! Canonical SHA-256 hash for specs and approval payloads.
 
 use std::fmt;
 use std::str::FromStr;
@@ -9,23 +9,23 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{DomainError, DomainResult};
 
-/// SHA-256 de um conteúdo canônico, representado em hexadecimal minúsculo.
+/// SHA-256 of canonical content, represented in lowercase hexadecimal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, JsonSchema)]
 #[schemars(with = "String")]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {
-    /// Cria um hash a partir de seus 32 bytes.
+    /// Creates a hash from its 32 bytes.
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
-    /// Retorna os bytes do hash.
+    /// Returns the bytes of the hash.
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
-    /// Interpreta exatamente 64 caracteres hexadecimais minúsculos.
+    /// Parses exactly 64 lowercase hexadecimal characters.
     pub fn from_hex(raw: &str) -> DomainResult<Self> {
         if raw.len() != 64
             || !raw
@@ -43,17 +43,17 @@ impl ContentHash {
         Ok(Self(bytes))
     }
 
-    /// Calcula o SHA-256 da serialização JSON canônica de um valor tipado.
+    /// Computes the SHA-256 of the canonical JSON serialization of a typed value.
     ///
-    /// O workspace não habilita `preserve_order`; objetos são ordenados por
-    /// chave e a ordem dos campos de structs é fixada pelo tipo.
+    /// The workspace does not enable `preserve_order`; objects are sorted by
+    /// key and the field order of structs is fixed by the type.
     pub fn compute_json<T: Serialize>(value: &T) -> DomainResult<Self> {
         let bytes = serde_json::to_vec(value)
-            .map_err(|_| DomainError::invariant("payload deve ser serializável"))?;
+            .map_err(|_| DomainError::invariant("payload must be serializable"))?;
         Ok(Self(Sha256::digest(&bytes).into()))
     }
 
-    /// Calcula o SHA-256 de bytes já materializados por um adapter.
+    /// Computes the SHA-256 of bytes already materialized by an adapter.
     pub fn compute_bytes(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
     }
@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hash_tem_serializacao_hex_canonica() {
+    fn hash_has_canonical_hex_serialization() {
         let hash = ContentHash::compute_bytes(b"sheeps");
         let encoded = serde_json::to_string(&hash).unwrap();
         assert_eq!(encoded, format!("\"{hash}\""));
@@ -103,14 +103,14 @@ mod tests {
     }
 
     #[test]
-    fn hash_rejeita_formato_nao_canonico() {
+    fn hash_rejects_non_canonical_format() {
         for raw in ["", "00", &"A".repeat(64), &"g".repeat(64)] {
             assert!(ContentHash::from_hex(raw).is_err());
         }
     }
 
     #[test]
-    fn json_de_objetos_ordena_chaves() {
+    fn json_objects_sort_keys() {
         let left = serde_json::json!({"b": 2, "a": 1});
         let right = serde_json::json!({"a": 1, "b": 2});
         assert_eq!(

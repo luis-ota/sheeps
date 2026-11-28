@@ -1,4 +1,4 @@
-//! Artefatos são referências a conteúdo externo, nunca conteúdo no domínio.
+//! Artifacts are references to external content, never content in the domain.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -11,48 +11,48 @@ use crate::ids::{ArtifactId, AttemptId, RunId};
 use crate::model::Run;
 use crate::time::Timestamp;
 
-/// Tipo de artefato produzido por um run.
+/// Artifact type produced by a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactKind {
-    /// Patch aplicável.
+    /// Applicable patch.
     Patch,
-    /// Log de testes.
+    /// Test log.
     TestsLog,
-    /// Revisão.
+    /// Review.
     Review,
-    /// Relatório.
+    /// Report.
     Report,
     /// Diff.
     Diff,
-    /// Saída genérica.
+    /// Generic output.
     Output,
 }
 
-/// Referência persistente a um artefato.
+/// Persistent reference to an artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artifact {
-    /// ID do artefato.
+    /// Artifact ID.
     pub id: ArtifactId,
-    /// Run produtor.
+    /// Producing run.
     pub run_id: RunId,
-    /// Attempt produtor.
+    /// Producing attempt.
     pub attempt_id: AttemptId,
-    /// Tipo.
+    /// Type.
     pub kind: ArtifactKind,
-    /// Caminho relativo dentro do diretório de artefatos.
+    /// Relative path inside the artifacts directory.
     pub relative_path: PathBuf,
-    /// Hash obrigatório do conteúdo.
+    /// Required content hash.
     pub content_hash: ContentHash,
-    /// Tamanho obrigatório em bytes.
+    /// Required size in bytes.
     pub size_bytes: u64,
-    /// Instante de registro.
+    /// Recording instant.
     pub created_at: Timestamp,
 }
 
 impl Artifact {
-    /// Cria um artefato garantindo que o attempt pertence ao run.
+    /// Creates an artifact, ensuring the attempt belongs to the run.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: ArtifactId,
@@ -67,7 +67,7 @@ impl Artifact {
     ) -> DomainResult<(Self, DomainEvent)> {
         if run.current_attempt_id != Some(attempt_id) {
             return Err(DomainError::invariant(
-                "artefato deve referenciar o attempt atual do run",
+                "artifact must reference the run's current attempt",
             ));
         }
         validate_relative_path(&relative_path)?;
@@ -98,8 +98,8 @@ impl Artifact {
         Ok((artifact, event))
     }
 
-    /// Valida um artefato reidratado. A relação com o run é verificada pelo
-    /// store/coordinator ao carregar os agregados.
+    /// Validates a rehydrated artifact. The relation to the run is verified by the
+    /// store/coordinator when loading the aggregates.
     pub fn validate(&self) -> DomainResult<()> {
         validate_relative_path(&self.relative_path)
     }
@@ -140,7 +140,7 @@ mod tests {
             BotId::from(Ulid::from_parts(1, 1)),
             "helper".into(),
             HumanId::new("user-1").unwrap(),
-            "Instruções".into(),
+            "Instructions".into(),
             ProviderConfig::new("generic".into(), vec!["provider".into()], "small".into()).unwrap(),
             PathBuf::from("/workspace"),
             PolicySnapshot::new(PolicyVersion::new(1), Fence::Act, BTreeSet::new()),
@@ -150,14 +150,14 @@ mod tests {
         .unwrap();
         let snapshot: BotSnapshot = bot.snapshot();
         let spec_hash =
-            Run::compute_spec_hash("Tarefa", &["Critério".to_string()], &snapshot).unwrap();
+            Run::compute_spec_hash("Task", &["Criterion".to_string()], &snapshot).unwrap();
         Run::from_snapshot(
             RunId::from(Ulid::from_parts(1, 2)),
             bot.id,
             IdempotencyKey::new("run-1").unwrap(),
             crate::model::RunTrigger::Manual,
-            "Tarefa".into(),
-            vec!["Critério".into()],
+            "Task".into(),
+            vec!["Criterion".into()],
             snapshot,
             spec_hash,
             Timestamp::from_millis(2),
@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn artefato_rejeita_path_invalido() {
+    fn artifact_rejects_invalid_path() {
         for path in ["", "/abs", "../escape", "safe/../../escape"] {
             assert!(
                 Artifact::new(
@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn artefato_de_outro_attempt_e_rejeitado() {
+    fn artifact_from_another_attempt_is_rejected() {
         let value = run();
         assert!(
             Artifact::new(

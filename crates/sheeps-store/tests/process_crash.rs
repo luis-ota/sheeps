@@ -42,7 +42,7 @@ fn crash_child_holds_lock_and_commits() {
 }
 
 #[test]
-fn kill_libera_lock_preserva_commit_e_recupera_claim_expirado() {
+fn kill_releases_lock_preserves_commit_and_recovers_expired_claim() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let ready_path = directory.path().join("ready");
@@ -65,19 +65,19 @@ fn kill_libera_lock_preserva_commit_e_recupera_claim_expirado() {
             break;
         }
         if child.try_wait().unwrap().is_some() {
-            panic!("filho encerrou antes de sinalizar prontidão");
+            panic!("child exited before signaling readiness");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let line = std::fs::read_to_string(&ready_path)
-        .expect("filho não sinalizou prontidão dentro do timeout");
-    assert!(line.starts_with("READY"), "handshake inválido: {line}");
+        .expect("child did not signal readiness within the timeout");
+    assert!(line.starts_with("READY"), "invalid handshake: {line}");
     let fields: Vec<&str> = line.split_whitespace().collect();
     let run_id = sheeps_core::ids::RunId::parse(fields[1]).unwrap();
     let bot_id = sheeps_core::ids::BotId::parse(fields[2]).unwrap();
     let outbox_id = ulid::Ulid::from_string(fields[3]).unwrap();
 
-    // A existência do arquivo não é lock: a segunda abertura deve falhar.
+    // The file's existence is not a lock: the second open must fail.
     assert!(matches!(
         Store::open(&path),
         Err(sheeps_store::StoreError::WriterAlreadyRunning { .. })

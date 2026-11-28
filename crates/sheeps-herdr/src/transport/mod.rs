@@ -1,4 +1,4 @@
-//! Transporte de mensagens JSON-RPC.
+//! JSON-RPC message transport.
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -8,15 +8,15 @@ use serde_json::Value;
 
 use crate::error::HerdrError;
 
-/// Transporte full-duplex de mensagens JSON.
+/// Full-duplex JSON message transport.
 #[async_trait]
 pub trait Transport: Send + Sync + std::fmt::Debug {
-    /// Envia uma mensagem.
+    /// Sends a message.
     async fn send(&self, message: Value) -> Result<(), HerdrError>;
 
-    /// Recebe a próxima mensagem ou EOF.
+    /// Receives the next message or EOF.
     async fn recv(&self) -> Result<Value, HerdrError>;
 
-    /// Fecha somente este transporte.
+    /// Closes only this transport.
     async fn close(&self) -> Result<(), HerdrError>;
 }

@@ -1,148 +1,148 @@
-//! Erros tipados do adaptador Herdr.
+//! Typed errors of the Herdr adapter.
 //!
-//! A classificação usa `data.kind` do JSON-RPC, nunca o texto de `message`.
-//! Conteúdo de terminal, argv e ambiente não são incluídos nos erros.
+//! Classification uses `data.kind` from JSON-RPC, never the text of `message`.
+//! Terminal content, argv and environment are not included in errors.
 
 use thiserror::Error;
 
-/// Erros do adaptador do `herdr-core`.
+/// Errors of the `herdr-core` adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HerdrError {
-    /// O runtime ou uma capacidade opcional não está disponível.
-    #[error("herdr-core indisponível: {0}")]
+    /// The runtime or an optional capability is not available.
+    #[error("herdr-core unavailable: {0}")]
     Unavailable(String),
 
-    /// Falha de transporte, EOF ou subprocesso `hc connect`.
-    #[error("falha de transporte do herdr-core: {0}")]
+    /// Transport failure, EOF or the `hc connect` subprocess.
+    #[error("herdr-core transport failure: {0}")]
     Transport(String),
 
-    /// Timeout local. O Core pode ter executado a operação.
-    #[error("timeout em {method} (request {request_id}); resultado ambíguo")]
+    /// Local timeout. The Core may have executed the operation.
+    #[error("timeout in {method} (request {request_id}); result is ambiguous")]
     Timeout {
-        /// Método JSON-RPC.
+        /// JSON-RPC method.
         method: String,
-        /// ID da requisição JSON-RPC.
+        /// JSON-RPC request ID.
         request_id: u64,
     },
 
-    /// Uma operação não idempotente teve resultado incerto.
-    #[error("resultado ambíguo em {method} (request {request_id}); reconcilie antes de repetir")]
+    /// A non-idempotent operation had an uncertain result.
+    #[error("ambiguous result in {method} (request {request_id}); reconcile before retrying")]
     AmbiguousOperation {
-        /// Método JSON-RPC.
+        /// JSON-RPC method.
         method: String,
-        /// ID da requisição JSON-RPC.
+        /// JSON-RPC request ID.
         request_id: u64,
     },
 
-    /// A conexão precisa de uma nova leitura autoritativa antes de operar.
-    #[error("reconciliação necessária: {0}")]
+    /// The connection needs a new authoritative read before operating.
+    #[error("reconciliation required: {0}")]
     ReconcileRequired(String),
 
-    /// Geração de protocolo incompatível.
-    #[error("geração de protocolo {found} não suportada; esperada {expected}")]
+    /// Incompatible protocol generation.
+    #[error("protocol generation {found} not supported; expected {expected}")]
     UnsupportedProtocolGeneration {
-        /// Geração anunciada pelo Core.
+        /// Generation advertised by the Core.
         found: u32,
-        /// Geração suportada pelo cliente.
+        /// Generation supported by the client.
         expected: u32,
     },
 
-    /// Versão do Core abaixo da mínima suportada.
-    #[error("versão do core {found} não suportada; mínima {minimum}")]
+    /// Core version below the minimum supported.
+    #[error("core version {found} not supported; minimum {minimum}")]
     UnsupportedCoreVersion {
-        /// Versão anunciada pelo Core.
+        /// Version advertised by the Core.
         found: String,
-        /// Versão mínima suportada.
+        /// Minimum supported version.
         minimum: String,
     },
 
-    /// Versão acima da matriz testada em modo estrito.
-    #[error("versão do core {found} ainda não testada (testada: {tested})")]
+    /// Version above the tested matrix in strict mode.
+    #[error("core version {found} not tested yet (tested: {tested})")]
     UntestedCoreVersion {
-        /// Versão anunciada pelo Core.
+        /// Version advertised by the Core.
         found: String,
-        /// Versão mais alta validada.
+        /// Highest validated version.
         tested: String,
     },
 
-    /// Método obrigatório ausente no `hello`.
-    #[error("capacidade obrigatória ausente: {0}")]
+    /// Required method missing from `hello`.
+    #[error("required capability missing: {0}")]
     MissingCapability(String),
 
-    /// Erro JSON-RPC preservando metadados estáveis.
-    #[error("erro JSON-RPC {kind} (code {code}, request {request_id}): {message}")]
+    /// JSON-RPC error preserving stable metadata.
+    #[error("JSON-RPC error {kind} (code {code}, request {request_id}): {message}")]
     Rpc {
-        /// Código JSON-RPC.
+        /// JSON-RPC code.
         code: i64,
-        /// `data.kind` estável, quando presente.
+        /// Stable `data.kind`, when present.
         kind: String,
-        /// Mensagem do Core; não contém saída de terminal.
+        /// Core message; does not contain terminal output.
         message: String,
-        /// Dica do Core, quando presente.
+        /// Core hint, when present.
         hint: Option<String>,
-        /// ID da requisição.
+        /// Request ID.
         request_id: u64,
     },
 
-    /// Terminal não encontrado.
-    #[error("terminal desconhecido: {0}")]
+    /// Terminal not found.
+    #[error("unknown terminal: {0}")]
     UnknownTerminal(crate::model::TerminalRef),
 
-    /// Máquina permanente desconhecida ou sem alias atual.
-    #[error("máquina desconhecida: {0}")]
+    /// Permanent machine unknown or without a current alias.
+    #[error("unknown machine: {0}")]
     MachineUnknown(String),
 
-    /// Parâmetros locais inválidos.
-    #[error("parâmetros inválidos: {0}")]
+    /// Invalid local parameters.
+    #[error("invalid parameters: {0}")]
     InvalidParams(String),
 
-    /// Conflito de labels, turno ou identidade.
-    #[error("conflito: {0}")]
+    /// Conflict of labels, turn or identity.
+    #[error("conflict: {0}")]
     Conflict(String),
 
-    /// O terminal está bloqueado pelo programa.
-    #[error("terminal bloqueado: {0}")]
+    /// The terminal is blocked by the program.
+    #[error("terminal blocked: {0}")]
     Blocked(String),
 
-    /// O estado observado não corresponde ao esperado.
-    #[error("status não corresponde ao esperado: {0}")]
+    /// The observed state does not match the expected one.
+    #[error("status does not match the expected one: {0}")]
     StatusMismatch(String),
 
-    /// Nome de terminal duplicado no Core.
-    #[error("nome de terminal já está em uso")]
+    /// Duplicate terminal name in the Core.
+    #[error("terminal name is already in use")]
     NameTaken,
 
-    /// O spawn não conseguiu iniciar o programa.
-    #[error("spawn falhou: {0}")]
+    /// The spawn could not start the program.
+    #[error("spawn failed: {0}")]
     SpawnFailed(String),
 
-    /// O spawn inicial está pendente e não deve ser repetido.
-    #[error("spawn pendente; reconcilie ou cancele explicitamente")]
+    /// The initial spawn is pending and must not be repeated.
+    #[error("spawn pending; reconcile or cancel explicitly")]
     SpawnPending(crate::model::TerminalRef),
 
-    /// O terminal já terminou.
-    #[error("terminal já terminou")]
+    /// The terminal has already ended.
+    #[error("terminal has already ended")]
     Finished,
 
-    /// Operação exige modo framed, fora do cliente plain MVP.
-    #[error("operação exige modo framed: {0}")]
+    /// Operation requires framed mode, outside the MVP plain client.
+    #[error("operation requires framed mode: {0}")]
     NeedsFramed(String),
 
-    /// Attach interativo exige TTY.
-    #[error("attach interativo exige TTY")]
+    /// Interactive attach requires a TTY.
+    #[error("interactive attach requires a TTY")]
     RequiresTty,
 
-    /// O cancelamento não observou o fim de toda a árvore.
-    #[error("cancelamento incompleto: {0}")]
+    /// Cancellation did not observe the end of the whole tree.
+    #[error("incomplete cancellation: {0}")]
     CleanupIncomplete(String),
 
-    /// Erro interno do adaptador.
-    #[error("erro interno do adaptador: {0}")]
+    /// Internal adapter error.
+    #[error("internal adapter error: {0}")]
     Internal(String),
 }
 
 impl HerdrError {
-    /// Identificador estável para logs e CLI.
+    /// Stable identifier for logs and CLI.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Unavailable(_) => "unavailable",
@@ -172,7 +172,7 @@ impl HerdrError {
         }
     }
 
-    /// ID JSON-RPC, quando disponível.
+    /// JSON-RPC ID, when available.
     pub fn request_id(&self) -> Option<u64> {
         match self {
             Self::Timeout { request_id, .. }
@@ -182,7 +182,7 @@ impl HerdrError {
         }
     }
 
-    /// Se a operação deve ser reconciliada antes de qualquer retry.
+    /// Whether the operation must be reconciled before any retry.
     pub fn requires_reconciliation(&self) -> bool {
         matches!(
             self,
@@ -193,7 +193,7 @@ impl HerdrError {
         )
     }
 
-    /// Se o erro representa um terminal ausente após um bind já confirmado.
+    /// Whether the error represents a missing terminal after a binding already confirmed.
     pub fn is_not_found(&self) -> bool {
         matches!(self, Self::UnknownTerminal(_)) || self.rpc_kind() == Some("not_found")
     }
@@ -211,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifica_timeout_como_ambiguo() {
+    fn classifies_timeout_as_ambiguous() {
         let err = HerdrError::Timeout {
             method: "terminal.send".into(),
             request_id: 9,
@@ -222,11 +222,11 @@ mod tests {
     }
 
     #[test]
-    fn nao_confunde_mensagem_com_kind() {
+    fn does_not_confuse_message_with_kind() {
         let err = HerdrError::Rpc {
             code: -32000,
             kind: "not_found".into(),
-            message: "texto livre".into(),
+            message: "free text".into(),
             hint: None,
             request_id: 2,
         };

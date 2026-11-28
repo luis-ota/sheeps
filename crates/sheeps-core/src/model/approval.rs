@@ -1,4 +1,4 @@
-//! Aprovação humana vinculada ao hash de um payload externo exato.
+//! Human approval bound to the hash of an exact external payload.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -13,79 +13,79 @@ use crate::model::{ActorId, HumanId, ReasonCode, validate_nonempty};
 use crate::policy::{Action, PolicyVersion};
 use crate::time::Timestamp;
 
-/// TTL padrão de uma aprovação: 10 minutos.
+/// Default approval TTL: 10 minutes.
 pub const DEFAULT_APPROVAL_TTL_MS: u64 = 10 * 60 * 1_000;
-/// TTL máximo de uma aprovação: 1 hora.
+/// Maximum approval TTL: 1 hour.
 pub const MAX_APPROVAL_TTL_MS: u64 = 60 * 60 * 1_000;
 
-/// Payload externo tipado. Não há JSON livre e `Send` leva apenas um artefato.
+/// Typed external payload. There is no free-form JSON and `Send` carries only an artifact.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "type", content = "data")]
 pub enum ActionPayload {
-    /// Push para um remoto.
+    /// Push to a remote.
     Push {
-        /// Workspace do repositório.
+        /// Repository workspace.
         workspace: PathBuf,
-        /// Nome do remoto.
+        /// Remote name.
         remote: String,
-        /// Branch de origem.
+        /// Source branch.
         branch: String,
-        /// Commit exato.
+        /// Exact commit.
         commit: String,
     },
-    /// Merge entre revisões.
+    /// Merge between revisions.
     Merge {
-        /// Repositório.
+        /// Repository.
         repository: String,
         /// Branch base.
         base: String,
-        /// Branch de origem.
+        /// Source branch.
         head: String,
     },
-    /// Deploy ou rollback de um serviço.
+    /// Deploy or rollback of a service.
     Deploy {
-        /// Serviço.
+        /// Service.
         service: String,
-        /// Ambiente de destino.
+        /// Target environment.
         environment: String,
-        /// Revisão exata.
+        /// Exact revision.
         revision: String,
     },
-    /// Publicação de pacote.
+    /// Package publication.
     Publish {
-        /// Pacote.
+        /// Package.
         package: String,
-        /// Versão.
+        /// Version.
         version: String,
         /// Registry.
         registry: String,
     },
-    /// Envio externo por conector; o corpo é um artefato.
+    /// External send through a connector; the body is an artifact.
     Send {
-        /// Conector.
+        /// Connector.
         connector: String,
-        /// Destino.
+        /// Destination.
         destination: String,
-        /// Artefato com o conteúdo.
+        /// Artifact with the content.
         content_artifact: ArtifactId,
     },
-    /// Deleção de um caminho.
+    /// Deletion of a path.
     Delete {
         /// Workspace.
         workspace: PathBuf,
-        /// Caminho relativo a deletar.
+        /// Relative path to delete.
         path: PathBuf,
     },
 }
 
 impl ActionPayload {
-    /// Valida o payload e retorna seu hash canônico.
+    /// Validates the payload and returns its canonical hash.
     pub fn validated_hash(&self) -> DomainResult<ContentHash> {
         self.validate()?;
         ContentHash::compute_json(self)
     }
 
-    /// Tipo da ação para política e eventos.
+    /// Action type for policy and events.
     pub const fn action(&self) -> Action {
         match self {
             Self::Push { .. } => Action::Push,
@@ -97,7 +97,7 @@ impl ActionPayload {
         }
     }
 
-    /// Valida todos os campos sem ecoar seus valores.
+    /// Validates all fields without echoing their values.
     pub fn validate(&self) -> DomainResult<()> {
         match self {
             Self::Push {
@@ -164,119 +164,119 @@ impl fmt::Debug for ActionPayload {
     }
 }
 
-/// Escopo de consumo de uma aprovação.
+/// Consumption scope of an approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalScope {
-    /// Autoriza exatamente um consumo.
+    /// Authorizes exactly one consumption.
     Once,
-    /// Autoriza repetições do mesmo payload no mesmo run até expirar.
+    /// Authorizes repeats of the same payload in the same run until it expires.
     Run,
 }
 
-/// Estado da aprovação.
+/// Approval state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalStatus {
-    /// Aguardando decisão.
+    /// Waiting for a decision.
     Pending,
-    /// Aprovada para um consumo.
+    /// Approved for one consumption.
     ApprovedOnce,
-    /// Aprovada para repetições do mesmo payload no run.
+    /// Approved for repeats of the same payload in the run.
     ApprovedRun,
-    /// Negada.
+    /// Denied.
     Denied,
-    /// Expirada.
+    /// Expired.
     Expired,
-    /// Substituída por um payload diferente.
+    /// Superseded by a different payload.
     Superseded,
 }
 
 impl ApprovalStatus {
-    /// Retorna se a aprovação está aprovada.
+    /// Returns whether the approval is approved.
     pub const fn is_approved(self) -> bool {
         matches!(self, Self::ApprovedOnce | Self::ApprovedRun)
     }
 
-    /// Retorna se não há mais transição possível.
+    /// Returns whether no further transition is possible.
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Denied | Self::Expired | Self::Superseded)
     }
 }
 
-/// Decisão humana.
+/// Human decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "decision", content = "scope")]
 pub enum ApprovalDecision {
-    /// Aprova no escopo informado.
+    /// Approves within the given scope.
     Approve(ApprovalScope),
-    /// Nega a ação.
+    /// Denies the action.
     Deny,
 }
 
-/// Dados de entrada para um pedido de aprovação.
+/// Input data for an approval request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalRequest {
-    /// Run dono.
+    /// Owning run.
     pub run_id: RunId,
-    /// Attempt solicitante.
+    /// Requesting attempt.
     pub attempt_id: AttemptId,
-    /// Bot solicitante.
+    /// Requesting bot.
     pub requested_by: BotId,
-    /// Payload exato.
+    /// Exact payload.
     pub action: ActionPayload,
-    /// Motivo curto.
+    /// Short reason.
     pub reason_code: ReasonCode,
-    /// Versão da política.
+    /// Policy version.
     pub policy_version: PolicyVersion,
-    /// Escopo solicitado.
+    /// Requested scope.
     pub scope: ApprovalScope,
 }
 
-/// Aprovação persistente. O payload externo não é guardado, apenas seu hash.
+/// Persistent approval. The external payload is not stored, only its hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
-    /// ID da aprovação.
+    /// Approval ID.
     pub id: ApprovalId,
-    /// Run dono.
+    /// Owning run.
     pub run_id: RunId,
-    /// Attempt solicitante.
+    /// Requesting attempt.
     pub attempt_id: AttemptId,
-    /// Bot solicitante.
+    /// Requesting bot.
     pub requested_by: BotId,
-    /// Tipo da ação.
+    /// Action type.
     pub action: Action,
-    /// Hash canônico do payload.
+    /// Canonical payload hash.
     pub payload_hash: ContentHash,
-    /// Motivo curto do pedido.
+    /// Short reason of the request.
     pub reason_code: ReasonCode,
-    /// Versão da política.
+    /// Policy version.
     pub policy_version: PolicyVersion,
-    /// Escopo solicitado/aprovado.
+    /// Requested/approved scope.
     pub scope: ApprovalScope,
-    /// Expiração absoluta.
+    /// Absolute expiration.
     pub expires_at: Timestamp,
-    /// Instante do pedido.
+    /// Request instant.
     pub requested_at: Timestamp,
-    /// Status atual.
+    /// Current status.
     pub status: ApprovalStatus,
-    /// Humano que decidiu.
+    /// Human who decided.
     pub decided_by: Option<HumanId>,
-    /// Instante da decisão.
+    /// Moment of the decision.
     pub decided_at: Option<Timestamp>,
-    /// Justificativa curta da decisão.
+    /// Short justification of the decision.
     pub decision_reason: Option<ReasonCode>,
-    /// Primeiro consumo.
+    /// First consumption.
     pub consumed_at: Option<Timestamp>,
-    /// Último consumo.
+    /// Last consumption.
     pub last_used_at: Option<Timestamp>,
-    /// Aprovação que substituiu esta.
+    /// Approval that superseded this one.
     pub superseded_by: Option<ApprovalId>,
 }
 
 impl Approval {
-    /// Cria um pedido pendente e seu evento na mesma operação lógica.
+    /// Creates a pending request and its event in the same logical operation.
     pub fn request(
         id: ApprovalId,
         request: ApprovalRequest,
@@ -335,7 +335,7 @@ impl Approval {
         Ok((approval, event))
     }
 
-    /// Valida um registro reidratado.
+    /// Validates a rehydrated record.
     pub fn validate(&self) -> DomainResult<()> {
         if self.policy_version.as_u64() == 0 {
             return Err(DomainError::invalid_value("policy_version"));
@@ -356,7 +356,7 @@ impl Approval {
                     || self.last_used_at.is_some()
                     || self.superseded_by.is_some()
                 {
-                    return Err(DomainError::invariant("aprovação pendente inconsistente"));
+                    return Err(DomainError::invariant("pending approval is inconsistent"));
                 }
             }
             ApprovalStatus::ApprovedOnce | ApprovalStatus::ApprovedRun => {
@@ -365,12 +365,12 @@ impl Approval {
                     || self.decision_reason.is_none()
                     || self.superseded_by.is_some()
                 {
-                    return Err(DomainError::invariant("aprovação aprovada inconsistente"));
+                    return Err(DomainError::invariant("approved approval is inconsistent"));
                 }
                 match (self.status, self.scope) {
                     (ApprovalStatus::ApprovedOnce, ApprovalScope::Once)
                     | (ApprovalStatus::ApprovedRun, ApprovalScope::Run) => {}
-                    _ => return Err(DomainError::invariant("escopo da aprovação inconsistente")),
+                    _ => return Err(DomainError::invariant("approval scope is inconsistent")),
                 }
             }
             ApprovalStatus::Denied => {
@@ -380,17 +380,19 @@ impl Approval {
                     || self.consumed_at.is_some()
                     || self.last_used_at.is_some()
                 {
-                    return Err(DomainError::invariant("aprovação negada inconsistente"));
+                    return Err(DomainError::invariant("denied approval is inconsistent"));
                 }
             }
             ApprovalStatus::Expired => {
                 if self.consumed_at.is_some() || self.last_used_at.is_some() {
-                    return Err(DomainError::invariant("aprovação expirada foi consumida"));
+                    return Err(DomainError::invariant("expired approval was consumed"));
                 }
             }
             ApprovalStatus::Superseded => {
                 if self.superseded_by.is_none() || self.superseded_by == Some(self.id) {
-                    return Err(DomainError::invariant("supersessão sem aprovação válida"));
+                    return Err(DomainError::invariant(
+                        "supersession without a valid approval",
+                    ));
                 }
             }
         }
@@ -411,8 +413,8 @@ impl Approval {
         Ok(())
     }
 
-    /// Registra decisão humana. Se o prazo venceu, expira e devolve o fato de
-    /// expiração em vez de aceitar uma decisão tardia.
+    /// Records a human decision. If the deadline has passed, it expires and returns the
+    /// expiration fact instead of accepting a late decision.
     pub fn decide(
         &mut self,
         actor: ActorId,
@@ -430,7 +432,7 @@ impl Approval {
             return Err(DomainError::Conflict(ConflictCode::ApprovalAlreadyDecided));
         }
         if now >= self.expires_at {
-            return Ok(self.expire(now, meta)?.expect("aprovação pendente expira"));
+            return Ok(self.expire(now, meta)?.expect("pending approval expires"));
         }
         self.status = match decision {
             ApprovalDecision::Approve(ApprovalScope::Once) => ApprovalStatus::ApprovedOnce,
@@ -455,7 +457,7 @@ impl Approval {
         .with_policy(self.policy_version))
     }
 
-    /// Expira pedidos pendentes ou aprovações ainda não consumidas no prazo.
+    /// Expires pending requests or approvals not yet consumed past the deadline.
     pub fn expire(&mut self, now: Timestamp, meta: EventMeta) -> DomainResult<Option<DomainEvent>> {
         self.validate()?;
         if self.status == ApprovalStatus::Expired {
@@ -490,8 +492,8 @@ impl Approval {
         ))
     }
 
-    /// Consome o payload exato no run aprovado. A chave externa de
-    /// idempotência é `(approval_id, payload_hash)`.
+    /// Consumes the exact payload in the approved run. The external idempotency key
+    /// is `(approval_id, payload_hash)`.
     pub fn consume(
         &mut self,
         run_id: RunId,
@@ -547,8 +549,8 @@ impl Approval {
         .with_policy(self.policy_version))
     }
 
-    /// Marca uma aprovação como substituída por um payload diferente,
-    /// preservando a auditoria da decisão anterior.
+    /// Marks an approval as superseded by a different payload,
+    /// preserving the audit trail of the previous decision.
     pub fn supersede(
         &mut self,
         superseded_by: ApprovalId,
@@ -583,7 +585,7 @@ impl Approval {
         .with_policy(self.policy_version))
     }
 
-    /// Chave que o conector deve usar para evitar repetir o efeito externo.
+    /// Key the connector must use to avoid repeating the external effect.
     pub const fn authorization_key(&self) -> (ApprovalId, ContentHash) {
         (self.id, self.payload_hash)
     }
@@ -673,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn pedido_exige_payload_politica_motivo_e_ttl_validos() {
+    fn request_requires_valid_payload_policy_reason_and_ttl() {
         assert_eq!(
             approval(ApprovalScope::Once).expires_at,
             Timestamp::from_millis(601_000)
@@ -711,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn bot_nao_pode_decidir() {
+    fn bot_cannot_decide() {
         let mut value = approval(ApprovalScope::Once);
         let (_, _, bot) = ids();
         assert_eq!(
@@ -729,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn decisao_tardia_expira_em_vez_de_aprovar() {
+    fn late_decision_expires_instead_of_approving() {
         let mut value = approval(ApprovalScope::Once);
         let event = value
             .decide(
@@ -745,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn payload_alterado_nao_consume_aprovacao() {
+    fn changed_payload_does_not_consume_approval() {
         let mut value = approval(ApprovalScope::Once);
         approve(&mut value, ApprovalScope::Once, 2_000);
         let changed = ActionPayload::Deploy {
@@ -770,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn once_consome_uma_vez_e_run_repete_payload_exato() {
+    fn once_consumes_once_and_run_repeats_exact_payload() {
         let mut once = approval(ApprovalScope::Once);
         approve(&mut once, ApprovalScope::Once, 2_000);
         once.consume(
@@ -811,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn aprovacao_pendente_e_aprovada_nao_usada_expiram() {
+    fn pending_and_approved_unused_approvals_expire() {
         let mut pending = approval(ApprovalScope::Once);
         assert_eq!(
             pending
@@ -830,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn supersessao_preserva_auditoria() {
+    fn supersession_preserves_audit() {
         let mut value = approval(ApprovalScope::Once);
         approve(&mut value, ApprovalScope::Once, 2_000);
         let replacement = ApprovalId::from(Ulid::from_parts(1, 99));
@@ -869,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_redige_payload() {
+    fn debug_redacts_payload() {
         let rendered = format!("{:?}", payload());
         assert!(rendered.contains("REDACTED"));
         assert!(!rendered.contains("production"));
@@ -877,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn politica_continua_exigindo_humano() {
+    fn policy_keeps_requiring_human() {
         let policy = crate::policy::PolicySnapshot::new(
             PolicyVersion::new(1),
             Fence::Act,

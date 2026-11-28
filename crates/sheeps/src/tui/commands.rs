@@ -1,4 +1,4 @@
-//! Registro único de comandos, atalhos e metadados para palette/ajuda/rodapé.
+//! Single command registry, shortcuts and metadata for palette/help/footer.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -387,7 +387,7 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
         (KeyCode::Char('?'), CommandContext::Attach, _, _) => Some(CommandId::Help),
         (KeyCode::Char('a'), CommandContext::Approval, false, true) => Some(CommandId::Approve),
         (KeyCode::Char('d'), CommandContext::Approval, false, true) => Some(CommandId::Reject),
-        // Em attach, `Esc` pertence ao CLI; overlays tratam o próprio `Esc`.
+        // In attach, `Esc` belongs to the CLI; overlays handle their own `Esc`.
         (KeyCode::Esc, CommandContext::Attach, _, _) => None,
         (KeyCode::Esc, _, false, _) => Some(CommandId::CloseOverlay),
         _ => None,
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn todo_texto_de_comando_e_minusculo() {
+    fn every_command_text_is_lowercase() {
         for entry in &COMMANDS {
             for (field, value) in [
                 ("category", entry.category),
@@ -440,14 +440,14 @@ mod tests {
             ] {
                 assert!(
                     !value.chars().any(char::is_uppercase),
-                    "{field} precisa ser minúsculo: {value:?}"
+                    "{field} must be lowercase: {value:?}"
                 );
             }
         }
     }
 
     #[test]
-    fn registry_e_unico_e_sem_ids_duplicados() {
+    fn registry_is_unique_and_without_duplicate_ids() {
         let mut ids: Vec<_> = COMMANDS.iter().map(|entry| entry.id).collect();
         let total = ids.len();
         ids.sort_by_key(|id| format!("{id:?}"));
@@ -456,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn attach_nao_rouba_esc_q() {
+    fn attach_does_not_steal_esc_q() {
         assert_eq!(
             resolve(
                 key(KeyCode::Esc, KeyModifiers::NONE),
@@ -478,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn prefixo_aceita_teclas_sem_ctrl_e_atalhos_de_largura() {
+    fn prefix_accepts_keys_without_ctrl_and_width_shortcuts() {
         assert_eq!(
             resolve_prefixed(key(KeyCode::Char(']'), KeyModifiers::NONE)),
             Some(Some(CommandId::SidebarWider))
@@ -540,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn teclas_de_release_sao_ignoradas() {
+    fn release_keys_are_ignored() {
         let event = KeyEvent::new_with_kind(
             KeyCode::Char('a'),
             KeyModifiers::NONE,

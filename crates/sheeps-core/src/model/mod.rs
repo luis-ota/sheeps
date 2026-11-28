@@ -1,5 +1,5 @@
-//! Agregados e valores do domínio. Todos os construtores validam invariantes;
-//! adaptadores devem chamar `validate()` ao reidratar registros persistidos.
+//! Aggregates and domain values. All constructors validate invariants;
+//! adapters must call `validate()` when rehydrating persisted records.
 
 pub mod approval;
 pub mod artifact;
@@ -24,20 +24,20 @@ pub use memory::*;
 pub use run::*;
 pub use schedule::*;
 
-/// Tamanho máximo de uma chave de idempotência.
+/// Maximum size of an idempotency key.
 pub const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
-/// Tamanho máximo de uma identidade humana opaca.
+/// Maximum size of an opaque human identity.
 pub const MAX_HUMAN_ID_LEN: usize = 256;
-/// Tamanho máximo de um código de motivo.
+/// Maximum size of a reason code.
 pub const MAX_REASON_CODE_LEN: usize = 96;
 
-/// Chave não vazia e limitada, sem espaços ou marcadores de segredo.
+/// Non-empty, bounded key, without spaces or secret markers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct IdempotencyKey(String);
 
 impl IdempotencyKey {
-    /// Valida e cria uma chave de idempotência.
+    /// Validates and creates an idempotency key.
     pub fn new(raw: impl Into<String>) -> DomainResult<Self> {
         let raw = raw.into();
         validate_short_token("idempotency_key", &raw, MAX_IDEMPOTENCY_KEY_LEN)?;
@@ -47,7 +47,7 @@ impl IdempotencyKey {
         Ok(Self(raw))
     }
 
-    /// Retorna a chave como texto.
+    /// Returns the key as text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -59,13 +59,13 @@ impl fmt::Display for IdempotencyKey {
     }
 }
 
-/// Identidade opaca fornecida pela camada de autenticação.
+/// Opaque identity supplied by the authentication layer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct HumanId(String);
 
 impl HumanId {
-    /// Valida e cria uma identidade humana opaca.
+    /// Validates and creates an opaque human identity.
     pub fn new(raw: impl Into<String>) -> DomainResult<Self> {
         let raw = raw.into();
         validate_short_token("human_id", &raw, MAX_HUMAN_ID_LEN)?;
@@ -75,7 +75,7 @@ impl HumanId {
         Ok(Self(raw))
     }
 
-    /// Retorna o identificador opaco.
+    /// Returns the opaque identifier.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -87,23 +87,23 @@ impl fmt::Display for HumanId {
     }
 }
 
-/// Ator de uma decisão ou comando.
+/// Actor of a decision or command.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum ActorId {
-    /// Pessoa autenticada.
+    /// Authenticated person.
     Human(HumanId),
-    /// Bot do sistema.
+    /// System bot.
     Bot(BotId),
 }
 
-/// Código curto de motivo, adequado para eventos e logs.
+/// Short reason code, suitable for events and logs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ReasonCode(String);
 
 impl ReasonCode {
-    /// Valida e cria um código de motivo.
+    /// Validates and creates a reason code.
     pub fn new(raw: impl Into<String>) -> DomainResult<Self> {
         let raw = raw.into();
         validate_short_token("reason_code", &raw, MAX_REASON_CODE_LEN)?;
@@ -116,7 +116,7 @@ impl ReasonCode {
         Ok(Self(raw))
     }
 
-    /// Retorna o código.
+    /// Returns the code.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -128,13 +128,13 @@ impl fmt::Display for ReasonCode {
     }
 }
 
-/// Confiança explícita de uma memória, entre 0 e 100.
+/// Explicit memory confidence, between 0 and 100.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Confidence(u8);
 
 impl Confidence {
-    /// Cria uma confiança no intervalo permitido.
+    /// Creates a confidence within the allowed range.
     pub const fn new(value: u8) -> DomainResult<Self> {
         if value > 100 {
             return Err(DomainError::invalid_value("confidence"));
@@ -142,18 +142,18 @@ impl Confidence {
         Ok(Self(value))
     }
 
-    /// Retorna o valor de 0 a 100.
+    /// Returns the value from 0 to 100.
     pub const fn as_u8(self) -> u8 {
         self.0
     }
 }
 
-/// Chave única de uma ocorrência de schedule.
+/// Unique key of a schedule occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct OccurrenceKey {
-    /// Schedule dono da ocorrência.
+    /// Schedule that owns the occurrence.
     pub schedule_id: crate::ids::ScheduleId,
-    /// Instante calculado pelo scheduler externo.
+    /// Instant calculated by the external scheduler.
     pub scheduled_for: crate::time::Timestamp,
 }
 
@@ -214,7 +214,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chaves_e_identidades_tem_limites() {
+    fn keys_and_identities_have_limits() {
         assert!(IdempotencyKey::new("run-1").is_ok());
         assert!(IdempotencyKey::new("").is_err());
         assert!(IdempotencyKey::new("a".repeat(129)).is_err());
@@ -224,18 +224,18 @@ mod tests {
     }
 
     #[test]
-    fn motivo_e_confianca_sao_validados() {
+    fn reason_and_confidence_are_validated() {
         assert_eq!(
             ReasonCode::new("checks_failed").unwrap().as_str(),
             "checks_failed"
         );
-        assert!(ReasonCode::new("motivo com espaço").is_err());
+        assert!(ReasonCode::new("reason with space").is_err());
         assert_eq!(Confidence::new(100).unwrap().as_u8(), 100);
         assert!(Confidence::new(101).is_err());
     }
 
     #[test]
-    fn ator_nao_confunde_humano_e_bot() {
+    fn actor_does_not_confuse_human_and_bot() {
         let human = ActorId::Human(HumanId::new("user-1").unwrap());
         let bot = ActorId::Bot(BotId::from_ulid(ulid::Ulid::from_parts(1, 1)));
         assert_ne!(human, bot);

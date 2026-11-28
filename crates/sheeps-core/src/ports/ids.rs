@@ -1,4 +1,4 @@
-//! Geração centralizada de identidades.
+//! Centralized identity generation.
 
 use ulid::Ulid;
 
@@ -11,48 +11,48 @@ use crate::ids::{
     ApprovalId, ArtifactId, AttemptId, BotId, CorrelationId, EventId, MemoryId, RunId, ScheduleId,
 };
 
-/// Porta object-safe para criar IDs. Persistência e testes devem injetar um
-/// gerador determinístico; produção pode usar [`UlidIdGenerator`].
+/// Object-safe port for creating IDs. Persistence and tests must inject a
+/// deterministic generator; production may use [`UlidIdGenerator`].
 pub trait IdGenerator {
-    /// Cria um ID de bot.
+    /// Creates a bot ID.
     fn bot_id(&mut self) -> DomainResult<BotId>;
-    /// Cria um ID de run.
+    /// Creates a run ID.
     fn run_id(&mut self) -> DomainResult<RunId>;
-    /// Cria um ID de attempt.
+    /// Creates an attempt ID.
     fn attempt_id(&mut self) -> DomainResult<AttemptId>;
-    /// Cria um ID de aprovação.
+    /// Creates an approval ID.
     fn approval_id(&mut self) -> DomainResult<ApprovalId>;
-    /// Cria um ID de artefato.
+    /// Creates an artifact ID.
     fn artifact_id(&mut self) -> DomainResult<ArtifactId>;
-    /// Cria um ID de memória.
+    /// Creates a memory ID.
     fn memory_id(&mut self) -> DomainResult<MemoryId>;
-    /// Cria um ID de schedule.
+    /// Creates a schedule ID.
     fn schedule_id(&mut self) -> DomainResult<ScheduleId>;
-    /// Cria um ID de evento.
+    /// Creates an event ID.
     fn event_id(&mut self) -> DomainResult<EventId>;
-    /// Cria um ID de correlação.
+    /// Creates a correlation ID.
     fn correlation_id(&mut self) -> DomainResult<CorrelationId>;
-    /// Cria um ID de sessão de chat.
+    /// Creates a chat session ID.
     fn session_id(&mut self) -> DomainResult<SessionId>;
-    /// Cria um ID de mensagem.
+    /// Creates a message ID.
     fn message_id(&mut self) -> DomainResult<MessageId>;
-    /// Cria um ID de parte de mensagem.
+    /// Creates a message part ID.
     fn part_id(&mut self) -> DomainResult<PartId>;
-    /// Cria um ID de turno.
+    /// Creates a turn ID.
     fn turn_id(&mut self) -> DomainResult<TurnId>;
-    /// Cria um ID de item de fila.
+    /// Creates a queue item ID.
     fn queue_item_id(&mut self) -> DomainResult<QueueItemId>;
-    /// Cria um ID de gate do chat.
+    /// Creates a chat gate ID.
     fn chat_approval_id(&mut self) -> DomainResult<ChatApprovalId>;
-    /// Cria um ID de grant.
+    /// Creates a grant ID.
     fn grant_id(&mut self) -> DomainResult<GrantId>;
-    /// Cria um ID de evento da UI.
+    /// Creates a UI event ID.
     fn chat_event_id(&mut self) -> DomainResult<ChatEventId>;
-    /// Cria um ID de auditoria.
+    /// Creates an audit ID.
     fn audit_id(&mut self) -> DomainResult<AuditId>;
 }
 
-/// Gerador de produção baseado em ULIDs aleatórios.
+/// Production generator based on random ULIDs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UlidIdGenerator;
 

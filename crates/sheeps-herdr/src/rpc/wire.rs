@@ -1,6 +1,6 @@
-//! DTOs de wire tolerantes a campos novos.
+//! Wire DTOs tolerant of new fields.
 //!
-//! Nenhum tipo externo usa `deny_unknown_fields`: o protocolo 0.x pode crescer.
+//! No external type uses `deny_unknown_fields`: the 0.x protocol may grow.
 
 use std::collections::BTreeMap;
 
@@ -211,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_tolera_campos_ausentes_e_desconhecidos() {
+    fn terminal_tolerates_missing_and_unknown_fields() {
         let value = serde_json::json!({
             "address": "t7",
             "labels": {},
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn status_desconhecido_e_preservado() {
+    fn unknown_status_is_preserved() {
         let value = serde_json::json!({"state": "future-state", "future": 1});
         let status: StatusWire = serde_json::from_value(value).unwrap();
         assert_eq!(status.state, "future-state");

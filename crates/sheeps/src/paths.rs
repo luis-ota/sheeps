@@ -1,16 +1,16 @@
-//! Caminhos nativos via `directories` (docs/engineering/foundation.md §8).
-//! Placeholder: nenhum arquivo ou diretório é criado nesta fase.
+//! Native paths via `directories` (docs/engineering/foundation.md §8).
+//! Placeholder: no file or directory is created in this phase.
 
 use std::path::PathBuf;
 
-/// Diretório de configuração global (`$XDG_CONFIG_HOME/sheeps` no Linux;
-/// caminhos nativos no macOS/Windows).
+/// Global configuration directory (`$XDG_CONFIG_HOME/sheeps` on Linux;
+/// native paths on macOS/Windows).
 pub fn config_dir() -> Option<PathBuf> {
     project_dirs().map(|dirs| dirs.config_dir().to_owned())
 }
 
-/// Diretório local de dados (placeholder do futuro diretório de estado;
-/// a versão final usará `$XDG_STATE_HOME/sheeps/<rebanho>/state.sqlite3`).
+/// Local data directory (placeholder for the future state directory;
+/// the final version will use `$XDG_STATE_HOME/sheeps/<herd>/state.sqlite3`).
 pub fn state_dir() -> Option<PathBuf> {
     project_dirs().map(|dirs| dirs.data_local_dir().to_owned())
 }

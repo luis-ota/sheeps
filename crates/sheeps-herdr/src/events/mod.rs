@@ -1,4 +1,4 @@
-//! Subscrição de eventos, heartbeat e reconciliação.
+//! Event subscription, heartbeat and reconciliation.
 
 mod reconcile;
 mod reducer;
@@ -18,163 +18,163 @@ use serde::{Deserialize, Serialize};
 use crate::error::HerdrError;
 use crate::model::{ForegroundProcess, ProgramStatus, TerminalRecord, TerminalRef, TerminalState};
 
-/// Motivo de um snapshot autoritativo.
+/// Reason for an authoritative snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnapshotCause {
-    /// Primeira subscrição.
+    /// First subscription.
     Initial,
-    /// Reconexão; cursor antigo foi descartado.
+    /// Reconnection; old cursor was discarded.
     Reconnect,
-    /// Notificação `missed` com snapshot novo.
+    /// `missed` notification with a new snapshot.
     Missed,
 }
 
-/// Atualização entregue ao consumidor.
+/// Update delivered to the consumer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventUpdate {
-    /// Snapshot atômico de terminais.
+    /// Atomic snapshot of terminals.
     Snapshot {
-        /// Época da subscrição, incrementada a cada reconexão.
+        /// Subscription epoch, incremented on each reconnection.
         epoch: u64,
-        /// Sequência inicial do snapshot.
+        /// Initial sequence of the snapshot.
         seq: u64,
-        /// Motivo do snapshot.
+        /// Snapshot reason.
         cause: SnapshotCause,
-        /// Terminais observados.
+        /// Observed terminals.
         terminals: Vec<TerminalRecord>,
     },
-    /// Evento sequenciado.
+    /// Sequenced event.
     Event {
-        /// Época da subscrição.
+        /// Subscription epoch.
         epoch: u64,
-        /// Evento envelopado.
+        /// Enveloped event.
         event: EventEnvelope,
     },
     /// Heartbeat do Core.
     Heartbeat {
-        /// Época da subscrição.
+        /// Subscription epoch.
         epoch: u64,
-        /// Sequência atual.
+        /// Current sequence.
         seq: u64,
     },
-    /// O consumidor atrasou e a fila local encheu.
+    /// The consumer fell behind and the local queue filled up.
     Lagged {
-        /// Eventos não entregues, no mínimo.
+        /// Undelivered events, at minimum.
         skipped: u64,
     },
-    /// Gap, evento inválido ou heartbeat atrasado.
+    /// Gap, invalid event or late heartbeat.
     ReconcileRequired {
-        /// Motivo estável.
+        /// Stable reason.
         reason: String,
     },
-    /// Conexão de eventos caiu; o subscriber tentará reconectar.
+    /// Event connection dropped; the subscriber will try to reconnect.
     Disconnected {
-        /// Descrição sem conteúdo de terminal.
+        /// Description without terminal content.
         error: String,
     },
 }
 
-/// Evento tipado aplicado ao cache observado.
+/// Typed event applied to the observed cache.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HerdrEvent {
-    /// Registro completo criado.
+    /// Full record created.
     Created(TerminalRecord),
-    /// Programa perdido; terminal mantido vivo quando `keep`.
+    /// Program lost; terminal kept alive when `keep`.
     Lost(TerminalLoss),
-    /// Registro completo substituído após recuperação.
+    /// Full record replaced after recovery.
     Restarted(TerminalRecord),
-    /// `keep` alterado.
+    /// `keep` changed.
     Keep {
-        /// Novo valor.
+        /// New value.
         keep: bool,
     },
-    /// Programa finalizado.
+    /// Program finished.
     Finished(TerminalFinish),
-    /// Terminal removido da vista.
+    /// Terminal removed from the view.
     Removed,
-    /// Status e registros OSC 7501 substituídos.
+    /// Status and OSC 7501 records replaced.
     Status {
-        /// Status raiz; `None` quando limpo.
+        /// Root status; `None` when cleared.
         status: Option<ProgramStatus>,
-        /// Todos os registros por ID.
+        /// All records by ID.
         records: BTreeMap<String, ProgramStatus>,
-        /// Se já reportou alguma vez.
+        /// Whether it has ever reported.
         reported: bool,
     },
-    /// Contador de turnos atualizado.
+    /// Turn counter updated.
     Turn {
-        /// Novo turno.
+        /// New turn.
         turn: u64,
-        /// Palavra em que o turno terminou.
+        /// Word in which the turn ended.
         state: String,
     },
-    /// Título atualizado.
+    /// Title updated.
     Title {
-        /// Novo título.
+        /// New title.
         title: String,
     },
-    /// Mapa completo de labels substituído.
+    /// Full label map replaced.
     Labels {
-        /// Todos os labels atuais.
+        /// All current labels.
         labels: BTreeMap<String, String>,
-        /// Registro completo quando passou a casar com o filtro.
+        /// Full record when it started matching the filter.
         record: Option<TerminalRecord>,
     },
-    /// Dimensões atualizadas.
+    /// Dimensions updated.
     Size {
-        /// Colunas.
+        /// Columns.
         cols: u16,
-        /// Linhas.
+        /// Rows.
         rows: u16,
     },
-    /// Foreground substituído ou limpo.
+    /// Foreground replaced or cleared.
     Foreground {
-        /// Processo observado.
+        /// Observed process.
         foreground: Option<ForegroundProcess>,
     },
-    /// Evento de documento; ignorado por subscribers só de terminais.
+    /// Document event; ignored by terminal-only subscribers.
     Doc,
-    /// Evento desconhecido, preservado de forma forward-compatible.
+    /// Unknown event, preserved in a forward-compatible way.
     Unknown {
-        /// Nome do evento.
+        /// Event name.
         event_type: String,
     },
 }
 
-/// Envelope sequenciado de um evento.
+/// Sequenced envelope of an event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventEnvelope {
-    /// Sequência dentro do processo do Core.
+    /// Sequence within the Core process.
     pub seq: u64,
-    /// Terminal afetado; ausente em eventos de documento.
+    /// Affected terminal; absent in document events.
     pub terminal: Option<TerminalRef>,
-    /// Evento tipado.
+    /// Typed event.
     pub event: HerdrEvent,
 }
 
-/// Fim ou perda do programa.
+/// End or loss of the program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalLoss {
-    /// Motivo do Core.
+    /// Core reason.
     pub reason: String,
-    /// Código de saída.
+    /// Exit code.
     pub exit_code: Option<i32>,
-    /// Sinal Unix.
+    /// Unix signal.
     pub signal: Option<i32>,
-    /// Tempo de fim, quando disponível.
+    /// End time, when available.
     pub finished_ms: Option<u64>,
 }
 
-/// Finalização de um programa.
+/// Finalization of a program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalFinish {
-    /// Motivo do Core.
+    /// Core reason.
     pub reason: String,
-    /// Código de saída.
+    /// Exit code.
     pub exit_code: Option<i32>,
-    /// Sinal Unix.
+    /// Unix signal.
     pub signal: Option<i32>,
-    /// Tempo de fim em ms desde a época.
+    /// End time in ms since the epoch.
     pub finished_ms: u64,
 }
 
@@ -189,7 +189,7 @@ impl From<TerminalFinish> for TerminalLoss {
     }
 }
 
-/// Canal de eventos com capacidade limitada.
+/// Event channel with limited capacity.
 #[derive(Debug)]
 pub struct EventSubscription {
     pub(crate) events: tokio::sync::mpsc::Receiver<EventUpdate>,
@@ -198,13 +198,13 @@ pub struct EventSubscription {
 }
 
 impl EventSubscription {
-    /// Recebe a próxima atualização. Reconexão é automática; todo snapshot
-    /// novo vem com uma época maior.
+    /// Receives the next update. Reconnection is automatic; every new snapshot
+    /// comes with a greater epoch.
     pub async fn next(&mut self) -> Result<EventUpdate, HerdrError> {
         tokio::select! {
             biased;
             event = self.events.recv() => {
-                event.ok_or_else(|| HerdrError::Transport("subscriber encerrou".into()))
+                event.ok_or_else(|| HerdrError::Transport("subscriber ended".into()))
             }
             signal = self.signals.recv() => {
                 match signal {
@@ -215,13 +215,13 @@ impl EventSubscription {
                     Some(StreamSignal::Disconnected { error }) => {
                         Ok(EventUpdate::Disconnected { error })
                     }
-                    None => Err(HerdrError::Transport("subscriber encerrou".into())),
+                    None => Err(HerdrError::Transport("subscriber ended".into())),
                 }
             }
         }
     }
 
-    /// Interrompe o subscriber e fecha somente as conexões `hc connect`.
+    /// Stops the subscriber and closes only the `hc connect` connections.
     pub fn close(&self) {
         let _ = self.shutdown.send(true);
     }
@@ -234,7 +234,7 @@ pub(crate) enum StreamSignal {
     Disconnected { error: String },
 }
 
-/// Atualiza um registro sem inventar status a partir do exit.
+/// Updates a record without inventing a status from the exit.
 pub(crate) fn apply_loss(record: &mut TerminalRecord, loss: TerminalLoss, finished: bool) {
     record.reason = Some(loss.reason);
     record.exit_code = loss.exit_code;

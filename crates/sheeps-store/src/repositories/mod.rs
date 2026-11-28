@@ -46,7 +46,7 @@ pub(crate) fn parse_run_id(raw: &str) -> Result<RunId, StoreError> {
 }
 
 pub(crate) fn parse_ulid(raw: &str) -> Result<ulid::Ulid, StoreError> {
-    validate_ulid(raw, "id persistido")?;
+    validate_ulid(raw, "persisted id")?;
     ulid::Ulid::from_string(raw).map_err(|_| StoreError::Corrupt)
 }
 
@@ -79,7 +79,7 @@ pub(crate) fn parse_event_kind(raw: &str) -> Result<EventKind, StoreError> {
 pub(crate) fn page_limit(limit: u32) -> Result<i64, StoreError> {
     if !(1..=500).contains(&limit) {
         return Err(StoreError::InvalidValue(
-            "limit deve estar entre 1 e 500".to_owned(),
+            "limit must be between 1 and 500".to_owned(),
         ));
     }
     Ok(i64::from(limit))

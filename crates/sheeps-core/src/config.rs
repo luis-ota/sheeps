@@ -1,8 +1,8 @@
-//! Esqueleto da configuração TOML estrita (docs/engineering/foundation.md §8).
+//! Skeleton of the strict TOML configuration (docs/engineering/foundation.md §8).
 //!
-//! Precedência planejada (`CLI > ambiente > projeto > global > defaults`),
-//! `schema_version` obrigatório e `deny_unknown_fields` — o parse em arquivo
-//! e a geração de JSON Schema em disco chegam em fases seguintes.
+//! Planned precedence (`CLI > environment > project > global > defaults`),
+//! `schema_version` required and `deny_unknown_fields` — parsing from file
+//! and JSON Schema generation on disk arrive in later phases.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

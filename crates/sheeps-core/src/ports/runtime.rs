@@ -1,7 +1,7 @@
-//! Porta sincrona para execução de terminais.
+//! Synchronous port for running terminals.
 //!
-//! Subscrições, cursores, snapshots e reconexão pertencem ao adapter. O core
-//! recebe apenas observações tipadas e nunca interpreta a tela do terminal.
+//! Subscriptions, cursors, snapshots and reconnection belong to the adapter. The core
+//! receives only typed observations and never interprets the terminal screen.
 
 use std::path::PathBuf;
 
@@ -11,17 +11,17 @@ use crate::error::{DomainError, DomainResult};
 use crate::ids::{AttemptId, BotId, RunId};
 use crate::model::{IdempotencyKey, approval::ActionPayload};
 
-/// Referência opaca a um terminal criado pelo runtime.
+/// Opaque reference to a terminal created by the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TerminalRef {
-    /// ID retornado pelo runtime; nunca é inventado pelo Sheeps.
+    /// ID returned by the runtime; Sheeps never invents it.
     pub terminal_id: String,
-    /// Máquina opcional para runtimes remotos.
+    /// Optional machine for remote runtimes.
     pub machine_id: Option<String>,
 }
 
 impl TerminalRef {
-    /// Valida e cria uma referência de terminal.
+    /// Validates and creates a terminal reference.
     pub fn new(terminal_id: impl Into<String>, machine_id: Option<String>) -> DomainResult<Self> {
         let terminal_id = terminal_id.into();
         validate_runtime_id("terminal_id", &terminal_id)?;
@@ -35,40 +35,40 @@ impl TerminalRef {
     }
 }
 
-/// Labels fixas de rastreabilidade; não há mapa livre de labels.
+/// Fixed traceability labels; there is no free-form label map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeLabels {
-    /// Marcador fixo que identifica terminais do Sheeps.
+    /// Fixed marker that identifies Sheeps terminals.
     pub sheeps: bool,
-    /// Bot dono do run.
+    /// Owning bot of the run.
     pub bot_id: BotId,
-    /// Run em execução.
+    /// Run in execution.
     pub run_id: RunId,
-    /// Número do attempt (sempre 1 no MVP).
+    /// Attempt number (always 1 in the MVP).
     pub attempt: u8,
 }
 
-/// Pedido de criação de terminal, sem segredos.
+/// Terminal creation request, without secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnRequest {
-    /// Run dono do terminal.
+    /// Run that owns the terminal.
     pub run_id: RunId,
-    /// Attempt dono do terminal.
+    /// Owning attempt of the terminal.
     pub attempt_id: AttemptId,
-    /// Bot dono do run.
+    /// Owning bot of the run.
     pub bot_id: BotId,
-    /// Comando e argumentos do provider.
+    /// Provider command and arguments.
     pub argv: Vec<String>,
-    /// Diretório de trabalho já resolvido pelo coordenador.
+    /// Working directory already resolved by the coordinator.
     pub cwd: PathBuf,
-    /// Chave de idempotência do run.
+    /// Run idempotency key.
     pub idempotency_key: IdempotencyKey,
-    /// Labels fixas de rastreabilidade.
+    /// Fixed traceability labels.
     pub labels: RuntimeLabels,
 }
 
 impl SpawnRequest {
-    /// Valida e cria um pedido de spawn.
+    /// Validates and creates a spawn request.
     pub fn new(
         run_id: RunId,
         attempt_id: AttemptId,
@@ -103,63 +103,63 @@ impl SpawnRequest {
     }
 }
 
-/// Classificação estruturada de um bloqueio do runtime.
+/// Structured classification of a runtime block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum BlockedReason {
-    /// Ação emitida por uma ferramenta estruturada do Sheeps.
+    /// Action emitted by a structured Sheeps tool.
     StructuredAction(ActionPayload),
-    /// Pergunta que exige resposta humana.
+    /// Question that requires a human answer.
     Question,
-    /// Autenticação ou permissão do provider.
+    /// Provider authentication or permission.
     Auth,
-    /// Bloqueio que não pôde ser classificado.
+    /// Block that could not be classified.
     Unknown,
 }
 
-/// Estado observado no runtime. `Done`, `Idle` e exit zero não são sucesso.
+/// State observed in the runtime. `Done`, `Idle` and exit zero are not success.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "status", content = "data")]
 pub enum RuntimeStatus {
-    /// Provider trabalhando.
+    /// Provider working.
     Working,
-    /// Resultado pronto para inspeção.
+    /// Result ready for inspection.
     Done,
-    /// Terminal ocioso; não implica conclusão.
+    /// Idle terminal; does not imply completion.
     Idle,
-    /// Processo encerrado com o código informado.
+    /// Process ended with the reported code.
     Exited { code: i32 },
-    /// Provider bloqueado; a classificação determina o tratamento.
+    /// Provider blocked; the classification determines the handling.
     Blocked(BlockedReason),
-    /// Erro estruturado do runtime/provider.
+    /// Structured runtime/provider error.
     Error,
-    /// Runtime ou observação desapareceram.
+    /// Runtime or observation disappeared.
     Lost,
 }
 
-/// Observação pontual e tipada de um terminal.
+/// Point-in-time typed observation of a terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeObservation {
-    /// Status observado.
+    /// Observed status.
     pub status: RuntimeStatus,
 }
 
 impl RuntimeObservation {
-    /// Cria uma observação.
+    /// Creates an observation.
     pub const fn new(status: RuntimeStatus) -> Self {
         Self { status }
     }
 }
 
-/// Executa terminais e devolve observações sanitizadas.
+/// Runs terminals and returns sanitized observations.
 pub trait RuntimePort {
-    /// Cria um terminal.
+    /// Creates a terminal.
     fn spawn(&self, request: SpawnRequest) -> DomainResult<TerminalRef>;
-    /// Envia input ao terminal. O conteúdo nunca deve virar evento/log do core.
+    /// Sends input to the terminal. The content must never become a core event/log.
     fn send(&self, terminal: &TerminalRef, input: &str) -> DomainResult<()>;
-    /// Lê o estado atual do terminal.
+    /// Reads the terminal's current state.
     fn observe(&self, terminal: &TerminalRef) -> DomainResult<RuntimeObservation>;
-    /// Solicita parada da árvore do terminal.
+    /// Requests a stop of the terminal tree.
     fn stop(&self, terminal: &TerminalRef) -> DomainResult<()>;
 }
 
@@ -178,7 +178,7 @@ mod tests {
     use ulid::Ulid;
 
     #[test]
-    fn spawn_usa_labels_fixas_e_rejeita_comando_vazio() {
+    fn spawn_uses_fixed_labels_and_rejects_empty_command() {
         let run = RunId::from_ulid(Ulid::from_parts(1, 1));
         let bot = BotId::from_ulid(Ulid::from_parts(1, 2));
         let attempt = AttemptId::from_ulid(Ulid::from_parts(1, 3));
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_rejeita_id_vazio() {
+    fn terminal_rejects_empty_id() {
         assert!(TerminalRef::new("", None).is_err());
         assert!(TerminalRef::new("term\n1", None).is_err());
     }

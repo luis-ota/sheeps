@@ -1,4 +1,4 @@
-//! Abertura de conexões, pragmas, permissões e lock de writer do rebanho.
+//! Opening connections, pragmas, permissions and the herd writer lock.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -34,9 +34,9 @@ impl std::fmt::Debug for WriterLock {
 
 impl Drop for WriterLock {
     fn drop(&mut self) {
-        // Chamada qualificada: o `unlock` inerente de `std::fs::File` só é
-        // estável desde 1.89 e o MSRV do workspace é 1.85. O lock aqui é o do
-        // trait `fs2::FileExt`, o mesmo usado em `try_lock_exclusive`.
+        // Qualified call: the inherent `unlock` of `std::fs::File` is only
+        // stable since 1.89 and the workspace MSRV is 1.85. The lock here is the
+        // trait `fs2::FileExt`, the same one used in `try_lock_exclusive`.
         let _ = fs2::FileExt::unlock(&self.file);
     }
 }
@@ -80,16 +80,16 @@ fn read_owner_pid(mut file: &File) -> Option<u32> {
 
 pub(crate) fn prepare_database_path(path: &Path) -> Result<PathBuf, StoreError> {
     if path.as_os_str().is_empty() {
-        return Err(StoreError::InvalidPath("caminho vazio".to_owned()));
+        return Err(StoreError::InvalidPath("empty path".to_owned()));
     }
     if path == Path::new(":memory:") || path.to_string_lossy().starts_with("file:") {
         return Err(StoreError::InvalidPath(
-            "store durável não aceita :memory: ou URI".to_owned(),
+            "durable store does not accept :memory: or URI".to_owned(),
         ));
     }
     let file_name = path
         .file_name()
-        .ok_or_else(|| StoreError::InvalidPath("caminho não tem arquivo final".to_owned()))?;
+        .ok_or_else(|| StoreError::InvalidPath("path has no final file".to_owned()))?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -111,7 +111,7 @@ pub(crate) fn prepare_database_path(path: &Path) -> Result<PathBuf, StoreError> 
 
 pub(crate) fn prepare_reader_path(path: &Path) -> Result<PathBuf, StoreError> {
     if path.as_os_str().is_empty() {
-        return Err(StoreError::InvalidPath("caminho vazio".to_owned()));
+        return Err(StoreError::InvalidPath("empty path".to_owned()));
     }
     if !path.exists() {
         return Err(StoreError::NotInitialized(path.to_path_buf()));
@@ -161,9 +161,9 @@ pub(crate) fn open_writer_connection(path: &Path) -> Result<Connection, StoreErr
                 supported: SCHEMA_VERSION,
             },
             rusqlite_migration::Error::RusqliteError { err, .. } => StoreError::from_sqlite(err),
-            rusqlite_migration::Error::ForeignKeyCheck(_) => {
-                StoreError::InvariantViolation("foreign_key_check falhou após migration".to_owned())
-            }
+            rusqlite_migration::Error::ForeignKeyCheck(_) => StoreError::InvariantViolation(
+                "foreign_key_check failed after migration".to_owned(),
+            ),
             other => StoreError::Migration(other.to_string()),
         })?;
     Ok(connection)
@@ -207,12 +207,12 @@ fn configure_writer(connection: &Connection) -> Result<(), StoreError> {
 
     if connection.pragma_query_value(None, "foreign_keys", |row| row.get::<_, i64>(0))? != 1 {
         return Err(StoreError::InvariantViolation(
-            "foreign_keys não foi ativado".to_owned(),
+            "foreign_keys was not enabled".to_owned(),
         ));
     }
     if connection.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))? != 2 {
         return Err(StoreError::InvariantViolation(
-            "synchronous não é FULL".to_owned(),
+            "synchronous is not FULL".to_owned(),
         ));
     }
     Ok(())
@@ -230,7 +230,7 @@ fn configure_reader(connection: &Connection) -> Result<(), StoreError> {
     }
     if connection.pragma_query_value(None, "foreign_keys", |row| row.get::<_, i64>(0))? != 1 {
         return Err(StoreError::InvariantViolation(
-            "foreign_keys não foi ativado".to_owned(),
+            "foreign_keys was not enabled".to_owned(),
         ));
     }
     if connection.pragma_query_value(None, "query_only", |row| row.get::<_, i64>(0))? != 1 {
@@ -355,7 +355,7 @@ pub(crate) fn validate_database(connection: &Connection) -> Result<(), StoreErro
     }
     if report.foreign_key_violations != 0 {
         return Err(StoreError::InvariantViolation(
-            "foreign_key_check encontrou violações".to_owned(),
+            "foreign_key_check found violations".to_owned(),
         ));
     }
     Ok(())

@@ -1,7 +1,7 @@
-//! Face pixel art 8×3, desenhada célula a célula no `Buffer` do Ratatui.
+//! 8×3 pixel-art face, drawn cell by cell into the Ratatui `Buffer`.
 //!
-//! A geometria vem de `docs/assets/sheep-faces.sh`. O acessório aparece no
-//! topo sem alterar a silhueta; `NO_COLOR` mantém a arte e usa negrito.
+//! The geometry comes from `docs/assets/sheep-faces.sh`. The accessory appears at the
+//! top without changing the silhouette; `NO_COLOR` keeps the art and uses bold.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
@@ -49,8 +49,8 @@ impl SheepFace {
         }
     }
 
-    /// Altura necessária para desenhar sem cortar o pulinho: a arte mais uma
-    /// linha de respiro acima.
+    /// Height needed to draw without cutting the hop: the art plus one
+    /// breathing line above.
     pub fn animated_height(&self) -> u16 {
         self.height() + 1
     }
@@ -62,8 +62,8 @@ impl Widget for SheepFace {
             return;
         }
         let art_height = self.height();
-        // Quando há espaço, uma linha fica reservada para o pulinho. Áreas
-        // apertadas continuam desenhando a arte no topo, sem cortar nada.
+        // When there is room, one line is reserved for the hop. Tight
+        // areas keep drawing the art at the top, without cutting anything.
         let reserve = u16::from(area.height > art_height);
         let art_top = area.y + reserve;
         let hop = u16::from(self.pose.hop.min(1));
@@ -206,7 +206,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn face_unicode_preserva_geometria_8x3() {
+    fn face_unicode_preserves_8x3_geometry() {
         assert_eq!(BASE[0].chars().count(), 8);
         assert!(BASE.iter().all(|line| line.chars().count() == 8));
         assert_eq!(
@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_plain_tem_8_colunas() {
+    fn fallback_plain_has_8_columns() {
         let palette = Palette::new(super::super::theme::ColorLevel::NoColor);
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
         SheepFace::new(palette, Accessory::None, false).render(Rect::new(0, 0, 8, 3), &mut buf);
@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn piscar_fecha_os_olhos_sem_mudar_a_silhueta() {
+    fn blink_closes_eyes_without_changing_silhouette() {
         let palette = Palette::new(super::super::theme::ColorLevel::NoColor);
         let mut buf = Buffer::empty(Rect::new(0, 0, 9, 4));
         SheepFace::new(palette, Accessory::None, true)
@@ -244,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn pulinho_ocupa_a_linha_de_respiro() {
+    fn hop_takes_the_breathing_line() {
         let palette = Palette::new(super::super::theme::ColorLevel::NoColor);
         let mut rest = Buffer::empty(Rect::new(0, 0, 9, 4));
         SheepFace::new(palette, Accessory::None, true).render(Rect::new(0, 0, 9, 4), &mut rest);

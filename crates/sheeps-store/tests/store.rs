@@ -12,11 +12,11 @@ use sheeps_store::{ReaderStore, Store, StoreError};
 use ulid::Ulid;
 
 fn open(directory: &tempfile::TempDir) -> Store {
-    Store::open(database_path(directory)).expect("abrir store")
+    Store::open(database_path(directory)).expect("open store")
 }
 
 #[test]
-fn writer_e_reader_aplicam_pragmas() {
+fn writer_and_reader_apply_pragmas() {
     let directory = tempfile::tempdir().unwrap();
     let store = open(&directory);
     let writer = store.health().unwrap();
@@ -40,7 +40,7 @@ fn writer_e_reader_aplicam_pragmas() {
 }
 
 #[test]
-fn lock_impede_segundo_writer_e_liberacao_por_drop() {
+fn lock_prevents_second_writer_and_release_on_drop() {
     let directory = tempfile::tempdir().unwrap();
     let first = open(&directory);
     let error = Store::open(database_path(&directory)).unwrap_err();
@@ -55,14 +55,14 @@ fn lock_impede_segundo_writer_e_liberacao_por_drop() {
             );
             assert_eq!(owner_pid, Some(std::process::id()));
         }
-        other => panic!("erro inesperado: {other:?}"),
+        other => panic!("unexpected error: {other:?}"),
     }
     drop(first);
     assert!(Store::open(database_path(&directory)).is_ok());
 }
 
 #[test]
-fn reader_ve_commit_do_writer_em_wal() {
+fn reader_sees_writer_commit_in_wal() {
     let directory = tempfile::tempdir().unwrap();
     let mut writer = open(&directory);
     let reader = ReaderStore::open(database_path(&directory)).unwrap();
@@ -71,9 +71,9 @@ fn reader_ve_commit_do_writer_em_wal() {
 }
 
 #[test]
-fn caminho_unicode_e_permissoes_privadas() {
+fn unicode_path_and_private_permissions() {
     let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("rebanho ç ç");
+    let directory = root.path().join("herd ç ç");
     let path = directory.join("state.sqlite3");
     let store = Store::open(&path).unwrap();
     assert!(path.exists());
@@ -103,7 +103,7 @@ fn caminho_unicode_e_permissoes_privadas() {
 
 #[cfg(unix)]
 #[test]
-fn abertura_restringe_permissoes_de_diretorios_existentes() {
+fn opening_restricts_permissions_of_existing_directories() {
     use std::os::unix::fs::PermissionsExt;
 
     let root = tempfile::tempdir().unwrap();
@@ -131,7 +131,7 @@ fn abertura_restringe_permissoes_de_diretorios_existentes() {
 }
 
 #[test]
-fn migrations_reabrem_idempotentemente_e_reader_rejeita_schema_futuro() {
+fn migrations_reopen_idempotently_and_reader_rejects_future_schema() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     drop(open(&directory));
@@ -165,9 +165,9 @@ fn migrations_reabrem_idempotentemente_e_reader_rejeita_schema_futuro() {
 }
 
 #[test]
-fn herd_id_persiste_apos_renomear_diretorio() {
+fn herd_id_persists_after_renaming_directory() {
     let root = tempfile::tempdir().unwrap();
-    let first = root.path().join("rebanho-a");
+    let first = root.path().join("herd-a");
     let path = first.join("state.sqlite3");
     {
         let store = Store::open(&path).unwrap();
@@ -183,7 +183,7 @@ fn herd_id_persiste_apos_renomear_diretorio() {
         .unwrap();
     drop(connection);
 
-    let second = root.path().join("rebanho-b-renomeado");
+    let second = root.path().join("herd-b-renamed");
     std::fs::rename(&first, &second).unwrap();
     let path = second.join("state.sqlite3");
     let connection = Connection::open(&path).unwrap();
@@ -198,7 +198,7 @@ fn herd_id_persiste_apos_renomear_diretorio() {
 }
 
 #[test]
-fn reader_e_read_only_mesmo_com_pragma_defensivo() {
+fn reader_is_read_only_even_with_defensive_pragma() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     drop(open(&directory));
@@ -208,14 +208,14 @@ fn reader_e_read_only_mesmo_com_pragma_defensivo() {
     let error = connection
         .execute(
             "INSERT INTO bots(bot_id, name, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?3)",
-            rusqlite::params![BotId::from_ulid(Ulid::new()).to_string(), "proibido", 1],
+            rusqlite::params![BotId::from_ulid(Ulid::new()).to_string(), "forbidden", 1],
         )
         .unwrap_err();
     assert!(matches!(error, rusqlite::Error::SqliteFailure(_, _)));
 }
 
 #[test]
-fn um_run_nao_terminal_por_bot_e_terminal_libera_bot() {
+fn one_non_terminal_run_per_bot_and_terminal_releases_bot() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
@@ -258,7 +258,7 @@ fn um_run_nao_terminal_por_bot_e_terminal_libera_bot() {
 }
 
 #[test]
-fn idempotencia_repoe_resultado_e_conflita_com_hash_diferente() {
+fn idempotency_restores_result_and_conflicts_with_different_hash() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
@@ -305,7 +305,7 @@ fn idempotencia_repoe_resultado_e_conflita_com_hash_diferente() {
 }
 
 #[test]
-fn falha_na_outbox_desfaz_run_e_evento() {
+fn outbox_failure_rolls_back_run_and_event() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
@@ -343,7 +343,7 @@ fn falha_na_outbox_desfaz_run_e_evento() {
 }
 
 #[test]
-fn eventos_duplicados_sao_ignorados_e_conteudo_diferente_conflita() {
+fn duplicate_events_are_ignored_and_different_content_conflicts() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
@@ -397,7 +397,7 @@ fn eventos_duplicados_sao_ignorados_e_conteudo_diferente_conflita() {
 }
 
 #[test]
-fn timeline_e_auditoria_sao_append_only() {
+fn timeline_and_audit_are_append_only() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
@@ -434,7 +434,7 @@ fn timeline_e_auditoria_sao_append_only() {
 }
 
 #[test]
-fn terminal_binding_tem_um_ativo_por_tentativa_e_core_terminal_unico() {
+fn terminal_binding_has_one_active_per_attempt_and_unique_core_terminal() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let bot_id = create_bot(&mut store, 100);
@@ -498,7 +498,7 @@ fn terminal_binding_tem_um_ativo_por_tentativa_e_core_terminal_unico() {
 }
 
 #[test]
-fn outbox_claim_respeita_sequencia_do_agregado() {
+fn outbox_claim_respects_aggregate_sequence() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     let draft_2 = OutboxDraft {
@@ -646,7 +646,7 @@ fn outbox_claim_complete_retry_dead_e_unknown() {
             now_ms: 101,
             permanent: false,
             error_code: Some("temporary".to_owned()),
-            error_message_redacted: Some("tentar depois".to_owned()),
+            error_message_redacted: Some("try again later".to_owned()),
             policy: RetryPolicy {
                 base_delay_ms: 100,
                 max_delay_ms: 1_000,
@@ -704,7 +704,7 @@ fn outbox_claim_complete_retry_dead_e_unknown() {
             outbox_id: unknown_id,
             now_ms: 201,
             reason_code: "timeout".to_owned(),
-            reason_redacted: "resultado ambíguo".to_owned(),
+            reason_redacted: "ambiguous result".to_owned(),
         })
         .unwrap();
     assert_eq!(unknown.state, OutboxState::Unknown);
@@ -722,7 +722,7 @@ fn outbox_claim_complete_retry_dead_e_unknown() {
 }
 
 #[test]
-fn lease_expirado_e_recuperado_e_fencing_token_cresce() {
+fn expired_lease_is_recovered_and_fencing_token_grows() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let mut store = Store::open(&path).unwrap();
@@ -911,7 +911,7 @@ fn approvals_artifacts_schedules_e_settings() {
 }
 
 #[test]
-fn backup_online_e_restore_validado_com_rollback() {
+fn online_backup_and_restore_validated_with_rollback() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let backups = directory.path().join("backups");
@@ -930,7 +930,7 @@ fn backup_online_e_restore_validado_com_rollback() {
     assert_eq!(backup.manifest.outbox_pending_count, 1);
     assert!(backup.manifest.artifacts_external);
     assert!(!backup.manifest.secrets_exported);
-    // O writer continua utilizável após o backup.
+    // The writer remains usable after the backup.
     store
         .set_setting(SetSetting {
             key: "after.backup".to_owned(),
@@ -958,7 +958,7 @@ fn backup_online_e_restore_validado_com_rollback() {
 }
 
 #[test]
-fn restore_rejeita_backup_adulterado() {
+fn restore_rejects_tampered_backup() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let backups = directory.path().join("backups");
@@ -984,7 +984,7 @@ fn restore_rejeita_backup_adulterado() {
 }
 
 #[test]
-fn propriedade_backoff_nao_estoura_e_respeita_teto() {
+fn backoff_property_does_not_overflow_and_respects_cap() {
     proptest::proptest!(|(base in 1_i64..100_000, cap in 1_i64..1_000_000, attempt in 1_u32..100)| {
         let result = sheeps_store::validation::exponential_backoff(attempt, base, cap);
         proptest::prop_assert!(result >= 0);

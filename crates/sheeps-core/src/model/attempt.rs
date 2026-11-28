@@ -1,4 +1,4 @@
-//! Attempt: uma execução do run. O MVP cria exatamente um attempt por run.
+//! Attempt: one execution of the run. The MVP creates exactly one attempt per run.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,67 +8,67 @@ use crate::ids::{AttemptId, RunId};
 use crate::ports::runtime::TerminalRef;
 use crate::time::Timestamp;
 
-/// Estado do attempt.
+/// Attempt state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttemptState {
-    /// Criado, aguardando binding e início.
+    /// Created, waiting for binding and start.
     Starting,
-    /// Terminal em execução.
+    /// Terminal running.
     Running,
-    /// Execução encerrada.
+    /// Execution ended.
     Finished,
-    /// Estado desconhecido após perda de observação.
+    /// Unknown state after losing observation.
     Unknown,
 }
 
 impl AttemptState {
-    /// Retorna se o estado é terminal.
+    /// Returns whether the state is terminal.
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Finished)
     }
 }
 
-/// Motivo estruturado de término do attempt.
+/// Structured reason for the attempt ending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "data")]
 pub enum FinishReason {
-    /// Processo encerrou com um código.
+    /// Process exited with a code.
     Exited(i32),
-    /// Parada solicitada.
+    /// Stop requested.
     Stopped,
-    /// Runtime foi perdido.
+    /// Runtime was lost.
     RuntimeLost,
 }
 
-/// Tentativa de execução vinculada a um terminal do runtime.
+/// Execution attempt bound to a runtime terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attempt {
     /// ID do attempt.
     pub id: AttemptId,
-    /// Run dono.
+    /// Owning run.
     pub run_id: RunId,
-    /// Número sequencial; sempre 1 no MVP.
+    /// Sequential number; always 1 in the MVP.
     pub number: u8,
-    /// Estado atual.
+    /// Current state.
     pub state: AttemptState,
-    /// Último estado conhecido antes de `Unknown`.
+    /// Last known state before `Unknown`.
     pub state_before_unknown: Option<AttemptState>,
-    /// Binding imutável depois de definido.
+    /// Immutable binding once defined.
     pub terminal: Option<TerminalRef>,
-    /// Instante de criação.
+    /// Creation instant.
     pub created_at: Timestamp,
-    /// Instante de início.
+    /// Start instant.
     pub started_at: Option<Timestamp>,
-    /// Instante de término.
+    /// End instant.
     pub finished_at: Option<Timestamp>,
-    /// Motivo de término.
+    /// Reason for ending.
     pub finish_reason: Option<FinishReason>,
 }
 
 impl Attempt {
-    /// Cria o attempt número 1.
+    /// Creates attempt number 1.
     pub fn new(id: AttemptId, run_id: RunId, created_at: Timestamp) -> Self {
         Self {
             id,
@@ -84,10 +84,10 @@ impl Attempt {
         }
     }
 
-    /// Valida um attempt reidratado.
+    /// Validates a rehydrated attempt.
     pub fn validate(&self) -> DomainResult<()> {
         if self.number != 1 {
-            return Err(DomainError::invariant("MVP permite apenas attempt 1"));
+            return Err(DomainError::invariant("the MVP only allows attempt 1"));
         }
         match self.state {
             AttemptState::Starting => {
@@ -95,7 +95,7 @@ impl Attempt {
                     || self.finished_at.is_some()
                     || self.finish_reason.is_some()
                 {
-                    return Err(DomainError::invariant("attempt Starting inconsistente"));
+                    return Err(DomainError::invariant("attempt Starting is inconsistent"));
                 }
             }
             AttemptState::Running => {
@@ -104,7 +104,7 @@ impl Attempt {
                     || self.finished_at.is_some()
                     || self.finish_reason.is_some()
                 {
-                    return Err(DomainError::invariant("attempt Running inconsistente"));
+                    return Err(DomainError::invariant("attempt Running is inconsistent"));
                 }
             }
             AttemptState::Finished => {
@@ -113,7 +113,7 @@ impl Attempt {
                     || self.finished_at.is_none()
                     || self.finish_reason.is_none()
                 {
-                    return Err(DomainError::invariant("attempt Finished inconsistente"));
+                    return Err(DomainError::invariant("attempt Finished is inconsistent"));
                 }
             }
             AttemptState::Unknown => {
@@ -123,7 +123,7 @@ impl Attempt {
                 ) || self.finished_at.is_some()
                     || self.finish_reason.is_some()
                 {
-                    return Err(DomainError::invariant("attempt Unknown inconsistente"));
+                    return Err(DomainError::invariant("attempt Unknown is inconsistent"));
                 }
             }
         }
@@ -139,8 +139,8 @@ impl Attempt {
         Ok(())
     }
 
-    /// Vincula o terminal retornado pelo runtime. Uma segunda ligação ao mesmo
-    /// terminal é idempotente; trocar de terminal é proibido.
+    /// Binds the terminal returned by the runtime. A second binding to the same
+    /// terminal is idempotent; switching terminals is forbidden.
     pub fn bind_terminal(&mut self, terminal: TerminalRef) -> DomainResult<bool> {
         self.validate()?;
         if self.state == AttemptState::Finished {
@@ -152,7 +152,7 @@ impl Attempt {
         }
         match &self.terminal {
             Some(existing) if existing == &terminal => Ok(false),
-            Some(_) => Err(DomainError::invariant("terminal do attempt é imutável")),
+            Some(_) => Err(DomainError::invariant("attempt terminal is immutable")),
             None => {
                 self.terminal = Some(terminal);
                 Ok(true)
@@ -160,7 +160,7 @@ impl Attempt {
         }
     }
 
-    /// Confirma o início após o binding.
+    /// Confirms the start after binding.
     pub fn start(
         &mut self,
         bot_id: crate::ids::BotId,
@@ -190,7 +190,7 @@ impl Attempt {
         .for_attempt(self.id))
     }
 
-    /// Termina o attempt. O resultado não decide sucesso do run.
+    /// Ends the attempt. The result does not decide the run's success.
     pub fn finish(
         &mut self,
         bot_id: crate::ids::BotId,
@@ -204,7 +204,7 @@ impl Attempt {
                 "attempt", self.state, "finished",
             ));
         }
-        if now < self.started_at.expect("attempt em execução tem início") {
+        if now < self.started_at.expect("running attempt has a start") {
             return Err(DomainError::invalid_value("finished_at"));
         }
         self.state = AttemptState::Finished;
@@ -222,7 +222,7 @@ impl Attempt {
         .for_attempt(self.id))
     }
 
-    /// Registra perda de observação sem inventar um término.
+    /// Records loss of observation without inventing an end.
     pub fn mark_unknown(&mut self) -> DomainResult<()> {
         self.validate()?;
         if matches!(self.state, AttemptState::Starting | AttemptState::Running) {
@@ -232,7 +232,7 @@ impl Attempt {
         Ok(())
     }
 
-    /// Restaura o último estado conhecido após observação autoritativa.
+    /// Restores the last known state after authoritative observation.
     pub fn resolve_unknown(&mut self, observed: AttemptState) -> DomainResult<()> {
         self.validate()?;
         if self.state != AttemptState::Unknown {
@@ -268,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn attempt_exige_binding_antes_de_iniciar() {
+    fn attempt_requires_binding_before_start() {
         let run = RunId::from(Ulid::from_parts(1, 1));
         let mut attempt = Attempt::new(
             AttemptId::from(Ulid::from_parts(1, 2)),
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_nao_pode_ser_trocado() {
+    fn terminal_cannot_be_swapped() {
         let mut attempt = Attempt::new(
             AttemptId::from(Ulid::from_parts(1, 1)),
             RunId::from(Ulid::from_parts(1, 2)),
@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_volta_ao_ultimo_estado_conhecido() {
+    fn unknown_returns_to_last_known_state() {
         let mut attempt = Attempt::new(
             AttemptId::from(Ulid::from_parts(1, 1)),
             RunId::from(Ulid::from_parts(1, 2)),
@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn finish_e_terminal_e_nao_implica_sucesso_do_run() {
+    fn finish_is_terminal_and_does_not_imply_run_success() {
         let mut attempt = Attempt::new(
             AttemptId::from(Ulid::from_parts(1, 1)),
             RunId::from(Ulid::from_parts(1, 2)),

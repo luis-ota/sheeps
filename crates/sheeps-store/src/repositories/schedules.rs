@@ -158,11 +158,11 @@ impl Store {
         let transaction = self.transaction()?;
         let current = get_schedule(&transaction, command.schedule_id)?;
         if current.state != command.expected_state {
-            return Err(StoreError::Conflict("schedule mudou de estado".to_owned()));
+            return Err(StoreError::Conflict("schedule changed state".to_owned()));
         }
         if command.updated_at_ms < current.updated_at_ms {
             return Err(StoreError::InvalidValue(
-                "atualização volta no tempo".to_owned(),
+                "update goes back in time".to_owned(),
             ));
         }
         transaction.execute(
@@ -199,7 +199,7 @@ impl Store {
         )?;
         if changed != 1 {
             return Err(StoreError::Conflict(
-                "schedule já foi disparado ou mudou".to_owned(),
+                "schedule already fired or changed".to_owned(),
             ));
         }
         let schedule = get_schedule(&transaction, command.schedule_id)?;

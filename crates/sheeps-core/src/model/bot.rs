@@ -1,4 +1,4 @@
-//! Bot: configuração persistente e snapshot imutável para cada run.
+//! Bot: persistent configuration and immutable snapshot for each run.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -12,20 +12,20 @@ use crate::model::{HumanId, validate_nonempty, validate_short_token};
 use crate::policy::PolicySnapshot;
 use crate::time::Timestamp;
 
-/// Limites opcionais de execução; quando presentes são positivos.
+/// Optional execution limits; when present they are positive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunLimits {
-    /// Timeout total em milissegundos.
+    /// Total timeout in milliseconds.
     pub timeout_ms: Option<u64>,
-    /// Custo máximo em milionésimos de moeda.
+    /// Maximum cost in millionths of the currency unit.
     pub max_cost_micros: Option<u64>,
-    /// Máximo de tokens.
+    /// Maximum tokens.
     pub max_tokens: Option<u64>,
 }
 
 impl RunLimits {
-    /// Valida limites positivos.
+    /// Validates positive limits.
     pub fn validate(&self) -> DomainResult<()> {
         for (field, value) in [
             ("timeout_ms", self.timeout_ms),
@@ -40,20 +40,20 @@ impl RunLimits {
     }
 }
 
-/// Configuração do provider; nunca contém segredos.
+/// Provider configuration; never contains secrets.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
-    /// ID do adapter de provider.
+    /// Provider adapter ID.
     pub adapter_id: String,
-    /// Comando e argumentos de início.
+    /// Start command and arguments.
     pub argv: Vec<String>,
-    /// Modelo solicitado.
+    /// Requested model.
     pub model: String,
 }
 
 impl ProviderConfig {
-    /// Valida e cria a configuração do provider.
+    /// Validates and creates the provider configuration.
     pub fn new(adapter_id: String, argv: Vec<String>, model: String) -> DomainResult<Self> {
         validate_short_token("adapter_id", &adapter_id, 128)?;
         validate_nonempty("model", &model, 256)?;
@@ -73,7 +73,7 @@ impl ProviderConfig {
         })
     }
 
-    /// Valida um registro reidratado.
+    /// Validates a rehydrated record.
     pub fn validate(&self) -> DomainResult<()> {
         Self::new(
             self.adapter_id.clone(),
@@ -94,26 +94,26 @@ impl fmt::Debug for ProviderConfig {
     }
 }
 
-/// Configuração do bot congelada na criação do run.
+/// Bot configuration frozen when the run is created.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotSnapshot {
-    /// Nome do bot no momento do run.
+    /// Bot name at the time of the run.
     pub name: String,
-    /// Instruções congeladas.
+    /// Frozen instructions.
     pub instructions: String,
-    /// Provider congelado.
+    /// Frozen provider.
     pub provider: ProviderConfig,
-    /// Workspace congelado.
+    /// Frozen workspace.
     pub workspace: PathBuf,
-    /// Política congelada.
+    /// Frozen policy.
     pub policy: PolicySnapshot,
-    /// Limites congelados.
+    /// Frozen limits.
     pub limits: RunLimits,
 }
 
 impl BotSnapshot {
-    /// Valida o snapshot.
+    /// Validates the snapshot.
     pub fn validate(&self) -> DomainResult<()> {
         validate_nonempty("name", &self.name, 128)?;
         validate_nonempty("instructions", &self.instructions, 65_536)?;
@@ -137,34 +137,34 @@ impl fmt::Debug for BotSnapshot {
     }
 }
 
-/// Bot persistente. Estado de runtime é derivado dos runs, não duplicado aqui.
+/// Persistent bot. Runtime state is derived from runs, not duplicated here.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bot {
-    /// Identidade do bot.
+    /// Bot identity.
     pub id: BotId,
-    /// Nome único do bot.
+    /// Unique bot name.
     pub name: String,
-    /// Dono humano.
+    /// Human owner.
     pub owner: HumanId,
-    /// Instruções do provider.
+    /// Provider instructions.
     pub instructions: String,
-    /// Configuração do provider.
+    /// Provider configuration.
     pub provider: ProviderConfig,
-    /// Workspace padrão.
+    /// Default workspace.
     pub workspace: PathBuf,
-    /// Política vigente.
+    /// Current policy.
     pub policy: PolicySnapshot,
-    /// Limites de execução.
+    /// Execution limits.
     pub limits: RunLimits,
-    /// Instante de criação.
+    /// Creation instant.
     pub created_at: Timestamp,
-    /// Instante de arquivamento, quando aplicável.
+    /// Archive instant, when applicable.
     pub archived_at: Option<Timestamp>,
 }
 
 impl Bot {
-    /// Cria um bot validado.
+    /// Creates a validated bot.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: BotId,
@@ -193,7 +193,7 @@ impl Bot {
         Ok(bot)
     }
 
-    /// Valida todas as invariantes do bot.
+    /// Validates all bot invariants.
     pub fn validate(&self) -> DomainResult<()> {
         validate_nonempty("name", &self.name, 128)?;
         validate_nonempty("instructions", &self.instructions, 65_536)?;
@@ -210,12 +210,12 @@ impl Bot {
         Ok(())
     }
 
-    /// Retorna se o bot está arquivado.
+    /// Returns whether the bot is archived.
     pub const fn is_archived(&self) -> bool {
         self.archived_at.is_some()
     }
 
-    /// Congela a configuração para um novo run.
+    /// Freezes the configuration for a new run.
     pub fn snapshot(&self) -> BotSnapshot {
         BotSnapshot {
             name: self.name.clone(),
@@ -227,7 +227,7 @@ impl Bot {
         }
     }
 
-    /// Atualiza a configuração sem alterar runs históricos.
+    /// Updates the configuration without changing historical runs.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -275,7 +275,7 @@ impl Bot {
         .with_policy(policy_version))
     }
 
-    /// Arquiva o bot de forma idempotente.
+    /// Archives the bot idempotently.
     pub fn archive(
         &mut self,
         now: Timestamp,
@@ -336,7 +336,7 @@ mod tests {
             BotId::from(Ulid::from_parts(1, 1)),
             "helper".into(),
             HumanId::new("user-1").unwrap(),
-            "Revise o código".into(),
+            "Review the code".into(),
             ProviderConfig::new("generic".into(), vec!["provider".into()], "small".into()).unwrap(),
             PathBuf::from("/workspace/helper"),
             PolicySnapshot::new(PolicyVersion::new(1), Fence::Act, BTreeSet::new()),
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn bot_rejeita_campos_vazios_e_limites_zero() {
+    fn bot_rejects_empty_fields_and_zero_limits() {
         let valid = bot();
         assert!(
             Bot::new(
@@ -384,15 +384,15 @@ mod tests {
     }
 
     #[test]
-    fn debug_redige_instrucoes_e_workspace() {
+    fn debug_redacts_instructions_and_workspace() {
         let rendered = format!("{:?}", bot());
         assert!(rendered.contains("REDACTED"));
-        assert!(!rendered.contains("Revise o código"));
+        assert!(!rendered.contains("Review the code"));
         assert!(!rendered.contains("/workspace/helper"));
     }
 
     #[test]
-    fn arquivamento_e_idempotente_e_nao_altera_snapshot() {
+    fn archiving_is_idempotent_and_does_not_change_snapshot() {
         let mut value = bot();
         let before = value.snapshot();
         let event = value
@@ -410,12 +410,12 @@ mod tests {
     }
 
     #[test]
-    fn atualizacao_emite_evento_sem_instrucoes() {
+    fn update_emits_event_without_instructions() {
         let mut value = bot();
         let event = value
             .update(
                 "helper-2".into(),
-                "Novas instruções".into(),
+                "New instructions".into(),
                 value.provider.clone(),
                 value.workspace.clone(),
                 value.policy.clone(),
@@ -424,7 +424,7 @@ mod tests {
             )
             .unwrap();
         let encoded = serde_json::to_string(&event).unwrap();
-        assert!(!encoded.contains("Novas instruções"));
+        assert!(!encoded.contains("New instructions"));
         assert_eq!(event.kind(), crate::events::EventKind::BotUpdated);
     }
 }

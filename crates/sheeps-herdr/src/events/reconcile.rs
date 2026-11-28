@@ -1,4 +1,4 @@
-//! Conversão de snapshots e notificações de wire para fatos observáveis.
+//! Conversion of wire snapshots and notifications into observable facts.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::rpc::wire;
 
-/// Converte `hello` e valida a matriz de capacidades.
+/// Converts `hello` and validates the capability matrix.
 pub(crate) fn hello_to_capabilities(
     hello: wire::HelloResult,
     mode: ValidationMode,
@@ -39,7 +39,7 @@ pub(crate) fn hello_to_capabilities(
     capabilities.validate(mode)?;
     if capabilities.core_version != SUPPORTED_CORE_VERSION {
         warnings.push(format!(
-            "core {} não está na matriz testada {}; executando em modo compatível",
+            "core {} is not in the tested matrix {}; running in compatible mode",
             capabilities.core_version, SUPPORTED_CORE_VERSION
         ));
         capabilities.warnings = warnings;
@@ -47,7 +47,7 @@ pub(crate) fn hello_to_capabilities(
     Ok(capabilities)
 }
 
-/// Converte uma máquina de wire.
+/// Converts a wire machine.
 pub(crate) fn machine_from_wire(machine: wire::MachineWire) -> MachineView {
     MachineView {
         id: machine.id,
@@ -66,7 +66,7 @@ pub(crate) fn machine_from_wire(machine: wire::MachineWire) -> MachineView {
     }
 }
 
-/// Converte um terminal, resolvendo o alias atual para o ID permanente.
+/// Converts a terminal, resolving the current alias to the permanent ID.
 pub(crate) fn terminal_from_wire(
     terminal: wire::TerminalWire,
     core_id: &str,
@@ -124,7 +124,7 @@ pub(crate) fn terminal_from_wire(
     })
 }
 
-/// Converte um snapshot de listagem.
+/// Converts a listing snapshot.
 pub(crate) fn snapshot_from_wire(
     snapshot: wire::ListResult,
     core_id: &str,
@@ -146,17 +146,17 @@ pub(crate) fn snapshot_from_wire(
     })
 }
 
-/// Converte uma notificação `event`, `heartbeat` ou `missed`.
+/// Converts an `event`, `heartbeat` or `missed` notification.
 ///
-/// O chamador entrega `event`; `heartbeat` e `missed` são tratados no
-/// subscriber antes desta função.
+/// The caller delivers `event`; `heartbeat` and `missed` are handled in the
+/// subscriber before this function.
 pub fn event_from_wire(
     value: Value,
     core_id: &str,
     aliases: &BTreeMap<String, String>,
 ) -> Result<EventEnvelope, HerdrError> {
     let notification: EventNotification = serde_json::from_value(value)
-        .map_err(|err| HerdrError::ReconcileRequired(format!("evento inválido: {err}")))?;
+        .map_err(|err| HerdrError::ReconcileRequired(format!("invalid event: {err}")))?;
     let terminal = notification
         .terminal
         .as_deref()
@@ -390,7 +390,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn terminal_remoto_usa_id_permanente_da_maquina() {
+    fn remote_terminal_uses_permanent_machine_id() {
         let aliases = BTreeMap::from([("machine-id".into(), "vps".into())]);
         let wire = serde_json::from_value(json!({
             "address":"vps/t7",
@@ -414,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn alias_desconhecido_falha_fechado() {
+    fn unknown_alias_fails_closed() {
         let wire = serde_json::from_value(json!({
             "address":"gone/t7","labels":{},"argv":[],"cwd":"/tmp",
             "state":"live","created_ms":1,"screen":"exact","cols":1,"rows":1
@@ -427,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn evento_status_desconhecido_nao_inventa_estado() {
+    fn unknown_status_event_does_not_invent_state() {
         let event = event_from_wire(
             json!({
                 "seq":11,
@@ -443,7 +443,7 @@ mod tests {
             HerdrEvent::Status { status, .. } => {
                 assert_eq!(status.unwrap().state, TerminalStatus::Unknown);
             }
-            other => panic!("evento inesperado: {other:?}"),
+            other => panic!("unexpected event: {other:?}"),
         }
     }
 }

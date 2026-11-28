@@ -554,21 +554,25 @@ fn failed_create_rolls_back_without_index_leaks() {
 }
 
 #[test]
-fn fts_removes_diacritics_for_portuguese_terms() {
+fn fts_removes_diacritics_from_terms() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = open(&directory);
     create(
         &mut store,
-        "Ação no pasto",
-        "Ação rápida no pasto.",
+        "Naïve ação in the pasture",
+        "Quick naïve action in the pasture.",
         MemoryStatus::Active,
+    );
+    assert_eq!(
+        search_text(&store, MemoryReadScope::workspace(workspace()), "naive").len(),
+        1
     );
     assert_eq!(
         search_text(&store, MemoryReadScope::workspace(workspace()), "acao").len(),
         1
     );
     assert_eq!(
-        search_text(&store, MemoryReadScope::workspace(workspace()), "pasto").len(),
+        search_text(&store, MemoryReadScope::workspace(workspace()), "pasture").len(),
         1
     );
 }

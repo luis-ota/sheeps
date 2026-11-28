@@ -1,4 +1,4 @@
-//! Loop de subscrição dedicada, com heartbeat, lag e reconexão.
+//! Dedicated subscription loop, with heartbeat, lag and reconnection.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use crate::model::EventFilter;
 use crate::rpc::wire;
 use crate::rpc::{EVENTS_SUBSCRIBE, HELLO, InboundMessage, MACHINE_LIST, RpcConnection};
 use crate::transport::{Transport, stdio::StdioTransport};
-/// Inicia o subscriber dedicado.
+/// Starts the dedicated subscriber.
 pub(crate) fn spawn(
     config: HerdrConfig,
     filter: EventFilter,
@@ -64,7 +64,7 @@ async fn run(
                 if *shutdown.borrow() {
                     break;
                 }
-                warn!(kind = err.kind(), "subscriber Herdr será reconectado");
+                warn!(kind = err.kind(), "Herdr subscriber will be reconnected");
                 let signal = match &err {
                     HerdrError::ReconcileRequired(reason) => StreamSignal::ReconcileRequired {
                         reason: reason.clone(),
@@ -102,7 +102,7 @@ async fn stream_once(
     let connection = RpcConnection::new(transport, config.event_capacity);
     let mut notifications = connection
         .take_notifications()
-        .ok_or_else(|| HerdrError::Internal("canal de notificações indisponível".into()))?;
+        .ok_or_else(|| HerdrError::Internal("notification channel unavailable".into()))?;
 
     let result = async {
         let hello: wire::HelloResult = serde_json::from_value(
@@ -114,7 +114,7 @@ async fn stream_once(
                 )
                 .await?,
         )
-        .map_err(|err| HerdrError::Internal(format!("hello inválido: {err}")))?;
+        .map_err(|err| HerdrError::Internal(format!("invalid hello: {err}")))?;
         let capabilities = hello_to_capabilities(hello, config.validation_mode)?;
         capabilities.require_method(EVENTS_SUBSCRIBE)?;
 
@@ -125,7 +125,7 @@ async fn stream_once(
                     .request(MACHINE_LIST, json!({}), config.request_timeout)
                     .await?,
             )
-            .map_err(|err| HerdrError::Internal(format!("machine.list inválido: {err}")))?;
+            .map_err(|err| HerdrError::Internal(format!("invalid machine.list: {err}")))?;
             aliases = machines
                 .machines
                 .into_iter()
@@ -137,7 +137,7 @@ async fn stream_once(
         if let Some(terminal) = &filter.terminal {
             if terminal.core_id != capabilities.core_id() {
                 return Err(HerdrError::Conflict(
-                    "terminal filter pertence a outro core".into(),
+                    "terminal filter belongs to another core".into(),
                 ));
             }
             let alias = terminal
@@ -155,7 +155,7 @@ async fn stream_once(
         if let Some(parent) = &filter.children_of {
             if parent.core_id != capabilities.core_id() {
                 return Err(HerdrError::Conflict(
-                    "children_of pertence a outro core".into(),
+                    "children_of belongs to another core".into(),
                 ));
             }
             let alias = parent
@@ -171,10 +171,10 @@ async fn stream_once(
                 .request(EVENTS_SUBSCRIBE, params, config.request_timeout)
                 .await?,
         )
-        .map_err(|err| HerdrError::Internal(format!("events.subscribe inválido: {err}")))?;
+        .map_err(|err| HerdrError::Internal(format!("invalid events.subscribe: {err}")))?;
         if snapshot.channel.is_some() {
             return Err(HerdrError::NeedsFramed(
-                "Core respondeu framed apesar de hello plain".into(),
+                "Core answered framed despite plain hello".into(),
             ));
         }
         let terminals = snapshot
@@ -197,7 +197,7 @@ async fn stream_once(
         {
             let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
             return Err(HerdrError::ReconcileRequired(
-                "snapshot inicial não coube na fila do consumidor".into(),
+                "initial snapshot did not fit in the consumer queue".into(),
             ));
         }
         let mut current_seq = snapshot.seq;
@@ -207,8 +207,8 @@ async fn stream_once(
                 biased;
                 _ = shutdown.changed() => return Ok(()),
                 params = tokio::time::timeout(config.heartbeat_timeout, notifications.recv()) => {
-                    params.map_err(|_| HerdrError::ReconcileRequired("heartbeat atrasado".into()))?
-                        .ok_or_else(|| HerdrError::Transport("notificações encerraram".into()))?
+                    params.map_err(|_| HerdrError::ReconcileRequired("heartbeat delayed".into()))?
+                        .ok_or_else(|| HerdrError::Transport("notifications ended".into()))?
                 }
             };
             let message = InboundMessage::from_value(params)?;
@@ -216,14 +216,14 @@ async fn stream_once(
                 InboundMessage::Notification { method, params } => match method.as_str() {
                     "event" => {
                         let event = event_from_wire(params, capabilities.core_id(), &aliases)?;
-                        require_contiguous_seq(current_seq, event.seq, "evento")?;
+                        require_contiguous_seq(current_seq, event.seq, "event")?;
                         if events
                             .try_send(EventUpdate::Event { epoch, event })
                             .is_err()
                         {
                             let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
                             return Err(HerdrError::ReconcileRequired(
-                                "fila de eventos cheia; snapshot novo necessário".into(),
+                                "event queue full; a new snapshot is required".into(),
                             ));
                         }
                         current_seq += 1;
@@ -231,7 +231,7 @@ async fn stream_once(
                     "heartbeat" => {
                         let heartbeat: Heartbeat =
                             serde_json::from_value(params).map_err(|err| {
-                                HerdrError::ReconcileRequired(format!("heartbeat inválido: {err}"))
+                                HerdrError::ReconcileRequired(format!("invalid heartbeat: {err}"))
                             })?;
                         require_forward_seq(current_seq, heartbeat.seq, "heartbeat")?;
                         if events
@@ -243,18 +243,18 @@ async fn stream_once(
                         {
                             let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
                             return Err(HerdrError::ReconcileRequired(
-                                "fila de heartbeat cheia".into(),
+                                "heartbeat queue full".into(),
                             ));
                         }
                         current_seq = heartbeat.seq;
                     }
                     "missed" => {
                         let missed: Missed = serde_json::from_value(params).map_err(|err| {
-                            HerdrError::ReconcileRequired(format!("missed inválido: {err}"))
+                            HerdrError::ReconcileRequired(format!("invalid missed: {err}"))
                         })?;
                         if missed.seq < current_seq {
                             return Err(HerdrError::ReconcileRequired(
-                                "missed com sequência regressiva".into(),
+                                "missed with a regressing sequence".into(),
                             ));
                         }
                         let terminals = missed
@@ -275,18 +275,18 @@ async fn stream_once(
                         {
                             let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
                             return Err(HerdrError::ReconcileRequired(
-                                "snapshot missed não coube na fila".into(),
+                                "missed snapshot did not fit in the queue".into(),
                             ));
                         }
                         current_seq = missed.seq;
                     }
                     other => {
-                        warn!(method = other, "notificação desconhecida ignorada");
+                        warn!(method = other, "unknown notification ignored");
                     }
                 },
                 InboundMessage::Response { .. } => {
                     return Err(HerdrError::ReconcileRequired(
-                        "resposta inesperada na conexão dedicada de eventos".into(),
+                        "unexpected response on the dedicated event connection".into(),
                     ));
                 }
             }
@@ -304,11 +304,11 @@ fn require_contiguous_seq(current: u64, next: u64, source: &str) -> Result<(), H
     }
     if next <= current {
         return Err(HerdrError::ReconcileRequired(format!(
-            "{source} duplicado ou regressivo: {next} <= {current}"
+            "{source} duplicate or regressing: {next} <= {current}"
         )));
     }
     Err(HerdrError::ReconcileRequired(format!(
-        "{source} com gap: esperado {}, recebido {next}",
+        "{source} with gap: expected {}, received {next}",
         current + 1
     )))
 }
@@ -316,7 +316,7 @@ fn require_contiguous_seq(current: u64, next: u64, source: &str) -> Result<(), H
 fn require_forward_seq(current: u64, next: u64, source: &str) -> Result<(), HerdrError> {
     if next < current {
         return Err(HerdrError::ReconcileRequired(format!(
-            "{source} com sequência regressiva: {next} < {current}"
+            "{source} with a regressing sequence: {next} < {current}"
         )));
     }
     Ok(())

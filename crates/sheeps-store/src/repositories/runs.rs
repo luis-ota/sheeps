@@ -70,7 +70,7 @@ fn validate_new_run(run: &NewRun) -> Result<(), StoreError> {
     validate_timestamp(run.created_at_ms, "created_at_ms")?;
     if run.bot_version == 0 {
         return Err(StoreError::InvalidValue(
-            "bot_version deve ser > 0".to_owned(),
+            "bot_version must be > 0".to_owned(),
         ));
     }
     validate_text(&run.policy_version, "policy_version", 128)?;
@@ -80,7 +80,7 @@ fn validate_new_run(run: &NewRun) -> Result<(), StoreError> {
         .is_some_and(|key| key.request_hash != run.request_hash)
     {
         return Err(StoreError::InvalidValue(
-            "request_hash do run difere da chave de idempotência".to_owned(),
+            "run request_hash differs from the idempotency key".to_owned(),
         ));
     }
     Ok(())
@@ -146,7 +146,7 @@ pub(crate) fn list_runs(
             .before_run_id
             .ok_or_else(|| {
                 StoreError::InvalidValue(
-                    "before_run_id é obrigatório com before_created_at_ms".to_owned(),
+                    "before_run_id is required with before_created_at_ms".to_owned(),
                 )
             })?
             .to_string();
@@ -155,7 +155,7 @@ pub(crate) fn list_runs(
         params.push(Value::Text(before_run_id));
     } else if filter.before_run_id.is_some() {
         return Err(StoreError::InvalidValue(
-            "before_run_id exige before_created_at_ms".to_owned(),
+            "before_run_id is required with before_created_at_ms".to_owned(),
         ));
     }
     sql.push_str(" ORDER BY created_at_ms DESC, run_id DESC LIMIT ?");
@@ -197,7 +197,7 @@ fn validate_outbox_aggregate(
     if let Some(outbox) = outbox {
         if outbox.aggregate_type != aggregate_type || outbox.aggregate_id != aggregate_id {
             return Err(StoreError::InvalidValue(
-                "agregado da outbox difere do recurso mutado".to_owned(),
+                "outbox aggregate differs from the mutated resource".to_owned(),
             ));
         }
     }
@@ -218,7 +218,9 @@ fn create_run_tx(
     )?;
     let recorded = insert_event(transaction, &event)?;
     if !recorded.inserted {
-        return Err(StoreError::Conflict("evento inicial já existe".to_owned()));
+        return Err(StoreError::Conflict(
+            "initial event already exists".to_owned(),
+        ));
     }
     if let Some(outbox) = &command.outbox {
         insert_draft(transaction, outbox, recorded.seq, command.run.created_at_ms)?;
@@ -236,24 +238,24 @@ fn transition_run_tx(
         .is_some_and(|expected| expected != current.observed_state)
     {
         return Err(StoreError::Conflict(
-            "observed_state mudou desde a leitura".to_owned(),
+            "observed_state changed since the read".to_owned(),
         ));
     }
     validate_timestamp(command.occurred_at_ms, "occurred_at_ms")?;
     if command.occurred_at_ms < current.updated_at_ms {
         return Err(StoreError::InvalidValue(
-            "transição não pode voltar no tempo".to_owned(),
+            "transition cannot go back in time".to_owned(),
         ));
     }
     if command.desired_state.is_terminal() && command.finished_at_ms.is_none() {
         return Err(StoreError::InvalidValue(
-            "run terminal exige finished_at_ms".to_owned(),
+            "terminal run requires finished_at_ms".to_owned(),
         ));
     }
     if let Some(finished_at_ms) = command.finished_at_ms {
         if finished_at_ms < current.created_at_ms {
             return Err(StoreError::InvalidValue(
-                "finished_at_ms anterior à criação".to_owned(),
+                "finished_at_ms earlier than creation".to_owned(),
             ));
         }
     }
@@ -267,7 +269,7 @@ fn transition_run_tx(
     validate_event_run(&mut event, command.run_id);
     if event.run_id != Some(command.run_id) {
         return Err(StoreError::Conflict(
-            "evento aponta para outro run".to_owned(),
+            "event points to another run".to_owned(),
         ));
     }
     validate_outbox_aggregate(command.outbox.as_ref(), "run", &command.run_id.to_string())?;
@@ -293,7 +295,7 @@ fn transition_run_tx(
     let recorded = insert_event(transaction, &event)?;
     if !recorded.inserted {
         return Err(StoreError::Conflict(
-            "evento de transição já existe".to_owned(),
+            "transition event already exists".to_owned(),
         ));
     }
     if let Some(outbox) = &command.outbox {
@@ -303,7 +305,7 @@ fn transition_run_tx(
 }
 
 impl Store {
-    /// Cria run, evento inicial e outbox em uma única transação.
+    /// Creates run, initial event and outbox in a single transaction.
     pub fn create_run(&mut self, command: CreateRunCommand) -> Result<RunRecord, StoreError> {
         if command
             .event
@@ -311,7 +313,7 @@ impl Store {
             .is_some_and(|run_id| run_id != command.run.run_id)
         {
             return Err(StoreError::Conflict(
-                "evento inicial aponta para outro run".to_owned(),
+                "initial event points to another run".to_owned(),
             ));
         }
         if let Some(key) = &command.run.idempotency {
@@ -339,8 +341,8 @@ impl Store {
         list_runs(self.connection(), &filter)
     }
 
-    /// Transição, evento e outbox são atômicos. A máquina de estados completa
-    /// continua no domínio; o store só protege invariantes estruturais.
+    /// Transition, event and outbox are atomic. The complete state machine
+    /// remains in the domain; the store only protects structural invariants.
     pub fn transition_run(
         &mut self,
         command: TransitionRunCommand,
@@ -408,28 +410,28 @@ fn start_attempt_tx(
     let run = get_run(transaction, command.run_id)?;
     if run.desired_state.is_terminal() {
         return Err(StoreError::Conflict(
-            "run terminal não aceita tentativas".to_owned(),
+            "terminal run does not accept attempts".to_owned(),
         ));
     }
     if command.started_at_ms < run.updated_at_ms {
         return Err(StoreError::InvalidValue(
-            "attempt volta no tempo".to_owned(),
+            "attempt goes back in time".to_owned(),
         ));
     }
     let expected = run
         .attempt_count
         .checked_add(1)
-        .ok_or_else(|| StoreError::InvalidValue("attempt_count estourou".to_owned()))?;
+        .ok_or_else(|| StoreError::InvalidValue("attempt_count overflowed".to_owned()))?;
     if command.attempt_no != expected {
         return Err(StoreError::Conflict(
-            "attempt_no não é o próximo do run".to_owned(),
+            "attempt_no is not the run's next one".to_owned(),
         ));
     }
     let mut event = command.event.clone();
     validate_event_run(&mut event, command.run_id);
     if event.run_id != Some(command.run_id) || event.attempt_id != Some(command.attempt_id) {
         return Err(StoreError::Conflict(
-            "evento não aponta para run/attempt".to_owned(),
+            "event does not point to run/attempt".to_owned(),
         ));
     }
     validate_outbox_aggregate(command.outbox.as_ref(), "run", &command.run_id.to_string())?;
@@ -462,7 +464,7 @@ fn start_attempt_tx(
     let recorded = insert_event(transaction, &event)?;
     if !recorded.inserted {
         return Err(StoreError::Conflict(
-            "evento de attempt já existe".to_owned(),
+            "attempt event already exists".to_owned(),
         ));
     }
     if let Some(outbox) = &command.outbox {
@@ -484,18 +486,20 @@ fn finish_attempt_tx(
     )?;
     let attempt = get_attempt(transaction, command.attempt_id)?;
     if attempt.finished_at_ms.is_some() {
-        return Err(StoreError::Conflict("attempt já foi finalizado".to_owned()));
+        return Err(StoreError::Conflict(
+            "attempt was already finalized".to_owned(),
+        ));
     }
     if command.finished_at_ms < attempt.started_at_ms {
         return Err(StoreError::InvalidValue(
-            "fim anterior ao início do attempt".to_owned(),
+            "end earlier than the attempt start".to_owned(),
         ));
     }
     let mut event = command.event.clone();
     validate_event_run(&mut event, attempt.run_id);
     if event.run_id != Some(attempt.run_id) || event.attempt_id != Some(command.attempt_id) {
         return Err(StoreError::Conflict(
-            "evento não aponta para run/attempt".to_owned(),
+            "event does not point to run/attempt".to_owned(),
         ));
     }
     validate_outbox_aggregate(command.outbox.as_ref(), "run", &attempt.run_id.to_string())?;
@@ -523,7 +527,7 @@ fn finish_attempt_tx(
     let recorded = insert_event(transaction, &event)?;
     if !recorded.inserted {
         return Err(StoreError::Conflict(
-            "evento de conclusão já existe".to_owned(),
+            "completion event already exists".to_owned(),
         ));
     }
     if let Some(outbox) = &command.outbox {
@@ -563,7 +567,7 @@ fn bind_terminal_tx(
     let attempt = get_attempt(transaction, command.attempt_id)?;
     if attempt.finished_at_ms.is_some() {
         return Err(StoreError::Conflict(
-            "attempt finalizado não aceita binding".to_owned(),
+            "finalized attempt does not accept binding".to_owned(),
         ));
     }
     transaction.execute(
@@ -648,7 +652,7 @@ impl Store {
             rusqlite::params![binding_id.to_string(), released_at_ms],
         )?;
         if changed != 1 {
-            return Err(StoreError::Conflict("binding não está ativo".to_owned()));
+            return Err(StoreError::Conflict("binding is not active".to_owned()));
         }
         let binding = get_binding(&transaction, binding_id)?;
         transaction.commit()?;

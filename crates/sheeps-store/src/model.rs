@@ -1,10 +1,10 @@
-//! Tipos da fronteira do store.
+//! Types at the store boundary.
 //!
-//! O domínio completo (agregados, portas e fatos tipados) vive em
-//! `sheeps-core`. Este módulo usa dele as identidades e estados e mantém o
-//! restante como DTOs do adaptador, sem rusqlite: o log `run_events` tem
-//! vocabulário próprio (ver `EventKind`), e o mapeamento do fato de domínio
-//! (`sheeps_core::DomainEvent`) para este vocabulário é do composition root.
+//! The full domain (aggregates, ports and typed facts) lives in
+//! `sheeps-core`. This module uses its identities and states and keeps the
+//! rest as adapter DTOs, without rusqlite: the `run_events` log has its own
+//! vocabulary (see `EventKind`), and the mapping of the domain fact
+//! (`sheeps_core::DomainEvent`) to this vocabulary belongs to the composition root.
 
 use std::path::PathBuf;
 
@@ -17,27 +17,27 @@ use crate::validation::Sha256Hash;
 
 pub type TimestampMs = i64;
 
-/// Vocabulário de fatos aceito pelo log `run_events` (contrato do schema).
+/// Fact vocabulary accepted by the `run_events` log (schema contract).
 ///
-/// É um subconjunto deliberado dos tipos do domínio: o store persiste a
-/// trilha de auditoria e a outbox; a decisão de qual fato de domínio vira
-/// qual entrada do log não é do store.
+/// It is a deliberate subset of the domain types: the store persists the
+/// audit trail and the outbox; the decision of which domain fact becomes
+/// which log entry is not the store's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
-    /// Estado de um run mudou.
+    /// State of a run changed.
     RunStateChanged,
-    /// Aprovação solicitada a um humano.
+    /// Approval requested from a human.
     ApprovalRequested,
-    /// Anotação livre no histórico do run.
+    /// Free annotation in the run history.
     Note,
 }
 
-/// Fato do log: identidade, tipo estável e payload JSON.
+/// Log fact: identity, stable type and JSON payload.
 ///
-/// DTO do adaptador — não é `sheeps_core::DomainEvent` (que exige bot_id,
-/// correlation_id e payload tipado). O log guarda exatamente o que o schema
-/// persiste, para auditoria e replay.
+/// Adapter DTO — it is not `sheeps_core::DomainEvent` (which requires bot_id,
+/// correlation_id and typed payload). The log stores exactly what the schema
+/// persists, for audit and replay.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoredDomainEvent {
     pub event_id: Ulid,

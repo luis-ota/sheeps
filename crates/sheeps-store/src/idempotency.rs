@@ -1,4 +1,4 @@
-//! Idempotência de comandos locais e recibos de efeitos externos.
+//! Idempotency for local commands and receipts of external effects.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,10 +8,10 @@ use crate::model::IdempotencyKey;
 use crate::validation::{json_text, parse_json, validate_text, validate_timestamp};
 use crate::writer::Store;
 
-/// Executa uma mutação composta sob uma chave de idempotência.
+/// Runs a composite mutation under an idempotency key.
 ///
-/// A repetição com o mesmo hash devolve o resultado original sem executar o
-/// fechamento. A mesma chave com hash diferente é sempre um conflito.
+/// Repeating it with the same hash returns the original result without running the
+/// closure. The same key with a different hash is always a conflict.
 pub fn run_idempotent<T, F>(
     store: &mut Store,
     key: &IdempotencyKey,
@@ -40,7 +40,7 @@ where
         }
         if existing.resource_type != resource_type || existing.resource_id != resource_id {
             return Err(StoreError::Conflict(
-                "recibo de idempotência aponta para outro recurso".to_owned(),
+                "idempotency receipt points to another resource".to_owned(),
             ));
         }
         let result = parse_json(&existing.result_json, "command receipt")?;

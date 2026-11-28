@@ -1,4 +1,4 @@
-//! Aplicação da TUI: estado efêmero, reducer de comandos e integração com a porta.
+//! TUI application: ephemeral state, command reducer and port integration.
 
 use std::time::{Duration, Instant};
 
@@ -119,12 +119,12 @@ pub struct App {
     /// `Quit` is only set after an explicit shutdown.
     pub exit: Option<state::ExitAction>,
     pub connection_banner: bool,
-    /// Motivo explícito quando o adapter real não está disponível. A UI nunca
-    /// substitui esse erro por dados inventados.
+    /// Explicit reason when the real adapter is not available. The UI never
+    /// replaces that error with invented data.
     pub runtime_error: Option<String>,
-    /// Marca que o próximo frame precisa redesenhar. O laço da TUI só chama
-    /// `draw` quando isto está ligado; movimento de mouse sem mudança de alvo
-    /// não custa um frame inteiro.
+    /// Marks that the next frame must be redrawn. The TUI loop only calls
+    /// `draw` when this is set; mouse movement without a target change
+    /// does not cost a full frame.
     pub needs_redraw: bool,
     pub resize_pending: Option<(BotId, Instant)>,
     pub(crate) animation: Animation,
@@ -246,7 +246,7 @@ impl App {
         if !self.sidebar_visible {
             return;
         }
-        // Antes do primeiro draw, usa o mínimo visível como referência.
+        // Before the first draw, use the minimum visible size as the reference.
         let area_width = self.last_body_width.max(ui::SIDEBAR_VISIBLE_MIN);
         let resolved = ui::sidebar_width_for(area_width, width, true);
         if resolved > 0 {
@@ -293,7 +293,7 @@ impl App {
             Ok(None) => self.toast = Some("no active terminal for this bot".into()),
             Err(error) => {
                 let error = error.to_lowercase();
-                self.toast = Some(format!("terminal indisponível: {error}"))
+                self.toast = Some(format!("terminal unavailable: {error}"))
             }
         }
         self.selected_bot_id = Some(id);
@@ -665,7 +665,7 @@ impl App {
         self.normalizer.deadline()
     }
 
-    /// Próximo quadro de animação. `None` quando não há movimento a fazer.
+    /// Next animation frame. `None` when there is no movement to make.
     pub fn next_frame_deadline(&self) -> Option<Instant> {
         // A paused canvas covers the screen and asks for nothing, not even the
         // sidebar animation that sits underneath it.
@@ -1198,8 +1198,8 @@ impl App {
         }
         match target {
             Some(HitTarget::Terminal) => {
-                // `terminal_scroll` é o offset de scrollback: 0 = fim (live).
-                // Roda/tecla para cima aumenta o offset, para baixo diminui.
+                // `terminal_scroll` is the scrollback offset: 0 = end (live).
+                // Wheel/up key increases the offset, down decreases it.
                 self.terminal_follow = false;
                 self.terminal_scroll = self
                     .terminal_scroll
@@ -1211,7 +1211,7 @@ impl App {
                 | HitTarget::Thread { .. }
                 | HitTarget::Section { .. },
             ) => {
-                // Uma única construção da árvore por gesto de roda.
+                // A single tree construction per wheel gesture.
                 let rows = ui::sidebar_rows(self);
                 let current = self
                     .selected_row_id
@@ -1312,7 +1312,7 @@ impl App {
                         self.snapshot.connection = state::ConnectionState::Unavailable;
                         self.connection_banner = true;
                         let error = error.to_lowercase();
-                        self.toast = Some(format!("runtime indisponível: {error}"));
+                        self.toast = Some(format!("runtime unavailable: {error}"));
                     }
                 }
             }
@@ -1480,7 +1480,7 @@ impl App {
             }
             Err(error) => {
                 let error = error.to_lowercase();
-                self.toast = Some(format!("falha ao registrar decisão: {error}"))
+                self.toast = Some(format!("failed to record decision: {error}"))
             }
         }
     }
@@ -1533,7 +1533,7 @@ mod tests {
     }
 
     #[test]
-    fn teclado_seleciona_e_anexa() {
+    fn keyboard_selects_and_attaches() {
         let mut app = app();
         app.select_first();
         app.execute(CommandId::NavigateDown);
@@ -1767,7 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn busca_filtra_sidebar() {
+    fn search_filters_sidebar() {
         let mut app = app();
         app.open_overlay(Overlay::Search);
         app.insert_overlay_text("pudim");
@@ -1779,7 +1779,7 @@ mod tests {
     }
 
     #[test]
-    fn atalhos_ajustam_largura_da_sidebar_com_limites() {
+    fn shortcuts_adjust_sidebar_width_with_limits() {
         let mut app = app();
         app.last_body_width = 120;
         app.sidebar_width = super::super::ui::SIDEBAR_DEFAULT_WIDTH;
@@ -1801,7 +1801,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_preserva_selecao_e_foco() {
+    fn resize_preserves_selection_and_focus() {
         let mut app = app();
         app.select_first();
         let selected = app.selected_bot_id;
@@ -1812,7 +1812,7 @@ mod tests {
     }
 
     #[test]
-    fn clique_no_overlay_usa_indice_estavel() {
+    fn click_on_overlay_uses_stable_index() {
         let mut app = app();
         app.select_first();
         app.open_overlay(Overlay::Goto);
@@ -1830,7 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_desliga_animacao_e_foco_pausa_quadros() {
+    fn plain_turns_off_animation_and_focus_pauses_frames() {
         assert!(!TuiOptions::from_plain(true).animation);
         let mut app = App::new(
             Box::new(MockRuntime::new()),
@@ -1847,19 +1847,19 @@ mod tests {
         app.tick(now);
         assert!(
             app.next_frame_deadline().is_some(),
-            "seleção deve agendar o pulinho inicial"
+            "selection must schedule the initial hop"
         );
         app.handle_event(InputEvent::FocusLost, now);
         assert!(
             app.next_frame_deadline().is_none(),
-            "foco perdido precisa congelar a animação"
+            "lost focus must freeze the animation"
         );
         app.handle_event(InputEvent::FocusGained, now);
         assert!(app.next_frame_deadline().is_some());
     }
 
     #[test]
-    fn mouse_e_teclado_chegam_ao_mesmo_reducer() {
+    fn mouse_and_keyboard_reach_the_same_reducer() {
         let mut app = app();
         app.select_first();
         let mut hits = HitMap::default();
@@ -1874,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn movimento_de_mouse_sem_mudanca_de_alvo_nao_redesenha() {
+    fn mouse_movement_without_target_change_does_not_redraw() {
         use crossterm::event::{MouseEvent, MouseEventKind};
 
         let mut app = app();
@@ -1893,11 +1893,11 @@ mod tests {
             row: 3,
             modifiers: KeyModifiers::NONE,
         };
-        // Primeiro movimento muda o hover (alvo sai de None): um frame.
+        // First movement changes the hover (target leaves None): one frame.
         app.handle_event(InputEvent::Mouse(moved), Instant::now());
         assert!(app.needs_redraw);
         app.needs_redraw = false;
-        // Movimentos seguintes no mesmo alvo não podem custar um frame.
+        // Following movements on the same target must not cost a frame.
         for _ in 0..100 {
             app.handle_event(InputEvent::Mouse(moved), Instant::now());
         }

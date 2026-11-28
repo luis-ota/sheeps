@@ -1,4 +1,4 @@
-//! Plano para delegar attach interativo ao `hc attach`.
+//! Plan to delegate interactive attach to `hc attach`.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -7,32 +7,32 @@ use std::path::PathBuf;
 use crate::error::HerdrError;
 use crate::model::TerminalRef;
 
-/// Modo de attach.
+/// Attach mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttachMode {
-    /// Assume o input e o tamanho do terminal.
+    /// Takes over the input and the terminal size.
     Active,
-    /// Somente leitura; não envia input nem redimensiona.
+    /// Read-only; does not send input or resize.
     Observe,
 }
 
-/// Comando que a CLI deve executar herdando stdio.
+/// Command the CLI must run, inheriting stdio.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachPlan {
-    /// Programa, normalmente `hc`.
+    /// Program, usually `hc`.
     pub program: PathBuf,
-    /// Argumentos do subprocesso.
+    /// Subprocess arguments.
     pub args: Vec<OsString>,
-    /// Overrides de ambiente; o restante é herdado.
+    /// Environment overrides; the rest is inherited.
     pub environment: BTreeMap<String, String>,
-    /// Sempre verdadeiro: não capturar stdout pelo protocolo JSON.
+    /// Always true: do not capture stdout through the JSON protocol.
     pub inherit_stdio: bool,
-    /// A CLI precisa verificar TTY antes de executar.
+    /// The CLI must check the TTY before running.
     pub requires_tty: bool,
 }
 
 impl AttachPlan {
-    /// Monta o plano usando o endereço resolvido pelo Core.
+    /// Builds the plan using the address resolved by the Core.
     pub fn build(
         program: impl Into<PathBuf>,
         session: Option<&str>,
@@ -75,7 +75,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn attach_ativo_usa_endereco_e_sessao() {
+    fn active_attach_uses_address_and_session() {
         let terminal = TerminalRef::remote("core", "machine-id", "t7");
         let plan = AttachPlan::build(
             "hc",
@@ -94,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn observe_adiciona_flags_sem_adivinhar_alias() {
+    fn observe_adds_flags_without_guessing_alias() {
         let terminal = TerminalRef::local("core", "t7");
         let plan = AttachPlan::build("hc", None, &terminal, None, AttachMode::Observe, 50).unwrap();
         assert_eq!(

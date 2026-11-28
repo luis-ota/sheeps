@@ -1,8 +1,8 @@
-//! Identidades ULID do domínio.
+//! Domain ULID identities.
 //!
-//! A criação de IDs passa por [`crate::ports::IdGenerator`]. Os newtypes
-//! continuam parseáveis para persistência e entrada externa, mas não oferecem
-//! um gerador público que escape desse contrato.
+//! ID creation goes through [`crate::ports::IdGenerator`]. The newtypes
+//! remain parseable for persistence and external input, but do not offer
+//! a public generator that escapes this contract.
 
 use std::fmt;
 
@@ -19,17 +19,17 @@ macro_rules! id_type {
         pub struct $name(Ulid);
 
         impl $name {
-            /// Interpreta um ULID canônico (26 caracteres Crockford base32).
+            /// Parses a canonical ULID (26 Crockford base32 characters).
             pub fn parse(raw: &str) -> Result<Self, ulid::DecodeError> {
                 Ulid::from_string(raw).map(Self)
             }
 
-            /// Reconstrói o ID a partir do valor ULID usado pelo store/adapter.
+            /// Rebuilds the ID from the ULID value used by the store/adapter.
             pub fn from_ulid(value: Ulid) -> Self {
                 Self(value)
             }
 
-            /// Expõe o ULID para integrações que já operam esse tipo.
+            /// Exposes the ULID for integrations that already operate on this type.
             pub fn as_ulid(self) -> Ulid {
                 self.0
             }
@@ -50,39 +50,39 @@ macro_rules! id_type {
 }
 
 id_type!(
-    /// Identidade persistente de um bot.
+    /// Persistent identity of a bot.
     BotId
 );
 id_type!(
-    /// Identidade de uma execução de uma tarefa.
+    /// Identity of one execution of a task.
     RunId
 );
 id_type!(
-    /// Identidade de uma tentativa de execução.
+    /// Identity of one execution attempt.
     AttemptId
 );
 id_type!(
-    /// Identidade de um pedido de aprovação.
+    /// Identity of an approval request.
     ApprovalId
 );
 id_type!(
-    /// Identidade de um artefato produzido por um run.
+    /// Identity of an artifact produced by a run.
     ArtifactId
 );
 id_type!(
-    /// Identidade de uma memória persistente.
+    /// Identity of a persistent memory.
     MemoryId
 );
 id_type!(
-    /// Identidade de um gatilho recorrente ou manual.
+    /// Identity of a recurring or manual trigger.
     ScheduleId
 );
 id_type!(
-    /// Identidade de um fato append-only.
+    /// Identity of an append-only fact.
     EventId
 );
 id_type!(
-    /// Correlaciona operações e eventos sem carregar conteúdo sensível.
+    /// Correlates operations and events without carrying sensitive content.
     CorrelationId
 );
 
@@ -95,9 +95,9 @@ mod tests {
             #[test]
             fn $name() {
                 let value = <$ty>::from_ulid(Ulid::from_parts(1_700_000_000_000, 42));
-                let encoded = serde_json::to_string(&value).expect("ID serializável");
+                let encoded = serde_json::to_string(&value).expect("ID is serializable");
                 assert_eq!(encoded, format!("\"{value}\""));
-                let decoded: $ty = serde_json::from_str(&encoded).expect("ID desserializável");
+                let decoded: $ty = serde_json::from_str(&encoded).expect("ID is deserializable");
                 assert_eq!(decoded, value);
                 assert_eq!(<$ty>::parse(&value.to_string()).unwrap(), value);
             }
@@ -115,8 +115,8 @@ mod tests {
     roundtrip_test!(correlation_id_roundtrip, CorrelationId);
 
     #[test]
-    fn ids_rejeitam_ulid_invalido() {
-        for raw in ["", "nao-e-um-ulid", "0000000000000000000000000I"] {
+    fn ids_reject_invalid_ulid() {
+        for raw in ["", "not-a-ulid", "0000000000000000000000000I"] {
             assert!(BotId::parse(raw).is_err());
             assert!(RunId::parse(raw).is_err());
             assert!(AttemptId::parse(raw).is_err());

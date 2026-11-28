@@ -1,9 +1,9 @@
-//! Relógio de animação da TUI.
+//! TUI animation clock.
 //!
-//! O objetivo é movimento discreto com custo previsível: nenhum frame é
-//! desenhado sem que o desenho mude, o foco perdido pausa tudo e estados
-//! críticos (falha/desconhecido) ficam parados. As durações são generosas de
-//! propósito — a TUI não é um jogo e não deve competir com o terminal embutido.
+//! The goal is discrete motion with predictable cost: no frame is
+//! drawn without the drawing changing, lost focus pauses everything and states
+//! critical (failure/unknown) states stay still. The durations are generous
+//! on purpose — the TUI is not a game and must not compete with the embedded terminal.
 
 use std::time::{Duration, Instant};
 
@@ -62,8 +62,8 @@ const BLINK_EVERY: Duration = Duration::from_secs(4);
 const HOP_STEPS: u8 = 6;
 const SPARKLE_STEPS: u8 = 8;
 
-/// Efeito desenhado ao lado da face. O texto do badge continua sendo a
-/// indicação autoritativa do estado; isto é só companhia visual.
+/// Effect drawn next to the face. The badge text remains the
+/// authoritative indication of the state; this is only visual company.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Fx {
     #[default]
@@ -73,8 +73,8 @@ pub enum Fx {
     Sparkle(u8),
 }
 
-/// Pose de um quadro. `hop` sobe no máximo uma linha, `blink` fecha os olhos
-/// e `fx` escolhe o glifo ao lado da ovelha.
+/// Pose of one frame. `hop` rises at most one line, `blink` closes the eyes
+/// and `fx` chooses the glyph next to the sheep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pose {
     pub hop: u8,
@@ -124,8 +124,8 @@ impl Animation {
         self.enabled && self.focused
     }
 
-    /// Muda o estado observado. Entrar em `Done` dispara um brilho curto;
-    /// nenhum outro estado ganha animação contínua nova.
+    /// Changes the observed state. Entering `Done` triggers a short glow;
+    /// no other state gains new continuous animation.
     pub fn set_context(&mut self, status: Option<BotStatus>, now: Instant) {
         if self.context == status {
             return;
@@ -143,7 +143,7 @@ impl Animation {
         }
     }
 
-    /// Pedido explícito de pulinho (seleção, abertura de painel).
+    /// Explicit request for a small hop (selection, panel opening).
     pub fn request_hop(&mut self, now: Instant) {
         self.start_burst(Burst::Hop, now);
     }
@@ -168,8 +168,8 @@ impl Animation {
             Burst::Sparkle => SPARKLE_STEPS,
         };
         self.burst = Some(burst);
-        // O primeiro quadro já mostra o efeito, em vez de gastar um frame
-        // idêntico ao repouso.
+        // The first frame already shows the effect, instead of spending a frame
+        // identical to rest.
         self.burst_left = total.saturating_sub(1);
         self.frame = self.frame.wrapping_add(1);
         self.blink_left = 0;
@@ -202,8 +202,8 @@ impl Animation {
         )
     }
 
-    /// Próximo instante em que o desenho realmente muda. `None` significa que
-    /// o laço pode dormir no timeout normal sem custo de animação.
+    /// Next instant when the drawing actually changes. `None` means that
+    /// the loop may sleep for the normal timeout without animation cost.
     pub fn next_deadline(&self) -> Option<Instant> {
         if let Some(interval) = self.interval() {
             return Some(self.last_step + interval);
@@ -217,7 +217,7 @@ impl Animation {
         None
     }
 
-    /// Avança o relógio. Devolve `true` apenas quando o conteúdo visual muda.
+    /// Advances the clock. Returns `true` only when the visual content changes.
     pub fn advance(&mut self, now: Instant) -> bool {
         if !self.active() {
             return false;
@@ -252,7 +252,7 @@ impl Animation {
         true
     }
 
-    /// Pose do bot selecionado (ou `None` para o mascote do estado vazio).
+    /// Pose of the selected bot (or `None` for the empty-state mascot).
     pub fn pose(&self, status: Option<BotStatus>) -> Pose {
         if !self.active() {
             return Pose::default();
@@ -288,7 +288,7 @@ impl Animation {
                 pose.hop = u8::from(phase == 2);
                 pose.fx = Fx::Working(phase / 2);
             }
-            // Espera pede atenção, mas sem piscar nem esconder o badge.
+            // Waiting asks for attention, but without blinking or hiding the badge.
             Some(BotStatus::Blocked) => {
                 pose.fx = Fx::Alert((self.frame % 2) as u8);
             }
@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn desligado_nao_agenda_nem_avanca() {
+    fn disabled_does_not_schedule_or_advance() {
         let base = Instant::now();
         let mut animation = Animation::new(false, base);
         assert!(!animation.is_enabled());
@@ -327,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn foco_perdido_pausa_e_retomada_reagenda() {
+    fn lost_focus_pauses_and_resume_reschedules() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.set_context(Some(BotStatus::Working), base);
@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn working_avanca_no_ritmo_e_mostra_movimento() {
+    fn working_advances_at_rhythm_and_shows_motion() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.set_context(Some(BotStatus::Working), base);
@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn done_dispara_brilho_limitado_e_depois_para() {
+    fn done_triggers_limited_glow_then_stops() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.set_context(Some(BotStatus::Done), base);
@@ -366,13 +366,13 @@ mod tests {
         }
         assert!(frames >= SPARKLE_STEPS as usize - 1);
         assert!(animation.burst.is_none());
-        // Depois do brilho, só resta o piscar ocasional.
-        let deadline = animation.next_deadline().expect("piscar agendado");
+        // After the glow, only an occasional blink remains.
+        let deadline = animation.next_deadline().expect("blink scheduled");
         assert!(deadline >= at(base, 3_000));
     }
 
     #[test]
-    fn idle_pisca_uma_vez_por_ciclo() {
+    fn idle_blinks_once_per_cycle() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.set_context(Some(BotStatus::Idle), base);
@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn falha_e_desconhecido_nao_animam() {
+    fn failure_and_unknown_do_not_animate() {
         let base = Instant::now();
         for status in [BotStatus::Failed, BotStatus::Unknown] {
             let mut animation = Animation::new(true, base);
@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn pulinho_de_selecao_tem_quadros_limitados() {
+    fn selection_hop_has_limited_frames() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.request_hop(base);

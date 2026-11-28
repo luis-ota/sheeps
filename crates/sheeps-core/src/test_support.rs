@@ -1,4 +1,4 @@
-//! Fakes determinísticos usados apenas pelos testes do core.
+//! Deterministic fakes used only by core tests.
 
 #![allow(dead_code)]
 
@@ -33,27 +33,27 @@ use crate::ports::runtime::{RuntimeObservation, RuntimePort, SpawnRequest, Termi
 use crate::ports::store::{StorePort, StoreTx};
 use crate::time::Timestamp;
 
-/// Relógio fixo, avançado manualmente nos testes.
+/// Fixed clock, advanced manually in tests.
 #[derive(Debug)]
 pub struct FixedClock(RefCell<Timestamp>);
 
 impl FixedClock {
-    /// Cria o relógio.
+    /// Creates the clock.
     pub const fn new(now: Timestamp) -> Self {
         Self(RefCell::new(now))
     }
 
-    /// Avança o relógio.
+    /// Advances the clock.
     pub fn advance(&self, millis: u64) {
         let next = self
             .0
             .borrow()
             .checked_add(millis)
-            .expect("relógio de teste não deve dar overflow");
+            .expect("test clock must not overflow");
         *self.0.borrow_mut() = next;
     }
 
-    /// Define o instante.
+    /// Sets the instant.
     pub fn set(&self, now: Timestamp) {
         *self.0.borrow_mut() = now;
     }
@@ -65,14 +65,14 @@ impl Clock for FixedClock {
     }
 }
 
-/// Gerador sequencial determinístico de ULIDs.
+/// Deterministic sequential ULID generator.
 #[derive(Debug, Default)]
 pub struct SequentialIdGenerator {
     next: u128,
 }
 
 impl SequentialIdGenerator {
-    /// Cria o gerador.
+    /// Creates the generator.
     pub fn new() -> Self {
         Self::default()
     }
@@ -160,34 +160,34 @@ impl IdGenerator for SequentialIdGenerator {
     }
 }
 
-/// Runtime scriptado com fila de terminais e observações.
+/// Scripted runtime with a queue of terminals and observations.
 #[derive(Debug, Default)]
 pub struct ScriptedRuntime {
-    /// Terminais devolvidos por `spawn`, em ordem.
+    /// Terminals returned by `spawn`, in order.
     terminals: Mutex<VecDeque<TerminalRef>>,
-    /// Observações devolvidas por `observe`, em ordem.
+    /// Observations returned by `observe`, in order.
     observations: Mutex<VecDeque<RuntimeObservation>>,
-    /// Chamadas registradas, sem conteúdo de input.
+    /// Recorded calls, without input content.
     pub calls: Mutex<Vec<&'static str>>,
 }
 
 impl ScriptedRuntime {
-    /// Cria um runtime vazio.
+    /// Creates an empty runtime.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Agenda um terminal para o próximo spawn.
+    /// Schedules a terminal for the next spawn.
     pub fn push_terminal(&self, terminal: TerminalRef) {
         self.terminals.lock().unwrap().push_back(terminal);
     }
 
-    /// Agenda a próxima observação.
+    /// Schedules the next observation.
     pub fn push_observation(&self, observation: RuntimeObservation) {
         self.observations.lock().unwrap().push_back(observation);
     }
 
-    /// Retorna a fila de chamadas sem clonar o mutex.
+    /// Returns the call queue without cloning the mutex.
     pub fn call_count(&self) -> usize {
         self.calls.lock().unwrap().len()
     }
@@ -244,44 +244,44 @@ struct StoreData {
     events: Vec<DomainEvent>,
 }
 
-/// Store em memória com as constraints do MVP e rollback por drop.
+/// In-memory store with the MVP constraints and rollback on drop.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryStore {
     shared: Rc<RefCell<StoreData>>,
 }
 
 impl MemoryStore {
-    /// Cria um store vazio.
+    /// Creates an empty store.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Semeia um bot diretamente para testes.
+    /// Seeds a bot directly for tests.
     pub fn seed_bot(&self, bot: Bot) {
         self.shared.borrow_mut().bots.insert(bot.id, bot);
     }
 
-    /// Acessa um bot persistido.
+    /// Accesses a persisted bot.
     pub fn load_bot(&self, id: BotId) -> DomainResult<Option<Bot>> {
         Ok(self.shared.borrow().bots.get(&id).cloned())
     }
 
-    /// Acessa um run persistido.
+    /// Accesses a persisted run.
     pub fn load_run(&self, id: RunId) -> DomainResult<Option<Run>> {
         Ok(self.shared.borrow().runs.get(&id).cloned())
     }
 
-    /// Retorna todos os runs persistidos.
+    /// Returns all persisted runs.
     pub fn load_run_all(&self) -> Vec<Run> {
         self.shared.borrow().runs.values().cloned().collect()
     }
 
-    /// Retorna eventos persistidos.
+    /// Returns persisted events.
     pub fn events(&self) -> Vec<DomainEvent> {
         self.shared.borrow().events.clone()
     }
 
-    /// Retorna runs ativos.
+    /// Returns active runs.
     pub fn active_runs(&self) -> Vec<RunId> {
         self.shared
             .borrow()
@@ -292,7 +292,7 @@ impl MemoryStore {
             .collect()
     }
 
-    /// Registra uma ocorrência de schedule para testes de unicidade.
+    /// Records a schedule occurrence for uniqueness tests.
     pub fn seed_occurrence(&self, occurrence: OccurrenceKey) -> bool {
         self.shared.borrow_mut().occurrences.insert(occurrence)
     }
@@ -318,7 +318,7 @@ impl MemoryTx {
         RefMut::map(self.state.borrow_mut(), |state| {
             state
                 .as_mut()
-                .expect("transação foi confirmada ou descartada")
+                .expect("transaction was committed or discarded")
         })
     }
 }
@@ -398,7 +398,7 @@ impl StoreTx for MemoryTx {
                 .get(&attempt.run_id)
                 .ok_or_else(|| DomainError::not_found("run", attempt.run_id))?;
             if run.current_attempt_id.is_some_and(|id| id != attempt.id) {
-                return Err(DomainError::invariant("run já tem attempt"));
+                return Err(DomainError::invariant("run already has an attempt"));
             }
         }
         state.attempts.insert(attempt.id, attempt.clone());
@@ -419,7 +419,7 @@ impl StoreTx for MemoryTx {
                     && existing.status == crate::model::approval::ApprovalStatus::Pending
             })
         {
-            return Err(DomainError::invariant("run já tem approval pendente"));
+            return Err(DomainError::invariant("run already has a pending approval"));
         }
         state.approvals.insert(approval.id, approval.clone());
         Ok(())
@@ -433,7 +433,7 @@ impl StoreTx for MemoryTx {
             .get(&artifact.run_id)
             .ok_or_else(|| DomainError::not_found("run", artifact.run_id))?;
         if run.current_attempt_id != Some(artifact.attempt_id) {
-            return Err(DomainError::invariant("artefato tem attempt inválido"));
+            return Err(DomainError::invariant("artifact has an invalid attempt"));
         }
         state.artifacts.insert(artifact.id, artifact.clone());
         Ok(())
@@ -467,7 +467,7 @@ impl StoreTx for MemoryTx {
                 .iter()
                 .any(|existing| existing.event_id == event.event_id)
             {
-                return Err(DomainError::invariant("evento duplicado"));
+                return Err(DomainError::invariant("duplicate event"));
             }
         }
         state.events.extend(events.iter().cloned());
@@ -478,7 +478,7 @@ impl StoreTx for MemoryTx {
         let state = self
             .state
             .take()
-            .ok_or_else(|| DomainError::invariant("transação já confirmada"))?;
+            .ok_or_else(|| DomainError::invariant("transaction already committed"))?;
         *self.shared.borrow_mut() = state;
         Ok(())
     }
@@ -486,7 +486,7 @@ impl StoreTx for MemoryTx {
 
 impl Drop for MemoryTx {
     fn drop(&mut self) {
-        // Drop sem commit simplesmente descarta o clone da transação.
+        // Dropping without commit simply discards the clone of the transaction.
     }
 }
 
@@ -503,7 +503,7 @@ mod tests {
             BotId::from(Ulid::from_parts(1, 1)),
             "helper".into(),
             HumanId::new("user-1").unwrap(),
-            "Instruções".into(),
+            "Instructions".into(),
             ProviderConfig::new("generic".into(), vec!["provider".into()], "small".into()).unwrap(),
             PathBuf::from("/workspace"),
             PolicySnapshot::new(PolicyVersion::new(1), Fence::Act, BTreeSet::new()),
@@ -520,8 +520,8 @@ mod tests {
             crate::model::NewRun {
                 idempotency_key: IdempotencyKey::new(format!("key-{id}")).unwrap(),
                 trigger: RunTrigger::Manual,
-                task: "Tarefa".into(),
-                acceptance_criteria: vec!["Critério".into()],
+                task: "Task".into(),
+                acceptance_criteria: vec!["Criterion".into()],
             },
             Timestamp::from_millis(2),
         )
@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_nao_persiste_eventos_nem_agregados() {
+    fn rollback_does_not_persist_events_or_aggregates() {
         let mut store = MemoryStore::new();
         let value = bot();
         {
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn constraints_bloqueiam_segundo_run_ativo() {
+    fn constraints_block_second_active_run() {
         let mut store = MemoryStore::new();
         let value = bot();
         store.seed_bot(value.clone());
@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn evento_duplicado_e_rejeitado() {
+    fn duplicate_event_is_rejected() {
         let mut store = MemoryStore::new();
         let value = bot();
         let event = DomainEvent::new(

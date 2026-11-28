@@ -1,7 +1,7 @@
-//! Porta do terminal real, isolada da TUI e de `sheeps-herdr`.
+//! Real terminal port, isolated from the TUI and `sheeps-herdr`.
 //!
-//! O runtime entrega bytes/deltas, status e binding canônico. A TUI mantém um
-//! parser VT por run; nenhuma camada transforma a saída em transcript.
+//! The runtime delivers bytes/deltas, status and canonical binding. The TUI keeps a
+//! VT parser per run; no layer transforms the output into a transcript.
 
 use std::num::NonZeroU16;
 use std::sync::mpsc::Receiver;
@@ -32,7 +32,7 @@ pub struct TerminalBinding {
     pub workspace: String,
 }
 
-/// Parser VT por run. A TUI é dona desta grade; o runtime entrega apenas bytes.
+/// VT parser per run. The TUI owns this grid; the runtime delivers only bytes.
 pub struct TerminalSession {
     pub binding: TerminalBinding,
     parser: vt100::Parser,
@@ -99,7 +99,7 @@ pub enum RuntimeEvent {
 pub trait RuntimePort: Send {
     fn snapshot(&mut self) -> Result<super::state::Snapshot, String>;
     fn bind_terminal(&mut self, bot_id: BotId) -> Result<Option<TerminalBinding>, String>;
-    /// Snapshot autoritativo da grade no momento do bind/reconexão.
+    /// Authoritative snapshot of the grid at bind/reconnection time.
     fn terminal_snapshot(&mut self, bot_id: BotId) -> Result<Vec<u8>, String>;
     fn subscribe(&mut self) -> Result<Receiver<RuntimeEvent>, String>;
     fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String>;
@@ -129,10 +129,10 @@ pub trait RuntimePort: Send {
     }
 }
 
-/// Runtime usado enquanto o adapter real (`sheeps-herdr`) não está ligado.
+/// Runtime used while the real adapter (`sheeps-herdr`) is not wired up.
 ///
-/// Não inventa bots, terminais nem aprovações: toda operação devolve um erro
-/// explícito e a TUI abre em estado vazio com esse motivo visível.
+/// It does not invent bots, terminals or approvals: every operation returns an
+/// explicit error and the TUI opens in an empty state with that reason visible.
 pub struct UnavailableRuntime {
     reason: String,
 }
@@ -282,9 +282,9 @@ impl MockRuntime {
         let name = bot.name.replace('&', "&&");
         let provider = bot.provider.replace('&', "&&");
         Ok(format!(
-            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - terminal de teste\x1b[0m\r\n\
+            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - test terminal\x1b[0m\r\n\
              provider: {provider}  -  run: {}\r\n\
-             \x1b[2mFixture de teste; nenhum dado sai daqui para produção.\x1b[0m\r\n\r\n\
+             \x1b[2mTest fixture; no data leaves here for production.\x1b[0m\r\n\r\n\
              \x1b[36m>\x1b[0m ",
             session.binding.run_id
         )
@@ -354,7 +354,7 @@ impl RuntimePort for MockRuntime {
     fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
         self.ensure_session(bot_id)?;
         if !bytes.is_empty() {
-            // O adaptador mock ecoa o input como saída; o parser é da TUI.
+            // The mock adapter echoes the input as output; the parser belongs to the TUI.
             self.push_output(bot_id, bytes);
         }
         Ok(())
@@ -377,7 +377,7 @@ impl RuntimePort for MockRuntime {
     }
 
     fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
-        let message = format!("\r\n\x1b[33m+ aprovado (mock): {approval_id}\x1b[0m\r\n> ");
+        let message = format!("\r\n\x1b[33m+ approved (mock): {approval_id}\x1b[0m\r\n> ");
         self.ensure_session(bot_id)?;
         if let Some(session) = self.sessions.get_mut(&bot_id) {
             session.status = TerminalStatus::Working;
@@ -387,7 +387,7 @@ impl RuntimePort for MockRuntime {
     }
 
     fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
-        let message = format!("\r\n\x1b[31mx recusado (mock): {approval_id}\x1b[0m\r\n> ");
+        let message = format!("\r\n\x1b[31mx denied (mock): {approval_id}\x1b[0m\r\n> ");
         self.ensure_session(bot_id)?;
         if let Some(session) = self.sessions.get_mut(&bot_id) {
             session.status = TerminalStatus::Blocked;
@@ -404,8 +404,8 @@ impl RuntimePort for MockRuntime {
     }
 }
 
-/// Tick curto para o mock: imita um agente trabalhando sem depender de timers.
-/// O runtime real enviará eventos por um canal bounded.
+/// Short tick for the mock: imitates an agent working without depending on timers.
+/// The real runtime will send events through a bounded channel.
 #[cfg(test)]
 pub fn mock_tick(runtime: &mut MockRuntime) {
     for session in runtime.sessions.values_mut() {
@@ -428,10 +428,10 @@ pub fn mock_tick(runtime: &mut MockRuntime) {
         };
         session.frame = session.frame.wrapping_add(1);
         let line = match session.frame % 4 {
-            0 => "\r\n\x1b[32m+ arquivo src/auth.rs revisado",
-            1 => "\r\n\x1b[36m-> executando cargo test -p sheeps",
-            2 => "\r\n\x1b[2m... aguardando resultado dos testes",
-            _ => "\r\n\x1b[38;5;215m!\x1b[0m 2 avisos; nenhuma falha",
+            0 => "\r\n\x1b[32m+ file src/auth.rs reviewed",
+            1 => "\r\n\x1b[36m-> running cargo test -p sheeps",
+            2 => "\r\n\x1b[2m... waiting for test results",
+            _ => "\r\n\x1b[38;5;215m!\x1b[0m 2 warnings; no failures",
         };
         session.elapsed = Duration::ZERO;
         runtime.push_output(bot_id, line.as_bytes().to_vec());
@@ -443,7 +443,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mock_mantem_binding_por_bot() {
+    fn mock_keeps_binding_per_bot() {
         let mut runtime = MockRuntime::new();
         let snapshot = runtime.snapshot().unwrap();
         let first = snapshot.bots[0].id;

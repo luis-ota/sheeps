@@ -1,4 +1,4 @@
-//! Backup online pela API SQLite e restore com staging/rollback.
+//! Online backup through the SQLite API and restore with staging/rollback.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -70,17 +70,15 @@ pub struct BackupInfo {
 
 fn validate_options(options: &BackupOptions) -> Result<(), StoreError> {
     if options.pages_per_step <= 0 {
-        return Err(StoreError::Backup("pages_per_step deve ser > 0".to_owned()));
+        return Err(StoreError::Backup("pages_per_step must be > 0".to_owned()));
     }
     if options.max_busy_retries == 0 || options.max_steps_without_progress == 0 {
         return Err(StoreError::Backup(
-            "limites de retry/progresso devem ser > 0".to_owned(),
+            "retry/progress limits must be > 0".to_owned(),
         ));
     }
     if options.retain_count == Some(0) {
-        return Err(StoreError::Backup(
-            "retain_count não pode ser zero".to_owned(),
-        ));
+        return Err(StoreError::Backup("retain_count cannot be zero".to_owned()));
     }
     Ok(())
 }
@@ -159,8 +157,7 @@ fn run_backup_steps(
                 last_progress = Some(current);
                 if without_progress >= options.max_steps_without_progress {
                     return Err(StoreError::Backup(
-                        "backup não convergiu; escritas concorrentes reiniciaram a cópia"
-                            .to_owned(),
+                        "backup did not converge; concurrent writes restarted the copy".to_owned(),
                     ));
                 }
                 if !options.pause_between_steps.is_zero() {
@@ -171,7 +168,7 @@ fn run_backup_steps(
                 busy_retries += 1;
                 if busy_retries > options.max_busy_retries {
                     return Err(StoreError::Backup(
-                        "backup excedeu o limite de contenção".to_owned(),
+                        "backup exceeded the contention limit".to_owned(),
                     ));
                 }
                 if !options.pause_between_steps.is_zero() {
@@ -180,7 +177,7 @@ fn run_backup_steps(
             }
             _ => {
                 return Err(StoreError::Backup(
-                    "resultado desconhecido da API de backup".to_owned(),
+                    "unknown result from the backup API".to_owned(),
                 ));
             }
         }
@@ -204,7 +201,7 @@ fn backup_to_temp(
     let version = schema_version(&destination)?;
     if version != SCHEMA_VERSION {
         return Err(StoreError::Backup(format!(
-            "schema {version} difere do suportado ({SCHEMA_VERSION})"
+            "schema {version} differs from the supported one ({SCHEMA_VERSION})"
         )));
     }
     let run_count: i64 =
@@ -256,7 +253,7 @@ fn read_manifest(path: &Path) -> Result<BackupManifest, StoreError> {
     serde_json::from_slice(&bytes).map_err(|error| StoreError::Restore(error.to_string()))
 }
 
-/// Cria um snapshot consistente sem copiar o arquivo principal isoladamente.
+/// Creates a consistent snapshot without copying the main file in isolation.
 pub fn backup_database(
     source_path: impl Into<PathBuf>,
     backup_directory: impl Into<PathBuf>,
@@ -341,7 +338,7 @@ fn apply_retention(
         if database == current || (!beyond_count && !too_old) {
             continue;
         }
-        // Nunca remove o último backup válido restante.
+        // Never removes the last remaining valid backup.
         if index == 0 && beyond_count {
             continue;
         }
@@ -375,19 +372,18 @@ fn checkpoint_active(path: &Path) -> Result<(), StoreError> {
     drop(connection);
     if busy != 0 || log_frames != checkpointed_frames {
         return Err(StoreError::Restore(
-            "não foi possível fazer checkpoint; feche todos os leitores antes do restore"
-                .to_owned(),
+            "could not checkpoint; close all readers before restore".to_owned(),
         ));
     }
     if sidecar_path(path, "-wal").exists() || sidecar_path(path, "-shm").exists() {
         return Err(StoreError::Restore(
-            "WAL/SHM ainda existe; feche todos os leitores antes do restore".to_owned(),
+            "WAL/SHM still exists; close all readers before restore".to_owned(),
         ));
     }
     Ok(())
 }
 
-/// Restore exige o coordenador parado. O lock do rebanho é adquirido aqui.
+/// Restore requires the coordinator to be stopped. The herd lock is acquired here.
 pub fn restore_database(
     active_path: impl Into<PathBuf>,
     backup_path: impl Into<PathBuf>,
@@ -400,11 +396,13 @@ pub fn restore_database(
         .canonicalize()
         .map_err(StoreError::from_io)?;
     if active_path == backup_path {
-        return Err(StoreError::Restore("backup é o banco ativo".to_owned()));
+        return Err(StoreError::Restore(
+            "backup is the active database".to_owned(),
+        ));
     }
     let directory = active_path
         .parent()
-        .ok_or_else(|| StoreError::InvalidPath("banco ativo sem diretório".to_owned()))?;
+        .ok_or_else(|| StoreError::InvalidPath("active database has no directory".to_owned()))?;
     let _lock = acquire_writer_lock(directory)?;
     let manifest_file = manifest_path(&backup_path);
     let manifest = read_manifest(&manifest_file)?;
@@ -413,14 +411,12 @@ pub fn restore_database(
         || manifest.quick_check != "ok"
         || manifest.foreign_key_violations != 0
     {
-        return Err(StoreError::Restore(
-            "manifesto de backup inválido".to_owned(),
-        ));
+        return Err(StoreError::Restore("invalid backup manifest".to_owned()));
     }
     let metadata = fs::metadata(&backup_path).map_err(StoreError::from_io)?;
     if metadata.len() != manifest.size_bytes || sha256_file(&backup_path)? != manifest.sha256 {
         return Err(StoreError::Restore(
-            "checksum/tamanho do backup não confere".to_owned(),
+            "backup checksum/size does not match".to_owned(),
         ));
     }
 
@@ -428,7 +424,7 @@ pub fn restore_database(
     validate_database(&source)?;
     if schema_version(&source)? != SCHEMA_VERSION {
         return Err(StoreError::Restore(
-            "schema do backup não é suportado".to_owned(),
+            "backup schema is not supported".to_owned(),
         ));
     }
     let token = Ulid::new().to_string();
@@ -452,20 +448,20 @@ pub fn restore_database(
         validate_database(&staging)?;
         if schema_version(&staging)? != SCHEMA_VERSION {
             return Err(StoreError::Restore(
-                "staging com schema inesperado".to_owned(),
+                "staging with unexpected schema".to_owned(),
             ));
         }
         let journal_mode: String =
             staging.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
         if !journal_mode.eq_ignore_ascii_case("wal") {
-            return Err(StoreError::Restore("staging não ativou WAL".to_owned()));
+            return Err(StoreError::Restore("staging did not enable WAL".to_owned()));
         }
         drop(staging);
         if sidecar_path(&staging_path, "-wal").exists()
             || sidecar_path(&staging_path, "-shm").exists()
         {
             return Err(StoreError::Restore(
-                "staging deixou WAL/SHM aberto; restore abortado".to_owned(),
+                "staging left WAL/SHM open; restore aborted".to_owned(),
             ));
         }
         sync_file(&staging_path)?;
@@ -508,8 +504,8 @@ pub fn restore_database(
 }
 
 impl Store {
-    /// Backup pode rodar enquanto o writer continua atendendo, pois abre uma
-    /// conexão de origem separada e não usa a conexão do handle.
+    /// Backup can run while the writer keeps serving, because it opens a
+    /// separate source connection and does not use the handle's connection.
     pub fn backup(
         &self,
         backup_directory: impl Into<PathBuf>,
@@ -522,7 +518,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sqlite_minimo_e_explicito() {
+    fn sqlite_minimum_is_explicit() {
         assert_eq!(crate::connection::MIN_SQLITE_VERSION, "3.51.3");
     }
 }

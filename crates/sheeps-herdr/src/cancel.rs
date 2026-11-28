@@ -1,4 +1,4 @@
-//! Planejamento puro da árvore de cancelamento.
+//! Pure planning of the cancellation tree.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,10 +8,10 @@ use crate::model::{
     TerminalSnapshot,
 };
 
-/// Reconstrói a árvore e ordena folhas antes dos pais.
+/// Rebuilds the tree and orders leaves before parents.
 ///
-/// Inclui nós do mesmo run mesmo que estejam fora da descendência direta.
-/// Nenhum kill é executado aqui.
+/// Includes nodes from the same run even when they are outside the direct descendants.
+/// No kill is executed here.
 pub(crate) fn plan_tree(
     snapshot: &TerminalSnapshot,
     root: &TerminalRef,
@@ -27,7 +27,7 @@ pub(crate) fn plan_tree(
         .ok_or_else(|| HerdrError::UnknownTerminal(root.clone()))?;
     if !ownership.matches(&root_record.labels) {
         return Err(HerdrError::Conflict(
-            "terminal raiz não pertence ao run esperado".into(),
+            "root terminal does not belong to the expected run".into(),
         ));
     }
 
@@ -76,7 +76,7 @@ pub(crate) fn plan_tree(
             .collect();
         if leaves.is_empty() {
             return Err(HerdrError::Conflict(
-                "ciclo na árvore de terminais; cancelamento requer reconciliação".into(),
+                "cycle in the terminal tree; cancellation requires reconciliation".into(),
             ));
         }
         for terminal in leaves {
@@ -89,7 +89,7 @@ pub(crate) fn plan_tree(
     Ok(ordered)
 }
 
-/// Se um registro ainda precisa de kill explícito.
+/// Whether a record still needs an explicit kill.
 pub(crate) fn needs_kill(record: &TerminalRecord) -> bool {
     record.is_live() || record.is_spawn_pending()
 }
@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn ordena_folhas_antes_dos_pais_e_exclui_outro_run() {
+    fn orders_leaves_before_parents_and_excludes_other_run() {
         let owner = ownership();
         let snapshot = TerminalSnapshot {
             terminals: vec![
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn inclui_no_do_run_fora_da_arvore() {
+    fn includes_run_node_outside_the_tree() {
         let owner = ownership();
         let snapshot = TerminalSnapshot {
             terminals: vec![record("t1", None, &owner), record("t9", None, &owner)],
@@ -177,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn recusa_raiz_de_outro_run() {
+    fn refuses_root_of_another_run() {
         let owner = ownership();
         let snapshot = TerminalSnapshot {
             terminals: vec![record("t1", None, &owner)],
@@ -193,10 +193,10 @@ mod tests {
     }
 
     #[test]
-    fn labels_do_run_sao_usadas_sem_depender_de_nome() {
+    fn run_labels_are_used_without_depending_on_name() {
         let owner = ownership();
         let mut root = record("t1", None, &owner);
-        root.name = Some("nome-volatil".into());
+        root.name = Some("volatile-name".into());
         assert_eq!(root.labels[BOT_LABEL], owner.bot_id);
         assert_eq!(root.labels[ATTEMPT_LABEL], "1");
         assert_eq!(root.labels[SPAWN_LABEL], owner.spawn_id);

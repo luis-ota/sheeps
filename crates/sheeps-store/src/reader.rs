@@ -1,4 +1,4 @@
-//! Leitores read-only curtos. Nunca criam banco nem aplicam migrations.
+//! Short read-only readers. They never create a database or apply migrations.
 
 use std::path::{Path, PathBuf};
 
@@ -273,7 +273,7 @@ impl ReaderStore {
     }
 }
 
-/// Abre, materializa o resultado e fecha a conexão antes de retornar.
+/// Opens, materializes the result and closes the connection before returning.
 pub fn with_reader<T>(
     path: impl Into<PathBuf>,
     read: impl FnOnce(&ReaderStore) -> Result<T, StoreError>,
@@ -282,7 +282,7 @@ pub fn with_reader<T>(
     read(&reader)
 }
 
-/// Sonda para `doctor`: não adquire o lock do coordenador.
+/// Probe for `doctor`: does not acquire the coordinator lock.
 pub fn probe(path: impl Into<PathBuf>) -> Result<HealthReport, StoreError> {
     ReaderStore::open(path)?.health()
 }

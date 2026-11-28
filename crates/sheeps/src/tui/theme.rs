@@ -1,11 +1,11 @@
-//! Paleta semântica da TUI, com downgrade explícito de cor.
+//! Semantic TUI palette, with explicit color downgrade.
 //!
-//! Ratatui/Crossterm não negociam truecolor de forma confiável. O Sheeps
-//! escolhe o nível uma vez por execução e o aplica também ao terminal embutido.
+//! Ratatui/Crossterm do not negotiate truecolor reliably. Sheeps
+//! picks the level once per run and applies it to the embedded terminal too.
 
 use ratatui::style::{Color, Modifier, Style};
 
-/// Token RGB independente do backend.
+/// RGB token independent of the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
@@ -23,7 +23,7 @@ pub const PANEL: Rgb = Rgb(0x1C, 0x27, 0x20);
 pub const INK: Rgb = Rgb(0xEB, 0xEF, 0xE0);
 pub const MUTED: Rgb = Rgb(0x92, 0xA4, 0x91);
 
-/// Nível de cor resolvido para esta execução.
+/// Color level resolved for this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorLevel {
     NoColor,
@@ -33,8 +33,8 @@ pub enum ColorLevel {
 }
 
 impl ColorLevel {
-    /// `SHEEPS_COLOR=truecolor|256|16|none` força um nível. Caso contrário,
-    /// `NO_COLOR` desliga cor e `COLORTERM=truecolor|24bit` habilita RGB.
+    /// `SHEEPS_COLOR=truecolor|256|16|none` forces a level. Otherwise,
+    /// `NO_COLOR` disables color and `COLORTERM=truecolor|24bit` enables RGB.
     pub fn detect() -> Self {
         if std::env::var_os("NO_COLOR").is_some()
             || std::env::var_os("TERM").as_deref() == Some("dumb".as_ref())
@@ -71,7 +71,7 @@ impl ColorLevel {
 }
 
 fn rgb_to_indexed(rgb: Rgb) -> u8 {
-    // Aproxima primeiro pela escala 6x6x6; o cinza é avaliado separadamente.
+    // First approximate using the 6x6x6 scale; gray is evaluated separately.
     let levels = [0, 95, 135, 175, 215, 255];
     let channel = |v: u8| {
         levels
@@ -99,8 +99,8 @@ fn rgb_to_indexed(rgb: Rgb) -> u8 {
 }
 
 fn rgb_to_ansi(rgb: Rgb) -> Color {
-    // Distância simples às cores ANSI mais próximas; brilho é decidido pelo
-    // maior canal para preservar os accents pastel em terminais de 16 cores.
+    // Simple distance to the nearest ANSI colors; brightness is decided by the
+    // largest channel to preserve the pastel accents on 16-color terminals.
     const ANSI: [(u8, u8, u8, Color); 16] = [
         (0, 0, 0, Color::Black),
         (170, 0, 0, Color::Red),
@@ -124,7 +124,7 @@ fn rgb_to_ansi(rgb: Rgb) -> Color {
         .map_or(Color::Reset, |(_, _, _, color)| *color)
 }
 
-/// Cores já resolvidas para um backend.
+/// Colors already resolved for a backend.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     level: ColorLevel,
@@ -207,7 +207,7 @@ impl Palette {
         })
     }
 
-    /// Converte cores SGR do parser VT para o nível escolhido.
+    /// Converts SGR colors from the VT parser to the chosen level.
     pub fn vt_color(self, color: vt100::Color, default: Color) -> Color {
         match (self.level, color) {
             (_, vt100::Color::Default) => default,
@@ -264,14 +264,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn aproxima_rgb_para_256_sem_panico() {
+    fn approximates_rgb_to_256_without_panic() {
         for rgb in [WOOL, SKIN, PANEL, MUTED, MINT] {
             assert!((16..=255).contains(&rgb_to_indexed(rgb)));
         }
     }
 
     #[test]
-    fn none_color_nao_emite_rgb_nem_indexed() {
+    fn none_color_does_not_emit_rgb_or_indexed() {
         let palette = Palette::new(ColorLevel::NoColor);
         assert_eq!(palette.mint, Color::Reset);
         assert_eq!(
@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn ansi_mapeia_cores_basicas() {
+    fn ansi_maps_basic_colors() {
         assert_eq!(indexed_to_ansi(1), Color::Red);
         assert_eq!(indexed_to_ansi(15), Color::White);
     }

@@ -1,9 +1,9 @@
-//! Relógio injetável; o domínio nunca lê o relógio do sistema diretamente.
+//! Injectable clock; the domain never reads the system clock directly.
 
 use crate::time::Timestamp;
 
-/// Fornece o instante atual em milissegundos desde Unix epoch.
+/// Provides the current instant in milliseconds since the Unix epoch.
 pub trait Clock {
-    /// Retorna o instante atual.
+    /// Returns the current instant.
     fn now(&self) -> Timestamp;
 }

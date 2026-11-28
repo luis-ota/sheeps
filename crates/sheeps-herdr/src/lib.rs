@@ -1,12 +1,12 @@
-//! sheeps-herdr: adaptador do `herdr-core` (`hc`).
+//! sheeps-herdr: adapter for `herdr-core` (`hc`).
 //!
-//! Este crate é o único lugar do Sheeps que conhece JSON-RPC, `hc connect`,
-//! sockets, endereços de máquina e detalhes voláteis do Herdr. Ele expõe
-//! fatos do runtime e operações tipadas; não decide sucesso, aprovação,
-//! fila nem política do run.
+//! This crate is the only place in Sheeps that knows about JSON-RPC, `hc connect`,
+//! sockets, machine addresses and the volatile details of Herdr. It exposes
+//! runtime facts and typed operations; it does not decide success, approval,
+//! queueing or run policy.
 
-// Eventos carregam o registro completo devolvido pelo Core (`TerminalRecord`);
-// o cache é reconstruível e o tamanho do enum não está no caminho crítico.
+// Events carry the full record returned by the Core (`TerminalRecord`);
+// the cache is rebuildable and the enum size is not on the critical path.
 #![allow(clippy::large_enum_variant)]
 
 pub mod attach;
@@ -43,68 +43,68 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-/// Porta de domínio sobre o `herdr-core`.
+/// Domain port over `herdr-core`.
 ///
-/// A porta esconde endereços voláteis, JSON-RPC e versões. Timeout não é
-/// conclusão e `idle`, `done` ou exit zero não são sucesso.
+/// The port hides volatile addresses, JSON-RPC and versions. Timeout is not
+/// completion, and `idle`, `done` or exit zero are not success.
 #[async_trait]
 pub trait HerdrPort: Send + Sync {
-    /// Faz `hello` e valida a matriz de capacidades.
+    /// Performs `hello` and validates the capability matrix.
     async fn connect(&self) -> Result<HerdrCapabilities, HerdrError>;
 
-    /// Cria um terminal com `argv` explícito e labels atomicamente.
+    /// Creates a terminal with explicit `argv` and labels atomically.
     async fn spawn(&self, request: SpawnRequest) -> Result<TerminalRef, HerdrError>;
 
-    /// Lê o registro completo e autoritativo do terminal.
+    /// Reads the complete, authoritative terminal record.
     async fn get(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError>;
 
-    /// Lista terminais com um filtro de labels.
+    /// Lists terminals with a label filter.
     async fn list(&self, filter: TerminalFilter) -> Result<TerminalSnapshot, HerdrError>;
 
-    /// Envia input. `started: None` não significa sucesso.
+    /// Sends input. `started: None` does not mean success.
     async fn send(&self, request: SendRequest) -> Result<SendOutcome, HerdrError>;
 
-    /// Lê saída, marcando leituras incompletas.
+    /// Reads output, marking incomplete reads.
     async fn read(&self, request: ReadRequest) -> Result<TerminalRead, HerdrError>;
 
-    /// Espera um turno; timeout é check-in.
+    /// Waits for one turn; a timeout is a check-in.
     async fn wait(&self, request: WaitRequest) -> Result<WaitOutcome, HerdrError>;
 
-    /// Aplica um patch de labels preservando ownership.
+    /// Applies a label patch while preserving ownership.
     async fn set_labels(
         &self,
         terminal: &TerminalRef,
         labels: LabelPatch,
     ) -> Result<TerminalRecord, HerdrError>;
 
-    /// Liga/desliga recuperação com shell novo.
+    /// Enables/disables recovery with a new shell.
     async fn set_keep(
         &self,
         terminal: &TerminalRef,
         keep: bool,
     ) -> Result<TerminalRecord, HerdrError>;
 
-    /// Pressiona a tecla de parada; nunca escala para kill.
+    /// Presses the stop key; never escalates to kill.
     async fn interrupt(
         &self,
         terminal: &TerminalRef,
         timeout: Duration,
     ) -> Result<InterruptOutcome, HerdrError>;
 
-    /// Encerra o programa com hangup → terminate → kill.
+    /// Ends the program with hangup → terminate → kill.
     async fn kill(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError>;
 
-    /// Cancela a árvore e os nós do run, validando ownership.
+    /// Cancels the tree and the run's nodes, validating ownership.
     async fn cancel_tree(
         &self,
         root: &TerminalRef,
         policy: CancelPolicy,
     ) -> Result<CancelOutcome, HerdrError>;
 
-    /// Assina eventos em conexão dedicada com snapshot e reconexão.
+    /// Subscribes to events on a dedicated connection with snapshot and reconnection.
     async fn subscribe(&self, filter: EventFilter) -> Result<EventSubscription, HerdrError>;
 
-    /// Devolve o plano para a CLI executar `hc attach` com stdio herdado.
+    /// Returns the plan for the CLI to run `hc attach` with inherited stdio.
     fn attach_plan(
         &self,
         terminal: &TerminalRef,

@@ -1,20 +1,20 @@
-//! Segredos por referência: zeroização e redação
-//! (docs/engineering/foundation.md §10 — nenhum segredo em logs, erros
-//! ou persistência própria; o keyring do SO chega em fase seguinte).
+//! Secrets by reference: zeroization and redaction
+//! (docs/engineering/foundation.md §10 — no secret in logs, errors
+//! or its own persistence; the OS keyring arrives in a later phase).
 
 use secrecy::{ExposeSecret, SecretString};
 
-/// Valor sensível em memória, com `Debug` sempre redigido.
+/// Sensitive value in memory, with `Debug` always redacted.
 #[derive(Clone)]
 pub struct SecretValue(SecretString);
 
 impl SecretValue {
-    /// Cria um valor sensível.
+    /// Creates a sensitive value.
     pub fn new(value: impl Into<String>) -> Self {
         Self(SecretString::new(value.into().into()))
     }
 
-    /// Acesso controlado ao valor — use com parcimônia e nunca em logs.
+    /// Controlled access to the value — use sparingly and never in logs.
     pub fn expose(&self) -> &str {
         self.0.expose_secret()
     }
@@ -31,16 +31,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debug_nao_vaza_segredo() {
-        let secret = SecretValue::new("hunter2-super-secreto");
+    fn debug_does_not_leak_secret() {
+        let secret = SecretValue::new("hunter2-super-secret");
         let rendered = format!("{secret:?}");
-        assert!(!rendered.contains("hunter2-super-secreto"));
+        assert!(!rendered.contains("hunter2-super-secret"));
         assert!(rendered.contains("REDACTED"));
     }
 
     #[test]
-    fn exposicao_e_controlada() {
-        let secret = SecretValue::new("hunter2-super-secreto");
-        assert_eq!(secret.expose(), "hunter2-super-secreto");
+    fn exposure_is_controlled() {
+        let secret = SecretValue::new("hunter2-super-secret");
+        assert_eq!(secret.expose(), "hunter2-super-secret");
     }
 }

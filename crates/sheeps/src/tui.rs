@@ -53,8 +53,8 @@ pub use runtime::RuntimePort;
 pub use runtime::UnavailableRuntime;
 pub use state::ExitAction;
 
-/// Guard RAII: a ordem de drop importa. Mouse, paste e focus são desligados
-/// antes de sair da alternate screen e restaurar o raw mode.
+/// RAII guard: drop order matters. Mouse, paste and focus are disabled
+/// before leaving the alternate screen and restoring raw mode.
 pub(crate) struct TerminalGuard {
     active: bool,
 }
@@ -72,7 +72,7 @@ impl TerminalGuard {
             EnableFocusChange,
             Hide
         )
-        .map_err(|error| format!("configuração do terminal: {error}"))?;
+        .map_err(|error| format!("terminal configuration: {error}"))?;
         Ok(guard)
     }
 
@@ -82,8 +82,8 @@ impl TerminalGuard {
         }
         self.active = false;
         let mut stdout = io::stdout();
-        // Primeiro as sequências de entrada; depois deixar a tela principal.
-        // Assim um draw concorrente não pode reabilitar captura após a restauração.
+        // First the input sequences; then leave the main screen.
+        // So a concurrent draw cannot re-enable capture after the restore.
         let _ = execute!(
             stdout,
             DisableMouseCapture,
@@ -103,8 +103,8 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Backend Crossterm com cursor opcional. Ratatui 0.30 consulta a posição após
-/// o draw; o cursor só é visível quando o CLI anexado o expõe.
+/// Crossterm backend with optional cursor. Ratatui 0.30 queries the position after
+/// the draw; the cursor is only visible when the attached CLI exposes it.
 pub(crate) struct EmbeddedBackend<W: Write> {
     inner: ratatui::backend::CrosstermBackend<W>,
 }
@@ -178,9 +178,9 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
     }
 }
 
-/// Executa a TUI. `runtime` permite plugar o adaptador real sem mudar a UI.
-/// Retorna o motivo do encerramento para o chamador distinguir desanexar de
-/// desligar o runtime.
+/// Runs the TUI. `runtime` lets the real adapter be plugged in without changing the UI.
+/// Returns the reason for the shutdown so the caller can tell a detach from
+/// shutting the runtime down.
 pub fn run_with_runtime(
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
@@ -220,10 +220,10 @@ fn run_loop<B: Backend>(
             return Ok(action);
         }
 
-        // Espera bloqueante por input. O deadline do duplo clique ou do
-        // próximo quadro de animação encurta a espera; nunca vira um `poll` de
-        // duração zero em laço (isso queimava CPU e redesenhava a tela inteira
-        // até o deadline expirar).
+        // Blocking wait for input. The deadline of the double click or of the
+        // next animation frame shortens the wait; it never becomes a `poll` of
+        // zero duration in a loop (that burned CPU and redrew the whole screen
+        // until the deadline expired).
         let deadline = [app.normalizer_deadline(), app.next_frame_deadline()]
             .into_iter()
             .flatten()
@@ -238,7 +238,7 @@ fn run_loop<B: Backend>(
             wait
         };
         if event::poll(wait).map_err(|error| format!("poll: {error}"))? {
-            let event = event::read().map_err(|error| format!("evento: {error}"))?;
+            let event = event::read().map_err(|error| format!("event: {error}"))?;
             if let Some(event) = normalize_event(event) {
                 app.handle_event(event, Instant::now());
             }
@@ -317,7 +317,7 @@ impl InterruptGuard {
 /// pressed during the check cannot answer the confirmation.
 fn discard_queued_input() -> Result<(), String> {
     while event::poll(Duration::ZERO).map_err(|error| format!("poll: {error}"))? {
-        let _ = event::read().map_err(|error| format!("evento: {error}"))?;
+        let _ = event::read().map_err(|error| format!("event: {error}"))?;
     }
     Ok(())
 }
@@ -644,7 +644,7 @@ pub fn run(options: TuiOptions) -> Result<ExitAction, String> {
     run_with_runtime(Box::new(runtime), options)
 }
 
-/// Classificação de eventos mantida para compatibilidade com o scaffold.
+/// Event classification kept for compatibility with the scaffold.
 pub fn event_kind(event: &Event) -> &'static str {
     match event {
         Event::Key(_) => "key",
@@ -661,7 +661,7 @@ mod pty_restore_tests {
     const CHILD_ENV: &str = "SHEEPS_PTY_RESTORE_CHILD";
     const CHILD_TEST: &str = "tui::pty_restore_tests::pty_child";
 
-    /// Filho executado dentro de um PTY real por `script`.
+    /// Child run inside a real PTY via `script`.
     #[test]
     fn pty_child() {
         let Some(mode) = std::env::var_os(CHILD_ENV) else {

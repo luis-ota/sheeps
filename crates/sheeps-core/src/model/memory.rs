@@ -1,4 +1,4 @@
-//! Memória informa, mas nunca amplia permissões ou participa da política.
+//! Memory informs, but never widens permissions or takes part in policy.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,80 +8,80 @@ use crate::ids::{BotId, MemoryId, RunId};
 use crate::model::{ActorId, Confidence, HumanId, contains_secret_marker, validate_nonempty};
 use crate::time::Timestamp;
 
-/// Escopo de memória; o MVP conhece apenas bots.
+/// Memory scope; the MVP only knows bots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum MemoryScope {
-    /// Memória de um bot específico.
+    /// Memory of a specific bot.
     Bot(BotId),
 }
 
-/// Tipo de conhecimento.
+/// Knowledge type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
-    /// Fato.
+    /// Fact.
     Fact,
-    /// Decisão.
+    /// Decision.
     Decision,
-    /// Preferência.
+    /// Preference.
     Preference,
-    /// Lição aprendida.
+    /// Lesson learned.
     Lesson,
-    /// Procedimento.
+    /// Procedure.
     Procedure,
 }
 
-/// Origem sem conteúdo sensível.
+/// Source without sensitive content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum MemoryOrigin {
-    /// Humano.
+    /// Human.
     Human(HumanId),
     /// Run.
     Run(RunId),
-    /// Fonte externa não confiável.
+    /// Untrusted external source.
     External,
 }
 
-/// Status de verificação.
+/// Verification status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verification {
-    /// Ainda não revisada.
+    /// Not reviewed yet.
     Unverified,
-    /// Verificada por humano.
+    /// Verified by a human.
     Verified,
-    /// Rejeitada por humano.
+    /// Rejected by a human.
     Rejected,
 }
 
-/// Tamanho máximo do conteúdo de uma memória.
+/// Maximum size of a memory's content.
 pub const MAX_MEMORY_CONTENT_LEN: usize = 16_384;
 
-/// Memória persistente. `Debug` e eventos nunca incluem o conteúdo.
+/// Persistent memory. `Debug` and events never include the content.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Memory {
-    /// ID da memória.
+    /// Memory ID.
     pub id: MemoryId,
-    /// Escopo.
+    /// Scope.
     pub scope: MemoryScope,
-    /// Tipo.
+    /// Type.
     pub kind: MemoryKind,
-    /// Conteúdo persistente, nunca registrado em eventos/logs.
+    /// Persistent content, never recorded in events/logs.
     pub content: String,
-    /// Origem.
+    /// Origin.
     pub origin: MemoryOrigin,
-    /// Confiança de 0 a 100.
+    /// Confidence from 0 to 100.
     pub confidence: Confidence,
-    /// Verificação.
+    /// Verification.
     pub verification: Verification,
-    /// Criação.
+    /// Creation.
     pub created_at: Timestamp,
-    /// Última atualização.
+    /// Last update.
     pub updated_at: Timestamp,
-    /// Arquivamento.
+    /// Archiving.
     pub archived_at: Option<Timestamp>,
 }
 
@@ -103,7 +103,7 @@ impl std::fmt::Debug for Memory {
 }
 
 impl Memory {
-    /// Cria uma memória. Origem externa nasce não verificada.
+    /// Creates a memory. External origin is born unverified.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: MemoryId,
@@ -151,7 +151,7 @@ impl Memory {
         Ok((memory, event))
     }
 
-    /// Valida um registro reidratado, inclusive marcadores de segredo.
+    /// Validates a rehydrated record, including secret markers.
     pub fn validate(&self) -> DomainResult<()> {
         validate_nonempty("memory_content", &self.content, MAX_MEMORY_CONTENT_LEN)?;
         if contains_secret_marker(&self.content) {
@@ -170,7 +170,7 @@ impl Memory {
         Ok(())
     }
 
-    /// Verifica ou rejeita uma memória. Somente humano pode revisar.
+    /// Verifies or rejects a memory. Only a human can review.
     pub fn review(
         &mut self,
         actor: ActorId,
@@ -211,7 +211,7 @@ impl Memory {
         )))
     }
 
-    /// Arquiva/esquece de forma idempotente.
+    /// Archives/forgets idempotently.
     pub fn archive(
         &mut self,
         now: Timestamp,
@@ -264,14 +264,14 @@ mod tests {
     }
 
     #[test]
-    fn externa_nasce_nao_verificada() {
-        let value = memory(MemoryOrigin::External, "fato externo").unwrap();
+    fn external_is_born_unverified() {
+        let value = memory(MemoryOrigin::External, "external fact").unwrap();
         assert_eq!(value.verification, Verification::Unverified);
     }
 
     #[test]
-    fn verificacao_exige_humano() {
-        let mut value = memory(MemoryOrigin::External, "fato externo").unwrap();
+    fn verification_requires_human() {
+        let mut value = memory(MemoryOrigin::External, "external fact").unwrap();
         let bot = BotId::from(Ulid::from_parts(1, 2));
         assert_eq!(
             value
@@ -296,10 +296,10 @@ mod tests {
     }
 
     #[test]
-    fn segredos_sao_rejeitados_sem_eco() {
+    fn secrets_rejected_without_echo_in_model() {
         for content in ["secret://value", "sk-super-secret", "token ghp_abcdef"] {
             let error = match memory(MemoryOrigin::External, content) {
-                Ok(_) => panic!("memória com segredo deveria ser rejeitada"),
+                Ok(_) => panic!("memory with a secret should have been rejected"),
                 Err(error) => error,
             };
             let rendered = format!("{error:?} {error}");
@@ -311,8 +311,8 @@ mod tests {
     }
 
     #[test]
-    fn arquivamento_e_idempotente() {
-        let mut value = memory(MemoryOrigin::External, "fato").unwrap();
+    fn archiving_is_idempotent() {
+        let mut value = memory(MemoryOrigin::External, "fact").unwrap();
         let first = value.archive(Timestamp::from_millis(20), meta(20)).unwrap();
         assert!(first.is_some());
         assert!(
@@ -324,23 +324,23 @@ mod tests {
     }
 
     #[test]
-    fn debug_e_evento_nao_vazam_conteudo() {
+    fn debug_and_event_do_not_leak_content() {
         let (value, event) = Memory::new(
             MemoryId::from(Ulid::from_parts(1, 1)),
             MemoryScope::Bot(BotId::from(Ulid::from_parts(1, 2))),
             MemoryKind::Lesson,
-            "conteúdo privado da memória".into(),
+            "private memory content".into(),
             MemoryOrigin::External,
             Confidence::new(10).unwrap(),
             Timestamp::from_millis(10),
             meta(10),
         )
         .unwrap();
-        assert!(!format!("{value:?}").contains("conteúdo privado"));
+        assert!(!format!("{value:?}").contains("private memory content"));
         assert!(
             !serde_json::to_string(&event)
                 .unwrap()
-                .contains("conteúdo privado")
+                .contains("private memory content")
         );
     }
 }
