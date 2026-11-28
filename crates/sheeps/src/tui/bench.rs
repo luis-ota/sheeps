@@ -1,6 +1,6 @@
 //! TUI latency benchmark.
 //!
-//! Mede render/frame, input-to-render e startup com o `TestBackend` do
+//! Measures render/frame, input-to-render and startup with the `TestBackend` of
 //! Ratatui (deterministic, no TTY). The runtime here is a synthetic fixture
 //! exclusive to this subcommand — the interactive TUI does not use anything from this module.
 
@@ -21,7 +21,7 @@ use super::theme::ColorLevel;
 use super::ui;
 use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
 
-/// Metas de p99 acordadas (ms).
+/// Agreed p99 targets (ms).
 const FRAME_P99_TARGET_MS: f64 = 16.0;
 const INPUT_P99_TARGET_MS: f64 = 50.0;
 const STARTUP_P99_TARGET_MS: f64 = 150.0;
@@ -390,7 +390,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn percentis_usam_ordem_e_limites() {
+    fn percentiles_use_order_and_limits() {
         let samples: Vec<Duration> = (1..=100u32)
             .map(|value| Duration::from_millis(u64::from(value)))
             .collect();
@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn bench_rodada_curta_sem_panico() {
+    fn bench_short_run_without_panic() {
         let config = BenchConfig {
             samples: 4,
             bots: 2,

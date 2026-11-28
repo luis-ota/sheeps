@@ -273,7 +273,7 @@ pub enum EventPayload {
     MemoryVerified {
         /// Memory reviewed.
         memory_id: MemoryId,
-        /// Humano revisor.
+        /// Reviewing human.
         verified_by: HumanId,
         /// Review result.
         verification: Verification,

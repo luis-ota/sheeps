@@ -559,12 +559,16 @@ fn fts_removes_diacritics_from_terms() {
     let mut store = open(&directory);
     create(
         &mut store,
-        "Naïve action in the pasture",
+        "Naïve ação in the pasture",
         "Quick naïve action in the pasture.",
         MemoryStatus::Active,
     );
     assert_eq!(
         search_text(&store, MemoryReadScope::workspace(workspace()), "naive").len(),
+        1
+    );
+    assert_eq!(
+        search_text(&store, MemoryReadScope::workspace(workspace()), "acao").len(),
         1
     );
     assert_eq!(

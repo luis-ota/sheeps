@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn status_desconhecido_e_preservado() {
+    fn unknown_status_is_preserved() {
         let value = serde_json::json!({"state": "future-state", "future": 1});
         let status: StatusWire = serde_json::from_value(value).unwrap();
         assert_eq!(status.state, "future-state");

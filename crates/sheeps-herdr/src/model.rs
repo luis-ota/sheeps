@@ -188,7 +188,7 @@ pub struct ProgramStatus {
     pub title: Option<String>,
 }
 
-/// Processo em foreground do terminal.
+/// Foreground process of the terminal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForegroundProcess {
     /// PID of the group leader.
@@ -715,7 +715,7 @@ pub struct RunOwnership {
     pub bot_id: String,
     /// Run ULID.
     pub run_id: String,
-    /// Tentativa positiva.
+    /// Positive attempt.
     pub attempt: u32,
     /// ULID token for the spawn's local idempotency.
     pub spawn_id: String,
@@ -841,7 +841,7 @@ impl EventFilter {
 pub enum InterruptEffect {
     /// Left working or returned to the prompt.
     Stopped,
-    /// Programa encerrou.
+    /// Program ended.
     Exited,
     /// Kept working.
     StillWorking,
@@ -883,7 +883,7 @@ impl CancelPolicy {
     pub(crate) fn validate(&self) -> Result<(), HerdrError> {
         if self.max_passes == 0 || self.overall_timeout.is_zero() {
             return Err(HerdrError::InvalidParams(
-                "cancel policy exige max_passes > 0 e overall_timeout > 0".into(),
+                "cancel policy requires max_passes > 0 and overall_timeout > 0".into(),
             ));
         }
         Ok(())

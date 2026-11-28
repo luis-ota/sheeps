@@ -64,7 +64,7 @@ pub fn create_bot(store: &mut Store, now: i64) -> BotId {
             policy_version: Some("v1".to_owned()),
             created_at_ms: now,
         })
-        .expect("criar bot");
+        .expect("create bot");
     store
         .create_bot_version(NewBotVersion {
             bot_id,
@@ -110,7 +110,7 @@ pub fn run_command(
 pub fn create_run(store: &mut Store, bot_id: BotId, now: i64) -> RunId {
     let command = run_command(bot_id, now, None, None);
     let run_id = command.run.run_id;
-    store.create_run(command).expect("criar run");
+    store.create_run(command).expect("create run");
     run_id
 }
 

@@ -444,7 +444,7 @@ mod tests {
     }
 
     #[test]
-    fn skip_e_run_once_definem_resultado() {
+    fn skip_and_run_once_define_result() {
         let skip = cron();
         let skip_key = occurrence(&skip, 10);
         assert_eq!(

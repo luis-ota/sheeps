@@ -1,8 +1,8 @@
 //! Sheeps' durable local persistence in SQLite WAL.
 //!
 //! The [`Store`] is the only writer of a herd and holds a process lock. The
-//! [`ReaderStore`] opens short read-only connections and never migrates. Every mutation
-//! composite (state + event + outbox) uses `BEGIN IMMEDIATE`; external effects
+//! [`ReaderStore`] opens short read-only connections and never migrates. Every
+//! composite mutation (state + event + outbox) uses `BEGIN IMMEDIATE`; external effects
 //! happen outside the transaction and are confirmed by durable receipts.
 
 pub mod account_model;

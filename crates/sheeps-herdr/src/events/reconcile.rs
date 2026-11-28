@@ -390,7 +390,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn terminal_remoto_usa_id_permanente_da_maquina() {
+    fn remote_terminal_uses_permanent_machine_id() {
         let aliases = BTreeMap::from([("machine-id".into(), "vps".into())]);
         let wire = serde_json::from_value(json!({
             "address":"vps/t7",

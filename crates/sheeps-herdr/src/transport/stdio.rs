@@ -114,11 +114,11 @@ impl Transport for StdioTransport {
         stdin
             .write_all(&bytes)
             .await
-            .map_err(|err| HerdrError::Transport(format!("escrita em hc connect: {err}")))?;
+            .map_err(|err| HerdrError::Transport(format!("write to hc connect: {err}")))?;
         stdin
             .flush()
             .await
-            .map_err(|err| HerdrError::Transport(format!("flush em hc connect: {err}")))?;
+            .map_err(|err| HerdrError::Transport(format!("flush to hc connect: {err}")))?;
         Ok(())
     }
 

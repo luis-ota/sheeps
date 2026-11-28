@@ -492,8 +492,8 @@ impl Approval {
         ))
     }
 
-    /// Consumes the exact payload in the approved run. The external key of
-    /// idempotency is `(approval_id, payload_hash)`.
+    /// Consumes the exact payload in the approved run. The external idempotency key
+    /// is `(approval_id, payload_hash)`.
     pub fn consume(
         &mut self,
         run_id: RunId,
@@ -731,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn decisao_tardia_expira_em_vez_de_aprovar() {
+    fn late_decision_expires_instead_of_approving() {
         let mut value = approval(ApprovalScope::Once);
         let event = value
             .decide(

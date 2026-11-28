@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_tem_prioridade() {
+    fn overlay_has_priority() {
         let mut hits = HitMap::default();
         hits.publish(vec![
             HitArea {

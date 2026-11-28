@@ -1,8 +1,8 @@
 //! Types at the store boundary.
 //!
 //! The full domain (aggregates, ports and typed facts) lives in
-//! `sheeps-core`. This module uses its identities and states and keeps its own
-//! the rest as adapter DTOs, without rusqlite: the `run_events` log has
+//! `sheeps-core`. This module uses its identities and states and keeps the
+//! rest as adapter DTOs, without rusqlite: the `run_events` log has its own
 //! vocabulary (see `EventKind`), and the mapping of the domain fact
 //! (`sheeps_core::DomainEvent`) to this vocabulary belongs to the composition root.
 

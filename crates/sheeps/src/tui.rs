@@ -179,8 +179,8 @@ fn normalize_event(event: Event) -> Option<input::InputEvent> {
 }
 
 /// Runs the TUI. `runtime` lets the real adapter be plugged in without changing the UI.
-/// Returns the reason for the shutdown so the caller can tell detach from
-/// shut down the runtime.
+/// Returns the reason for the shutdown so the caller can tell a detach from
+/// shutting the runtime down.
 pub fn run_with_runtime(
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
@@ -221,7 +221,7 @@ fn run_loop<B: Backend>(
         }
 
         // Blocking wait for input. The deadline of the double click or of the
-        // the next animation frame shortens the wait; it never becomes a `poll` of
+        // next animation frame shortens the wait; it never becomes a `poll` of
         // zero duration in a loop (that burned CPU and redrew the whole screen
         // until the deadline expired).
         let deadline = [app.normalizer_deadline(), app.next_frame_deadline()]

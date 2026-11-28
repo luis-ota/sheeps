@@ -1,8 +1,8 @@
 //! sheeps-core: Sheeps domain.
 //!
 //! Structural rule (docs/engineering/foundation.md §13): this crate **does not**
-//! depends on neither `sheeps-herdr` nor `sheeps-store`, nor on Tokio, rusqlite,
-//! JSON-RPC or `hc` types. The composition root is the `sheeps` binary.
+//! depend on `sheeps-herdr` or `sheeps-store`, Tokio, rusqlite, JSON-RPC or
+//! `hc` types. The composition root is the `sheeps` binary.
 //! Nothing here runs Herdr, a database or a terminal.
 //!
 //! ID creation goes through [`ports::IdGenerator`], time through

@@ -509,7 +509,7 @@ mod tests {
         NewRun {
             idempotency_key: IdempotencyKey::new(key).unwrap(),
             trigger: RunTrigger::Manual,
-            task: "Task".into(),
+            task: "secret-task-text".into(),
             acceptance_criteria: vec!["Criterion".into()],
         }
     }
@@ -691,7 +691,7 @@ mod tests {
         let events = store.events();
         assert_eq!(events.len(), 1);
         let encoded = serde_json::to_string(&events[0]).unwrap();
-        assert!(!encoded.contains("Task"));
+        assert!(!encoded.contains("secret-task-text"));
         assert!(!encoded.contains("Criterion"));
         assert!(encoded.contains("spec_hash"));
         assert!(matches!(

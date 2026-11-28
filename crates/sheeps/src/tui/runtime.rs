@@ -282,7 +282,7 @@ impl MockRuntime {
         let name = bot.name.replace('&', "&&");
         let provider = bot.provider.replace('&', "&&");
         Ok(format!(
-            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - test terminal\x1b[0m\r\n\r\n\
+            "\x1b[?1049h\x1b[2J\x1b[H\x1b[1;38;5;114m{name} - test terminal\x1b[0m\r\n\
              provider: {provider}  -  run: {}\r\n\
              \x1b[2mTest fixture; no data leaves here for production.\x1b[0m\r\n\r\n\
              \x1b[36m>\x1b[0m ",
@@ -443,7 +443,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mock_mantem_binding_por_bot() {
+    fn mock_keeps_binding_per_bot() {
         let mut runtime = MockRuntime::new();
         let snapshot = runtime.snapshot().unwrap();
         let first = snapshot.bots[0].id;

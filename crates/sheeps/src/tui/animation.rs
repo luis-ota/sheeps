@@ -2,8 +2,8 @@
 //!
 //! The goal is discrete motion with predictable cost: no frame is
 //! drawn without the drawing changing, lost focus pauses everything and states
-//! critical (failure/unknown) states stay still. The durations are deliberately generous,
-//! — the TUI is not a game and must not compete with the embedded terminal.
+//! critical (failure/unknown) states stay still. The durations are generous
+//! on purpose — the TUI is not a game and must not compete with the embedded terminal.
 
 use std::time::{Duration, Instant};
 
@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn pulinho_de_selecao_tem_quadros_limitados() {
+    fn selection_hop_has_limited_frames() {
         let base = Instant::now();
         let mut animation = Animation::new(true, base);
         animation.request_hop(base);

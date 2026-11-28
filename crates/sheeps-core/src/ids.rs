@@ -115,7 +115,7 @@ mod tests {
     roundtrip_test!(correlation_id_roundtrip, CorrelationId);
 
     #[test]
-    fn ids_rejeitam_ulid_invalido() {
+    fn ids_reject_invalid_ulid() {
         for raw in ["", "not-a-ulid", "0000000000000000000000000I"] {
             assert!(BotId::parse(raw).is_err());
             assert!(RunId::parse(raw).is_err());

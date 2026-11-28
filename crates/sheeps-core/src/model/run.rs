@@ -263,7 +263,7 @@ impl Run {
             return Err(DomainError::invariant("invalid spec_hash"));
         }
         if self.state_before_unknown.is_some() != (self.state == RunState::Unknown) {
-            return Err(DomainError::invariant("Unknown state is inconsistent"));
+            return Err(DomainError::invariant("unknown state is inconsistent"));
         }
         if self.pending_approval_id.is_some() != (self.state == RunState::WaitingApproval) {
             return Err(DomainError::invariant("pending_approval_id inconsistente"));
@@ -665,7 +665,7 @@ impl Run {
         )
     }
 
-    /// Human acceptance separate from technical completion. It is idempotent when the
+    /// Human acceptance separate from technical completion. It is idempotent when
     /// the same human repeats the command.
     pub fn accept(
         &mut self,
@@ -791,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn tabela_de_transicoes_bloqueia_caminhos_proibidos() {
+    fn transition_table_blocks_forbidden_paths() {
         assert!(RunState::Queued.can_transition_to(RunState::Provisioning));
         assert!(!RunState::Queued.can_transition_to(RunState::Running));
         assert!(!RunState::Queued.can_transition_to(RunState::Succeeded));
@@ -955,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_resulta_em_failed_timed_out() {
+    fn timeout_results_in_failed_timed_out() {
         let mut value = run();
         value
             .transition(

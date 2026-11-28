@@ -62,8 +62,8 @@ impl Widget for SheepFace {
             return;
         }
         let art_height = self.height();
-        // When there is room, one line is reserved for the hop. Areas
-        // tight areas keep drawing the art at the top, without cutting anything.
+        // When there is room, one line is reserved for the hop. Tight
+        // areas keep drawing the art at the top, without cutting anything.
         let reserve = u16::from(area.height > art_height);
         let art_top = area.y + reserve;
         let hop = u16::from(self.pose.hop.min(1));
@@ -221,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn fallback_plain_tem_8_colunas() {
+    fn fallback_plain_has_8_columns() {
         let palette = Palette::new(super::super::theme::ColorLevel::NoColor);
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
         SheepFace::new(palette, Accessory::None, false).render(Rect::new(0, 0, 8, 3), &mut buf);

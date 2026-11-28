@@ -155,7 +155,7 @@ pub(crate) fn list_runs(
         params.push(Value::Text(before_run_id));
     } else if filter.before_run_id.is_some() {
         return Err(StoreError::InvalidValue(
-            "before_run_id exige before_created_at_ms".to_owned(),
+            "before_run_id is required with before_created_at_ms".to_owned(),
         ));
     }
     sql.push_str(" ORDER BY created_at_ms DESC, run_id DESC LIMIT ?");
@@ -249,7 +249,7 @@ fn transition_run_tx(
     }
     if command.desired_state.is_terminal() && command.finished_at_ms.is_none() {
         return Err(StoreError::InvalidValue(
-            "run terminal exige finished_at_ms".to_owned(),
+            "terminal run requires finished_at_ms".to_owned(),
         ));
     }
     if let Some(finished_at_ms) = command.finished_at_ms {

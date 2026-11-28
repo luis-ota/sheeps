@@ -188,7 +188,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capacidades_default_seguem_a_base_de_pesquisa() {
+    fn default_capabilities_follow_research_baseline() {
         let caps = HerdrCapabilities::default();
         assert_eq!(caps.core_version, "0.1.22");
         assert_eq!(caps.protocol_generation, 1);
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn rejeita_geracao_diferente() {
+    fn rejects_different_generation() {
         let caps = HerdrCapabilities {
             protocol_generation: 2,
             ..HerdrCapabilities::default()
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn rejeita_versao_antiga_e_metodo_ausente() {
+    fn rejects_old_version_and_missing_method() {
         let caps = HerdrCapabilities {
             core_version: "0.1.21".into(),
             ..HerdrCapabilities::default()

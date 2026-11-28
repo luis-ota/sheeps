@@ -85,7 +85,7 @@ pub enum HerdrError {
     },
 
     /// Terminal not found.
-    #[error("terminal desconhecido: {0}")]
+    #[error("unknown terminal: {0}")]
     UnknownTerminal(crate::model::TerminalRef),
 
     /// Permanent machine unknown or without a current alias.
@@ -128,8 +128,8 @@ pub enum HerdrError {
     #[error("operation requires framed mode: {0}")]
     NeedsFramed(String),
 
-    /// Attach interativo exige TTY.
-    #[error("attach interativo exige TTY")]
+    /// Interactive attach requires a TTY.
+    #[error("interactive attach requires a TTY")]
     RequiresTty,
 
     /// Cancellation did not observe the end of the whole tree.

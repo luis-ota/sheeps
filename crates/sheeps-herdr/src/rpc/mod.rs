@@ -517,7 +517,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn respostas_fora_de_ordem_e_notificacoes_intercaladas() {
+    async fn out_of_order_responses_and_interleaved_notifications() {
         let transport = FakeTransport::new();
         let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
         let connection = RpcConnection::new(transport_ref, 8);
@@ -563,7 +563,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn id_desconhecido_e_ignorado() {
+    async fn unknown_id_is_ignored() {
         let transport = FakeTransport::new();
         let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
         let connection = RpcConnection::new(transport_ref, 8);

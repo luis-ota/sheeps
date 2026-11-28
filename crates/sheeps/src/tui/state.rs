@@ -2,8 +2,8 @@
 //!
 //! These types are deliberately independent of the domain and of JSON-RPC.
 //! The runtime service produces `Snapshot`s; the TUI does not know SQLite,
-//! `herdr-core` or the way a terminal was created. No data of
-//! demo data is fabricated outside `#[cfg(test)]`.
+//! `herdr-core` or the way a terminal was created. No demo data is
+//! fabricated outside `#[cfg(test)]`.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -554,7 +554,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saudacao_respeita_faixas_do_dia() {
+    fn greeting_respects_day_ranges() {
         assert_eq!(greeting(5), "good morning");
         assert_eq!(greeting(11), "good morning");
         assert_eq!(greeting(12), "good afternoon");
@@ -597,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn from_run_exige_aceite_para_succeeded() {
+    fn from_run_requires_acceptance_for_succeeded() {
         assert_eq!(
             BotStatus::from_run(RunState::Running, true, false),
             BotStatus::Unknown

@@ -123,14 +123,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hash_rejeita_formato_invalido() {
+    fn hash_rejects_invalid_format() {
         assert!(Sha256Hash::parse(&"A".repeat(64)).is_err());
         assert!(Sha256Hash::parse(&"a".repeat(63)).is_err());
         assert!(Sha256Hash::parse(&"a".repeat(64)).is_ok());
     }
 
     #[test]
-    fn ulid_exige_canonico() {
+    fn ulid_requires_canonical_form() {
         assert!(validate_ulid(&ulid::Ulid::new().to_string(), "id").is_ok());
         assert!(validate_ulid("not-a-ulid", "id").is_err());
     }

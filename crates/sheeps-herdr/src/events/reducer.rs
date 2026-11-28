@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_substituem_mapa_e_saem_do_filtro() {
+    fn labels_replace_map_and_leave_filter() {
         let (mut cache, terminal, seq) = cache_with_record();
         apply(
             &mut cache,
@@ -513,7 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn labels_com_record_entram_no_filtro() {
+    fn labels_with_record_enter_filter() {
         let filter = EventFilter::sheeps("herd");
         let mut cache = ObservedCache::new("core", filter);
         cache.replace_snapshot(1, 0, vec![]).unwrap();
@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_evento_desconhecido_e_doc() {
+    fn unknown_and_doc_events_are_tolerated_and_gaps_detected() {
         let (mut cache, terminal, seq) = cache_with_record();
         apply(
             &mut cache,

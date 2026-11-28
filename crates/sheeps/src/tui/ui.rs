@@ -2315,7 +2315,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_respeita_limites_e_fallback_responsivo() {
+    fn sidebar_respects_limits_and_responsive_fallback() {
         assert_eq!(sidebar_width_for(79, 28, true), 0);
         assert_eq!(sidebar_width_for(80, 28, true), 28);
         // At 80 columns the main area keeps at least 48 columns.

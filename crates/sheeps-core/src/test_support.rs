@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn constraints_bloqueiam_segundo_run_ativo() {
+    fn constraints_block_second_active_run() {
         let mut store = MemoryStore::new();
         let value = bot();
         store.seed_bot(value.clone());
@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn evento_duplicado_e_rejeitado() {
+    fn duplicate_event_is_rejected() {
         let mut store = MemoryStore::new();
         let value = bot();
         let event = DomainEvent::new(

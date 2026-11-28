@@ -94,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hash_tem_serializacao_hex_canonica() {
+    fn hash_has_canonical_hex_serialization() {
         let hash = ContentHash::compute_bytes(b"sheeps");
         let encoded = serde_json::to_string(&hash).unwrap();
         assert_eq!(encoded, format!("\"{hash}\""));

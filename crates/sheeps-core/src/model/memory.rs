@@ -36,7 +36,7 @@ pub enum MemoryKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "id")]
 pub enum MemoryOrigin {
-    /// Humano.
+    /// Human.
     Human(HumanId),
     /// Run.
     Run(RunId),

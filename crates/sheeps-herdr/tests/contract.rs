@@ -129,7 +129,7 @@ fn config() -> HerdrConfig {
 }
 
 #[tokio::test]
-async fn contrato_offline_negocia_hello_maquinas_spawn_get_list_send_read_wait_label_keep_interrupt_kill()
+async fn offline_contract_negotiates_hello_machines_spawn_get_list_send_read_wait_label_keep_interrupt_kill()
  {
     let transport = transport_with_fixture();
     let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());

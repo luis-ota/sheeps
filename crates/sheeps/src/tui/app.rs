@@ -1779,7 +1779,7 @@ mod tests {
     }
 
     #[test]
-    fn atalhos_ajustam_largura_da_sidebar_com_limites() {
+    fn shortcuts_adjust_sidebar_width_with_limits() {
         let mut app = app();
         app.last_body_width = 120;
         app.sidebar_width = super::super::ui::SIDEBAR_DEFAULT_WIDTH;
@@ -1859,7 +1859,7 @@ mod tests {
     }
 
     #[test]
-    fn mouse_e_teclado_chegam_ao_mesmo_reducer() {
+    fn mouse_and_keyboard_reach_the_same_reducer() {
         let mut app = app();
         app.select_first();
         let mut hits = HitMap::default();

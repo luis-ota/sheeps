@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn artefato_rejeita_path_invalido() {
+    fn artifact_rejects_invalid_path() {
         for path in ["", "/abs", "../escape", "safe/../../escape"] {
             assert!(
                 Artifact::new(

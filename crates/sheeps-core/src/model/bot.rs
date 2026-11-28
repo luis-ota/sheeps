@@ -145,7 +145,7 @@ pub struct Bot {
     pub id: BotId,
     /// Unique bot name.
     pub name: String,
-    /// Dono humano.
+    /// Human owner.
     pub owner: HumanId,
     /// Provider instructions.
     pub instructions: String,
@@ -355,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn bot_rejeita_campos_vazios_e_limites_zero() {
+    fn bot_rejects_empty_fields_and_zero_limits() {
         let valid = bot();
         assert!(
             Bot::new(

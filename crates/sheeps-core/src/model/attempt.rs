@@ -35,7 +35,7 @@ impl AttemptState {
 pub enum FinishReason {
     /// Process exited with a code.
     Exited(i32),
-    /// Parada solicitada.
+    /// Stop requested.
     Stopped,
     /// Runtime was lost.
     RuntimeLost,
@@ -305,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_volta_ao_ultimo_estado_conhecido() {
+    fn unknown_returns_to_last_known_state() {
         let mut attempt = Attempt::new(
             AttemptId::from(Ulid::from_parts(1, 1)),
             RunId::from(Ulid::from_parts(1, 2)),

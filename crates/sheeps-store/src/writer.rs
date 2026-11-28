@@ -17,7 +17,7 @@ use crate::model::OpenReport;
 ///
 /// Drop closes the connection before releasing the lock (field order). The handle
 /// deliberately does not implement `Clone`; the coordinator must own a single
-/// thread that owns this value and receives commands through a channel.
+/// thread that receives commands through a channel.
 pub struct Store {
     path: PathBuf,
     connection: Connection,

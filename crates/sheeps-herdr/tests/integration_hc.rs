@@ -10,12 +10,12 @@ use std::time::Duration;
 use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort, SUPPORTED_CORE_VERSION, ValidationMode};
 
 #[tokio::test]
-#[ignore = "exige hc 0.1.22 real via HERDR_CONTRACT_HC"]
-async fn contrato_com_hc_real_isolado() {
+#[ignore = "requires a real hc 0.1.22 via HERDR_CONTRACT_HC"]
+async fn real_hc_contract_isolated() {
     let hc = std::env::var_os("HERDR_CONTRACT_HC").expect("HERDR_CONTRACT_HC is required");
     let hc = PathBuf::from(hc);
     let scratch = std::env::temp_dir().join(format!("sheeps-hc-contract-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).expect("criar scratch");
+    std::fs::create_dir_all(&scratch).expect("create scratch");
 
     let mut environment = BTreeMap::new();
     environment.insert(

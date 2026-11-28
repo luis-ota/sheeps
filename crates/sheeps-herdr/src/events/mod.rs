@@ -40,7 +40,7 @@ pub enum EventUpdate {
         seq: u64,
         /// Snapshot reason.
         cause: SnapshotCause,
-        /// Terminais observados.
+        /// Observed terminals.
         terminals: Vec<TerminalRecord>,
     },
     /// Sequenced event.

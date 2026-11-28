@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn inclui_no_do_run_fora_da_arvore() {
+    fn includes_run_node_outside_the_tree() {
         let owner = ownership();
         let snapshot = TerminalSnapshot {
             terminals: vec![record("t1", None, &owner), record("t9", None, &owner)],

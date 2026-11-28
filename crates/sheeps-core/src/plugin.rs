@@ -18,7 +18,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifesto_faz_parse_de_toml() {
+    fn manifest_parses_toml() {
         let manifest: PluginManifest =
             toml::from_str("name = \"eco\"\nprotocol_version = 1\n").expect("valid manifest");
         assert_eq!(manifest.name, "eco");

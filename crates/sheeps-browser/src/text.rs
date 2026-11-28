@@ -191,10 +191,11 @@ mod tests {
 
     #[test]
     fn truncates_on_a_character_boundary() {
-        let clean = sanitize_text("naïve", 1);
-        assert_eq!(clean.text, "n");
+        // "ï" is two bytes: a 3-byte budget must cut before it, not inside it.
+        let clean = sanitize_text("naïve", 3);
+        assert_eq!(clean.text, "na");
         assert!(clean.truncated);
-        assert_eq!(clean.bytes, 1);
+        assert_eq!(clean.bytes, 2);
     }
 
     #[test]
