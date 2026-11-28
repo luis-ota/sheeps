@@ -208,6 +208,7 @@ pub enum Overlay {
     Quit,
     Settings,
     About,
+    Integrations,
 }
 
 /// Why the TUI loop ended. Detach only closes the TUI; quit explicitly stops

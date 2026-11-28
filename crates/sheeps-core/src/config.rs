@@ -7,6 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::integrations::IntegrationsConfig;
 use crate::models::ModelPlan;
 use crate::onboarding::{Confidence, DetectionSource, OnboardingState, SignalScore};
 use crate::proposal::SetupSheep;
@@ -278,6 +279,9 @@ pub struct SheepsConfig {
     /// Onboarding draft and resume point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupConfig>,
+    /// Owner grants for third-party integrations. Never holds credentials.
+    #[serde(default, skip_serializing_if = "IntegrationsConfig::is_default")]
+    pub integrations: IntegrationsConfig,
 }
 
 impl Default for SheepsConfig {
@@ -291,6 +295,7 @@ impl Default for SheepsConfig {
             engine: EngineConfig::default(),
             bento: None,
             setup: None,
+            integrations: IntegrationsConfig::default(),
         }
     }
 }

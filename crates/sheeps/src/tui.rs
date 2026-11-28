@@ -13,6 +13,10 @@ mod app;
 mod commands;
 mod herdr_runtime;
 mod input;
+mod integration_screen;
+#[cfg(test)]
+mod integration_tests;
+mod integration_view;
 mod leader;
 mod runtime;
 pub(crate) mod sheep;
@@ -236,7 +240,62 @@ fn run_loop<B: Backend>(
                 app.handle_event(event, Instant::now());
             }
         }
+        if let Some(command) = app.take_external() {
+            run_external(&mut terminal, &mut app, &command)?;
+        }
     }
+}
+
+/// Gives the terminal to a command the owner confirmed. The alternate screen,
+/// raw mode and mouse capture are released, so the command's prompts and output
+/// are visible and answered by the owner. They come back on enter.
+fn run_external<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    command: &crate::integrations::ExternalCommand,
+) -> Result<(), String> {
+    release_terminal()?;
+    println!(
+        "sheeps · running: {}",
+        crate::sanitize::text(&command.display())
+    );
+    let outcome = command.run();
+    println!("press enter to return to sheeps");
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    reclaim_terminal()?;
+    let _ = terminal.clear();
+    app.finish_external(outcome);
+    app.needs_redraw = true;
+    Ok(())
+}
+
+fn release_terminal() -> Result<(), String> {
+    let mut stdout = io::stdout();
+    execute!(
+        stdout,
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        DisableFocusChange,
+        Show,
+        LeaveAlternateScreen
+    )
+    .map_err(|error| format!("terminal: {error}"))?;
+    disable_raw_mode().map_err(|error| format!("raw mode: {error}"))
+}
+
+fn reclaim_terminal() -> Result<(), String> {
+    enable_raw_mode().map_err(|error| format!("raw mode: {error}"))?;
+    let mut stdout = io::stdout();
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        EnableFocusChange,
+        Hide
+    )
+    .map_err(|error| format!("terminal: {error}"))
 }
 
 fn forward_intro_event(app: &mut App, event: Option<Event>) {

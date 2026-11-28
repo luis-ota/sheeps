@@ -76,6 +76,11 @@ pub struct App {
     pub mode: Mode,
     pub overlay: Overlay,
     pub overlay_before_attach: Option<Overlay>,
+    /// State of the integrations overlay.
+    pub integrations: super::integration_screen::Screen,
+    /// Command the owner confirmed in the integrations overlay. The event loop
+    /// takes it, gives the terminal over, and reports how it ended.
+    pub external: Option<crate::integrations::ExternalCommand>,
     pub selected_bot_id: Option<BotId>,
     pub selected_row_id: Option<String>,
     pub sidebar_visible: bool,
@@ -154,6 +159,11 @@ impl App {
             mode: Mode::Navigate,
             overlay: Overlay::None,
             overlay_before_attach: None,
+            integrations: super::integration_screen::Screen::new(
+                crate::integrations::probe_all,
+                crate::integrations::store::config_file(),
+            ),
+            external: None,
             selected_bot_id,
             selected_row_id: None,
             sidebar_visible: true,
@@ -356,12 +366,16 @@ impl App {
             self.overlay_before_attach = Some(overlay);
             self.mode = Mode::Observe;
         }
+        if overlay == Overlay::Integrations {
+            self.integrations.open();
+        }
         self.overlay = overlay;
         self.overlay_selected = 0;
         self.overlay_scroll = 0;
         self.overlay_entries = match overlay {
             Overlay::AppMenu => commands::APP_MENU_COMMANDS.len(),
             Overlay::Menu => self.menu_commands.len(),
+            Overlay::Integrations => self.integrations.entry_count(),
             _ => 0,
         };
         self.overlay_hit_targets.clear();
@@ -719,7 +733,7 @@ impl App {
         }
     }
 
-    fn handle_gesture(&mut self, gesture: Gesture) -> bool {
+    pub(super) fn handle_gesture(&mut self, gesture: Gesture) -> bool {
         match gesture {
             Gesture::Key(key) => {
                 self.handle_key(key);
@@ -864,6 +878,10 @@ impl App {
     }
 
     fn handle_overlay_key(&mut self, key: KeyEvent) {
+        if self.overlay == Overlay::Integrations {
+            self.handle_integrations_key(key);
+            return;
+        }
         if key.code == KeyCode::Esc {
             self.close_overlay();
             return;
@@ -914,7 +932,11 @@ impl App {
                 }
                 _ => {}
             },
-            Overlay::Help | Overlay::Settings | Overlay::About | Overlay::None => {}
+            Overlay::Help
+            | Overlay::Settings
+            | Overlay::About
+            | Overlay::Integrations
+            | Overlay::None => {}
         }
     }
 
@@ -1014,6 +1036,13 @@ impl App {
                 .position(|candidate| candidate == &target);
             if let Some(index) = index {
                 self.overlay_selected = index;
+                if self.overlay == Overlay::Integrations {
+                    // The second press of a double click must not run the row again.
+                    if !double {
+                        self.activate_integrations();
+                    }
+                    return;
+                }
                 let command = match self.overlay {
                     Overlay::Menu => self.menu_commands.get(index).copied(),
                     Overlay::AppMenu => commands::APP_MENU_COMMANDS.get(index).copied(),
@@ -1186,6 +1215,7 @@ impl App {
             CommandId::AppMenu => self.open_overlay(Overlay::AppMenu),
             CommandId::DetachTui => self.request_detach(),
             CommandId::Settings => self.open_overlay(Overlay::Settings),
+            CommandId::Integrations => self.open_overlay(Overlay::Integrations),
             CommandId::Reload => self.reload_runtime(),
             CommandId::About => self.open_overlay(Overlay::About),
             CommandId::ToggleSidebar => self.sidebar_visible = !self.sidebar_visible,
@@ -1251,6 +1281,70 @@ impl App {
                     bot.unread = false;
                 }
             }
+        }
+    }
+
+    /// Takes the command the owner confirmed, for the event loop to run.
+    pub fn take_external(&mut self) -> Option<crate::integrations::ExternalCommand> {
+        self.external.take()
+    }
+
+    /// Reports how a confirmed command ended and refreshes the integrations.
+    pub fn finish_external(&mut self, outcome: Result<Option<i32>, String>) {
+        self.integrations.finish(outcome);
+        self.sync_integrations();
+    }
+
+    fn sync_integrations(&mut self) {
+        self.overlay_entries = self.integrations.entry_count();
+        self.overlay_selected = self
+            .overlay_selected
+            .min(self.overlay_entries.saturating_sub(1));
+    }
+
+    fn handle_integrations_key(&mut self, key: KeyEvent) {
+        let confirming = self.integrations.pending().is_some();
+        match key.code {
+            KeyCode::Esc => self.integrations_back(),
+            KeyCode::Down => self.move_overlay(1),
+            KeyCode::Up => self.move_overlay(-1),
+            KeyCode::Enter => self.activate_integrations(),
+            KeyCode::Char('y') if confirming => {
+                self.overlay_selected = 0;
+                self.activate_integrations();
+            }
+            KeyCode::Char('n') if confirming => self.integrations_back(),
+            KeyCode::Char('r') if !confirming => {
+                self.integrations.refresh();
+                self.sync_integrations();
+            }
+            _ => {}
+        }
+    }
+
+    fn integrations_back(&mut self) {
+        if self.integrations.pending().is_some() {
+            self.integrations.cancel();
+            self.overlay_selected = 0;
+        } else if let Some(index) = self.integrations.back() {
+            self.overlay_selected = index;
+        } else {
+            self.close_overlay();
+            return;
+        }
+        self.sync_integrations();
+    }
+
+    /// Runs the selected entry of the integrations overlay, keyboard or mouse.
+    fn activate_integrations(&mut self) {
+        let before = self.integrations.view();
+        let command = self.integrations.activate(self.overlay_selected);
+        if self.integrations.view() != before {
+            self.overlay_selected = 0;
+        }
+        self.sync_integrations();
+        if command.is_some() {
+            self.external = command;
         }
     }
 
