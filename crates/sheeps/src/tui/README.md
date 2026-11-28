@@ -70,6 +70,15 @@ Inside the confirmation, `d`/`Enter` detach (the safe default), `q` quits and
 `Esc` continues. Every entry has a hit area, hover highlights it and
 `Up`/`Down` + `Enter` run the same command as the mouse.
 
+## Canvas
+
+`F10` → `open canvas`, the palette, or `leader c` opens a full-screen view of
+the flock: one tile per real sheep, grouped in pastures by workspace, with the
+status badge and the current activity. Arrows move between sheep, `enter`
+opens the detail, `a` attaches, `space` pauses the motion and `esc` closes.
+Message pulses come from `RuntimePort::drain_message_events`, which no runtime
+implements yet. See [`docs/product/canvas.md`](../../../../docs/product/canvas.md).
+
 ## Mouse
 
 - Left click selects a sheep, toggles a workspace/channel or presses a visible
@@ -122,7 +131,9 @@ For each size (80x24, 120x40, 200x60), with a deterministic synthetic backend
 - `render/frame` — cost of drawing a full frame;
 - `input-to-render` — key processed and frame redrawn;
 - `startup/first frame` — `App::new` + first draw, including local hour
-  resolution.
+  resolution;
+- `canvas/frame` — drawing the canvas overlay (same p99 target as
+  `render/frame`).
 
 p99 targets: frame <= 16 ms · input-to-render <= 50 ms · startup <= 150 ms.
 The bench runtime is a synthetic fixture exclusive to the subcommand; the

@@ -112,7 +112,7 @@ impl Widget for SheepFace {
                     symbol
                 };
                 if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
-                    cell.set_symbol(&glyph.to_string());
+                    cell.set_char(glyph);
                     cell.set_style(style);
                 }
             }
@@ -140,7 +140,7 @@ impl Widget for SheepFace {
                     break;
                 }
                 if let Some(cell) = buf.cell_mut(Position::new(x, art_top.saturating_sub(hop))) {
-                    cell.set_symbol(&symbol.to_string());
+                    cell.set_char(symbol);
                     cell.set_style(Style::new().fg(accent).bg(self.palette.panel));
                 }
             }
@@ -195,7 +195,7 @@ impl SheepFace {
             area.x + 8,
             row.min(area.bottom().saturating_sub(1)),
         )) {
-            cell.set_symbol(&glyph.to_string());
+            cell.set_char(glyph);
             cell.set_style(Style::new().fg(color).bg(self.palette.panel));
         }
     }

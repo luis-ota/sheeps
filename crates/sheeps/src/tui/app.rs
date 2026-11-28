@@ -128,6 +128,7 @@ pub struct App {
     last_snapshot_tick: Instant,
     pub bindings: std::collections::HashMap<BotId, TerminalBinding>,
     pub terminals: std::collections::HashMap<BotId, TerminalSession>,
+    pub canvas: super::canvas::CanvasState,
 }
 
 impl App {
@@ -196,6 +197,7 @@ impl App {
             last_snapshot_tick: Instant::now(),
             bindings: std::collections::HashMap::new(),
             terminals: std::collections::HashMap::new(),
+            canvas: super::canvas::CanvasState::new(Instant::now()),
         }
     }
 
@@ -571,7 +573,9 @@ impl App {
         if self.animation.advance(now) {
             self.needs_redraw = true;
         }
-        if now.duration_since(self.last_tick) >= Duration::from_millis(250) {
+        let poll_due = now.duration_since(self.last_tick) >= Duration::from_millis(250);
+        self.canvas_tick(now, poll_due);
+        if poll_due {
             self.last_tick = now;
             self.poll_runtime();
             if now.duration_since(self.last_snapshot_tick) >= Duration::from_secs(1) {
@@ -627,7 +631,10 @@ impl App {
 
     /// Próximo quadro de animação. `None` quando não há movimento a fazer.
     pub fn next_frame_deadline(&self) -> Option<Instant> {
-        self.animation.next_deadline()
+        [self.animation.next_deadline(), self.canvas_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn poll_runtime(&mut self) {
@@ -792,11 +799,13 @@ impl App {
                 self.hover = None;
                 self.prefix = false;
                 self.animation.set_focused(false, Instant::now());
+                self.canvas_focus(false, Instant::now());
                 true
             }
             Gesture::FocusGained => {
                 self.normalizer.invalidate();
                 self.animation.set_focused(true, Instant::now());
+                self.canvas_focus(true, Instant::now());
                 true
             }
             Gesture::Tick => false,
@@ -914,6 +923,7 @@ impl App {
                 }
                 _ => {}
             },
+            Overlay::Canvas => self.canvas_key(key),
             Overlay::Help | Overlay::Settings | Overlay::About | Overlay::None => {}
         }
     }
@@ -1007,6 +1017,10 @@ impl App {
     }
 
     fn handle_click(&mut self, target: HitTarget, double: bool) {
+        if self.overlay == Overlay::Canvas {
+            self.canvas_click(target, double);
+            return;
+        }
         if self.overlay != Overlay::None {
             let index = self
                 .overlay_hit_targets
@@ -1092,6 +1106,7 @@ impl App {
             HitTarget::SidebarDivider => {}
             HitTarget::OverlayEntry { .. } => {}
             HitTarget::OverlayBackdrop => self.close_overlay(),
+            HitTarget::CanvasSheep { .. } | HitTarget::CanvasBackground => {}
             HitTarget::Background | HitTarget::Section { .. } => self.mode = Mode::Navigate,
         }
     }
@@ -1113,6 +1128,10 @@ impl App {
     }
 
     fn handle_scroll(&mut self, target: Option<HitTarget>, delta: i16) {
+        if self.overlay == Overlay::Canvas {
+            self.canvas_scroll(delta);
+            return;
+        }
         if self.overlay != Overlay::None {
             if delta < 0 {
                 self.move_overlay(-1);
@@ -1240,6 +1259,7 @@ impl App {
                     }
                 }
             }
+            CommandId::Canvas => self.show_canvas(),
             CommandId::MarkSeen => {
                 if let Some(bot) = self
                     .snapshot

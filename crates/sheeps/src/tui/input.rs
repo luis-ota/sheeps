@@ -14,10 +14,18 @@ pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HitTarget {
-    Bot { id: String },
-    Thread { id: String },
-    Workspace { id: String },
-    Section { id: String },
+    Bot {
+        id: String,
+    },
+    Thread {
+        id: String,
+    },
+    Workspace {
+        id: String,
+    },
+    Section {
+        id: String,
+    },
     SidebarDivider,
     Terminal,
     AttachButton,
@@ -32,9 +40,17 @@ pub enum HitTarget {
     AppMenu,
     Detach,
     Quit,
-    OverlayEntry { index: usize },
+    OverlayEntry {
+        index: usize,
+    },
     OverlayBackdrop,
     Background,
+    /// A sheep tile on the canvas; `index` points into `snapshot.bots`.
+    CanvasSheep {
+        index: usize,
+    },
+    /// Empty canvas space. It swallows clicks so they never reach the screen below.
+    CanvasBackground,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,6 +434,8 @@ pub fn execute_hit(target: &HitTarget, hits: &HitMap) -> Option<CommandId> {
         | HitTarget::Section { .. }
         | HitTarget::OverlayEntry { .. }
         | HitTarget::SidebarDivider
+        | HitTarget::CanvasSheep { .. }
+        | HitTarget::CanvasBackground
         | HitTarget::Background => None,
         HitTarget::Terminal | HitTarget::ObserveButton => Some(CommandId::Observe),
         HitTarget::AttachButton => Some(CommandId::Attach),

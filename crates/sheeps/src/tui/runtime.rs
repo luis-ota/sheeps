@@ -107,6 +107,13 @@ pub trait RuntimePort: Send {
     fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String>;
     fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
     fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String>;
+    /// Messages exchanged since the last call, between sheep and with the
+    /// foreman, for the canvas to animate. Sources that cannot observe
+    /// messages keep the empty default, so the canvas draws none rather than
+    /// inventing traffic.
+    fn drain_message_events(&mut self) -> Vec<super::canvas::MessageEvent> {
+        Vec::new()
+    }
     /// Explicitly stop the runtime and its agents. Detaching the TUI must not
     /// call this; only the quit confirmation does.
     fn shutdown(&mut self) -> Result<(), String> {
