@@ -10,11 +10,11 @@ See the [architecture contract](../architecture/account-routing.md) for persiste
 
 **Your task stays queued, your recorded work stays intact, and execution resumes automatically when an eligible account becomes available.**
 
-Users can explicitly connect multiple accounts to one supported CLI/provider pool. When the current account reaches a temporary limit, Sheeps selects another authorized account at a safe continuation boundary. If all eligible accounts are limited, work enters durable `waiting_capacity` rather than failing or requiring repeated manual retries.
+Users can explicitly connect multiple accounts to one supported CLI/provider pool. When the current account reaches a temporary limit, sheeps selects another authorized account at a safe continuation boundary. If all eligible accounts are limited, work enters durable `waiting_capacity` rather than failing or requiring repeated manual retries.
 
 The initial target is two ChatGPT accounts through the same Codex binary. The normal path is `codex/a -> codex/b -> wait -> recovered eligible codex account`. It preserves the model, complexity tier, workspace, logical run and budget. Other CLIs require their own qualified adapters.
 
-**Native sessions may not be portable between accounts, even when both use the same CLI.** Automatic rotation requires proven native continuation or a validated portable checkpoint. If neither exists, Sheeps preserves the original session and waits for its original account, or shows `blocked_resume`. “Work preserved” means durable recorded messages, completed tool results and artifacts; it does not promise identical hidden model state or exactly-once arbitrary external side effects.
+**Native sessions may not be portable between accounts, even when both use the same CLI.** Automatic rotation requires proven native continuation or a validated portable checkpoint. If neither exists, sheeps preserves the original session and waits for its original account, or shows `blocked_resume`. “Work preserved” means durable recorded messages, completed tool results and artifacts; it does not promise identical hidden model state or exactly-once arbitrary external side effects.
 
 ## 2. Scope and user control
 
@@ -89,7 +89,7 @@ JSON exposes stable state/reason enums, nullable `wake_at`, provenance and check
 - Waiting releases active inference slots. One coordinated probe per affected scope prevents all sheep from waking simultaneously; admissions respect reservations, concurrency caps and queue aging.
 - Dependent conversation turns retain order. Scheduled routines do not create duplicate waiting instances or unbounded backlogs.
 - Each dispatch, callback, approval and result stays pinned to its account/runtime/route generation. Highlighting a different account cannot change active work.
-- Engine-owned authentication remains outside Sheeps metadata, ordinary config, logs and exports. Account deletion blocks new work immediately, prevents stale resurrection and clearly distinguishes local removal from upstream revocation.
+- Engine-owned authentication remains outside sheeps metadata, ordinary config, logs and exports. Account deletion blocks new work immediately, prevents stale resurrection and clearly distinguishes local removal from upstream revocation.
 - Temporary capacity, permanent authentication failures, billing blocks and policy denials remain distinct. Rotation never bypasses a denial.
 - The local MVP uses one coordinator owner per shared pool unless host-wide coordination is implemented. Capacity estimates cannot control unrelated external clients.
 
@@ -136,7 +136,7 @@ The first vertical slice uses one CLI, two accounts, one supported model, one du
 13. Concurrent sheep cannot use one another's account selection. Every event and approval remains tied to the intended account and generation; expired leases alone never authorize replacement of a potentially live executor.
 14. Simultaneous credential expiry has one refresh authority per grant generation. Revoked credentials remain actionable as `waiting_auth`; non-resetting billing failures remain `waiting_budget`.
 15. Fixtures distinguish generic 429, plan caps, 401, 402/no-reset, 403, 5xx, local saturation, embedded structured errors, malformed reset and unknown output. Policy denial cannot be bypassed by rotation.
-16. Seeded credentials do not appear in Sheeps database metadata, TOML, command arguments, audit, diagnostics or JSON exports. `doctor` remains secret-blind. Personal/work boundaries and endpoint binding are enforced.
+16. Seeded credentials do not appear in sheeps database metadata, TOML, command arguments, audit, diagnostics or JSON exports. `doctor` remains secret-blind. Personal/work boundaries and endpoint binding are enforced.
 17. All attempts and rehydration costs count toward the original run. Resume and optional fallback recheck budgets, approvals, workspace changes and privacy policy. Quota retries cannot escalate complexity.
 18. Finite sustained-load tests show aged eligible work eventually admitted, bounded retry/probe volume and no retry queue-jumping. Cross-flock ownership is enforced or explicitly restricted.
 19. Persistence failures never produce a false saved-work acknowledgement. Single-account compatibility changes only through the approved temporary-exhaustion-to-wait contract.
