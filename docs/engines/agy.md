@@ -77,11 +77,10 @@ sheeps does not drive its API.
 - Consequently, inside `sheeps chat` these agy modes are **not supported**:
   the Gemini API key mode (`GEMINI_API_KEY`, with `modelProvider` set to
   `gemini`), the Application Default Credentials mode (`AGY_ADC_AUTH`, with
-  `gcloud` credentials), and the Gemini Enterprise / Google Cloud variables. The
-  keyring sign-in is also not supported there, because the D-Bus address is
-  missing. Run agy in a terminal outside sheeps for those modes, or use the
-  account sign-in that works without them. Whether that account sign-in works
-  inside the chat was not tested against a live agy session.
+  `gcloud` credentials), and the Gemini Enterprise / Google Cloud variables.
+- The keyring sign-in is not supported or tested inside the chat: the D-Bus
+  address is not passed (some clients may still reach `$XDG_RUNTIME_DIR/bus`).
+  Sign in and use agy outside sheeps if it asks again.
 - sheeps does not widen the allowlist for an engine. Doing so would forward
   credentials to every sheep and is a separate security decision.
 - The login may expire or be removed outside sheeps. sheeps does not notice.
