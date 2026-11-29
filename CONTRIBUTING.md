@@ -21,11 +21,13 @@ watch the run.
 - The `package` job builds and packages the Linux x86_64 binary without
   publishing it.
 
-Before a repository is opened to outside contributors, its Actions settings
-must have **Require approval for all external contributors** enabled (repository
-**Settings** > **Actions** > **General**). Otherwise fork pull requests run on
-the workspace's instabox plan without review. Check this setting before making
-any repository public; do not change it as part of a code change.
+This repository is private today, and the approval option for outside
+contributors is offered only for public repositories. Before a repository is
+opened to outside contributors, its Actions settings must have **Require
+approval for all external contributors** enabled (repository **Settings** >
+**Actions** > **General**). Otherwise fork pull requests run on the workspace's
+instabox plan without review. Check this setting before making any repository
+public; do not change it as part of a code change.
 
 Third-party actions are pinned to full commit SHAs. When updating one, confirm
 that the SHA is a commit (not an annotated tag object) and that it is the one the
@@ -58,22 +60,33 @@ Releases are drafts first. A publication is always a separate, reviewed step.
 
 ### Owner setup before the first release (manual, once)
 
-These are GitHub settings, not code. The repository owner applies them by hand
-before the first `v*` tag, and this change does not apply them:
+These are GitHub settings, not code. The repository owner applies them by hand,
+and no change in this repository applies them. Status:
 
-- **Tag ruleset for `v*`** (Settings > Rules > Rulesets, target: tags). Restrict
-  creation, update and deletion of `v*` tags to the owner, and block
-  force-pushes to them. A tag must be created on a commit that is on `main`.
-  Rulesets cannot check commit ancestry, so that part is enforced by the
-  release workflow's `merge-base --is-ancestor` check, not by the ruleset.
-- **Protected `release` environment** (Settings > Environments). Add the owner
-  as a required reviewer and limit deployment to the `main` branch and `v*`
-  tags. The `draft` job should then run in that environment, so a draft is
-  created only after an explicit approval. The workflow does not reference this
-  environment yet; adding `environment: release` to the `draft` job is the
-  change to make once the environment exists, and it needs its own review.
-- Check both in the Settings pages, then push the tag. The workflow still stops
-  on an existing release for the tag and never publishes.
+- **Tag ruleset "release tags" for `v*`: applied.** Creation, update and deletion
+  of `v*` tags are blocked, and so are non-fast-forward updates. Only the admin
+  can bypass it. A tag must still be created on a commit that is on `main`:
+  rulesets cannot check commit ancestry, so the release workflow enforces that
+  with its `merge-base --is-ancestor` check.
+- **`release` environment: applied, restricted to `v*` tags.** The `draft` job
+  runs in it (`environment: release`), so the job only sees deployments from
+  `v*` tags. A manual run (`workflow_dispatch`) comes from `main`, which this
+  rule does not allow; decide how manual runs reach the draft job before using
+  them.
+- **Required reviewers on `release`: not applied.** The current plan (private
+  repository, free account) does not support them. Until a plan supports them,
+  the human gate is the tag ruleset (only the admin creates `v*` tags) together
+  with the manual publication of the draft. When a plan supports it, add the
+  owner as a required reviewer on `release`.
+- **Approval for outside contributors: not applicable yet.** "Require approval
+  for all external contributors" exists only for public repositories. Today
+  "Run workflows from fork pull requests" is off on this private repository.
+  When the repository becomes public, enable "Require approval for all external
+  contributors" in Settings > Actions > General before anyone outside opens a
+  pull request.
+
+Check these in the Settings pages before pushing the first tag. The workflow
+still stops on an existing release for the tag and never publishes.
 
 Current limits: only Linux x86_64 is built. No ARM64, macOS or Windows build is
 implemented or qualified. The glibc baseline of the binary has not been measured,

@@ -102,6 +102,7 @@ jobs:
     needs: build
     runs-on: instabox-medium
     timeout-minutes: 15
+    environment: release
     permissions:
       contents: write
     env:
