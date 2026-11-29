@@ -52,7 +52,10 @@ jobs:
             tag=$REF_NAME
           fi
           [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'error: tag must be vMAJOR.MINOR.PATCH' >&2; exit 1; }
-          git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          # The checkout above (fetch-depth: 0) already holds every tag. A second
+          # fetch would need credentials, which persist-credentials: false keeps
+          # out of the job, so it fails on a private repository.
+          git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || { echo "error: tag $tag is not in the checkout" >&2; exit 1; }
           git checkout --detach "refs/tags/$tag"
           commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
           [ "$(git rev-parse HEAD)" = "$commit" ] || { echo 'error: checkout is not the tag commit' >&2; exit 1; }
