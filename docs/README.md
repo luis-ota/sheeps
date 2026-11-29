@@ -26,6 +26,7 @@ This directory holds the **structure, research and proposals** for the project. 
 - [Engineering foundation](engineering/foundation.md) — consolidated recommendation, awaiting validation.
 - [Bot chat plan](engineering/bot-chat-plan.md) — implementation M0–M3 merged with reservations; M4 blockers pending, M4–M6 still planned.
 - [TUI performance](engineering/tui-performance.md) — p99 targets and measurement of 25/11/2026.
+- [Engine `agy`](engines/agy.md) — partially implemented: detection with an unchecked login, explicit choice in onboarding and `sheeps chat --adapter agy`; what is not supported and where it comes from.
 - [Open questions](open-questions.md) — decisions needed.
 - [Architecture decisions](decisions/) — process and proposed ADRs.
 

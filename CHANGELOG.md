@@ -6,6 +6,24 @@ shipped feature, and an entry here describes only behavior the code has.
 
 ## Unreleased
 
+### Added
+
+- `agy` (Google Antigravity CLI) is a supported engine id, with partial scope.
+  Detection finds it on `PATH` in a trusted directory and lists it as installed
+  with its login **not checked**: it is never reported as signed in or signed out,
+  it is never executed during detection (no version probe, no login, model or
+  network call), and it is never recommended or chosen automatically.
+- Onboarding offers `agy` after the verified engines, and `sheeps init --engine
+  agy` (or `SHEEPS_ENGINE=agy`) selects it explicitly. The config records
+  `login_unchecked = true` in its detection summary.
+- `sheeps chat --adapter agy` with no command after `--` starts the `agy` binary
+  in the chat terminal. No permission or mode flag is added. An explicit command
+  still wins, and other adapters keep the `opencode` default.
+- `sheeps init --json` reports an engine with an unchecked login as
+  `"status": "login_not_checked"` and `"login_unchecked": true`.
+- Documentation: [the agy engine note](docs/engines/agy.md) lists what is and is
+  not supported, the official sign-in path and the provenance of the binary.
+
 ## [0.1.0] - 2026-11-29
 
 First tagged release. It is a Linux x86_64 binary built from source in this

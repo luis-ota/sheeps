@@ -67,6 +67,23 @@ impl Fixture {
         }
     }
 
+    /// Installs a fake `agy` that records any execution in a marker file.
+    /// Returns the marker path; it must never appear during `init`.
+    fn install_recording_agy(&self) -> PathBuf {
+        let marker = self.root.join("agy-ran");
+        let path = self.bin.join("agy");
+        let body = format!("#!/bin/sh\n: > '{}'\necho 'agy 9.9.9'\n", marker.display());
+        fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&path, permissions).unwrap();
+        }
+        marker
+    }
+
     fn auth_opencode(&self) {
         let dir = self.data.join("opencode");
         fs::create_dir_all(&dir).unwrap();
@@ -193,6 +210,116 @@ fn assert_read_only_bento(config: &toml::Value) {
     assert_eq!(bento["policy"]["shell"].as_bool(), Some(false));
     assert_eq!(bento["policy"]["raw_hc"].as_bool(), Some(false));
     assert_eq!(bento["policy"]["max_open_proposals"].as_integer(), Some(3));
+}
+
+#[test]
+fn agy_is_used_only_when_named_and_its_login_stays_unchecked() {
+    let fixture = Fixture::new("agy-named");
+    let marker = fixture.install_recording_agy();
+
+    let output = fixture.run(&["--engine", "agy", "--json"], &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {} stderr: {}",
+        stdout(&output),
+        stderr(&output)
+    );
+
+    let agy = detected_engine(&json_steps(&output), "agy").clone();
+    assert_eq!(agy["status"], "login_not_checked", "{agy}");
+    assert_eq!(agy["login_unchecked"], true, "{agy}");
+    assert!(
+        agy["version"].is_null(),
+        "agy is never version-probed: {agy}"
+    );
+
+    let config = read_config(&fixture);
+    assert_eq!(config["engine"]["default"].as_str(), Some("agy"));
+    assert_eq!(config["bento"]["engine"].as_str(), Some("agy"));
+    assert_eq!(
+        config["engine"]["detection"]["chosen"].as_str(),
+        Some("agy")
+    );
+    assert_eq!(
+        config["engine"]["detection"]["authenticated"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        config["engine"]["detection"]["login_unchecked"].as_bool(),
+        Some(true)
+    );
+    assert!(!marker.exists(), "init must never execute agy");
+}
+
+/// Every stdout line as json, in order.
+fn json_steps(output: &Output) -> Vec<serde_json::Value> {
+    stdout(output)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("not json: {error}; line: {line}"))
+        })
+        .collect()
+}
+
+/// The engine entry for `id` inside the `detect` step.
+fn detected_engine<'a>(steps: &'a [serde_json::Value], id: &str) -> &'a serde_json::Value {
+    let detect = steps
+        .iter()
+        .find(|step| step["step"] == "detect")
+        .expect("a detect step is printed");
+    detect["engines"]
+        .as_array()
+        .expect("detect lists engines")
+        .iter()
+        .find(|engine| engine["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is listed by detect"))
+}
+
+#[test]
+fn agy_alone_is_never_chosen_without_an_explicit_engine() {
+    let fixture = Fixture::new("agy-implicit");
+    let marker = fixture.install_recording_agy();
+
+    let output = fixture.run(&["--no-input", "--json"], &[]);
+    assert_ne!(output.status.code(), Some(0), "stdout: {}", stdout(&output));
+
+    let steps = json_steps(&output);
+    let detect = steps
+        .iter()
+        .find(|step| step["step"] == "detect")
+        .expect("a detect step is printed");
+    assert_eq!(detect["state"], "waiting_input");
+
+    // agy is detected, but its login is unknown: never "needs login" or signed in.
+    let agy = detected_engine(&steps, "agy");
+    assert_eq!(agy["installed"], true);
+    assert_eq!(agy["authenticated"], false);
+    assert_eq!(agy["login_unchecked"], true);
+    assert_eq!(agy["status"], "login_not_checked");
+    assert!(
+        agy["version"].is_null(),
+        "agy is never version-probed: {agy}"
+    );
+    assert_eq!(agy["candidate"], false);
+
+    // The run stops on the real reason, not on an unrelated failure.
+    let done = steps.last().expect("a final step is printed");
+    assert_eq!(done["step"], "done");
+    assert_eq!(done["state"], "waiting_input");
+    let reason = done["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("no authenticated engine found"),
+        "reason: {reason}"
+    );
+
+    assert!(
+        !fixture.config_path().exists(),
+        "nothing is written without an explicit choice"
+    );
+    assert!(!marker.exists(), "init must never execute agy");
 }
 
 #[test]

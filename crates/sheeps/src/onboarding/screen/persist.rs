@@ -348,6 +348,11 @@ fn validate_against_environment(
         let score = report
             .engine(id)
             .ok_or_else(|| format!("engine `{id}` disappeared from the scan"))?;
+        if score.evidence.login_unchecked {
+            // Installed, with a login only the engine's own CLI can confirm.
+            // The person chose it on the screen, so it is accepted as unchecked.
+            return Ok(());
+        }
         if !score.evidence.authenticated || !score.candidate {
             return Err(format!("engine `{id}` is not authenticated and ready"));
         }
@@ -482,6 +487,7 @@ impl Context {
             source,
             chosen: engine.to_owned(),
             authenticated: chosen.evidence.authenticated,
+            login_unchecked: chosen.evidence.login_unchecked,
             sessions_7d: chosen.evidence.sessions_7d,
             sessions_30d: chosen.evidence.sessions_30d,
             last_session: chosen.evidence.last_session,
@@ -561,14 +567,22 @@ pub(crate) fn missing_lines(report: &DetectionReport) -> Vec<String> {
         .collect()
 }
 
-/// Exact login lines for engines that are installed but not authenticated.
+/// Exact login lines. Installed engines without a credential read
+/// `needs login: <id> - <hint>`; engines whose login sheeps cannot check read
+/// `login not checked: <id> - <hint>`, so an unknown login is never shown as
+/// a signed-out one.
 pub(crate) fn login_lines(report: &DetectionReport) -> Vec<String> {
-    report
+    let needs = report
         .needs_login()
-        .iter()
+        .into_iter()
         .filter_map(|engine| engine_spec(engine.id()))
-        .map(|spec| format!("{} - {}", spec.id, spec.login_hint))
-        .collect()
+        .map(|spec| format!("needs login: {} - {}", spec.id, spec.login_hint));
+    let unchecked = report
+        .manual_login()
+        .into_iter()
+        .filter_map(|engine| engine_spec(engine.id()))
+        .map(|spec| format!("login not checked: {} - {}", spec.id, spec.login_hint));
+    needs.chain(unchecked).collect()
 }
 
 pub(crate) fn now() -> Timestamp {
