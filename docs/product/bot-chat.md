@@ -310,10 +310,22 @@ sheeps bots archive mimosa # by name or id; nothing is deleted, pins are kept
 ```
 
 - Names follow the chat's `--bot` rule, matched exactly: no empty name, at most
-  200 bytes, no spaces at either end. Internal spaces and unicode are fine.
-  Refused on top of that: any control, zero-width or bidi format character (the
-  terminal would show two names as the same text), and a name that parses as a
-  bot id in either letter case (so an id always means that bot).
+  200 bytes, no spaces at either end. Internal spaces are fine.
+  Refused on top of that, in this order:
+  - any control, zero-width or bidi format character (the terminal would show
+    two names as the same text), and any whitespace other than the ASCII space,
+    such as U+2028, U+2029 or a no-break space;
+  - a name that parses as a bot id in either letter case (so an id always means
+    that bot);
+  - a name that mixes scripts. Each name uses one script of Latin, Greek or
+    Cyrillic, plus the common characters: digits, space, `-`, `_` and `.`. A
+    Cyrillic `а` in a Latin word is refused as a lookalike. Latin accents
+    (`canela`, `pudim`, `ñandú`) and names written only in Cyrillic or Greek
+    are accepted.
+  - a character outside that set, such as another script (Han, Arabic) or
+    punctuation like `!` or an emoji. This is a deliberate limit for now: it
+    keeps the check small and explainable, and a wider script set can be added
+    with its own tests.
 - A name held by an active bot is refused. A name held by an archived bot is also
   refused: archived names stay taken, since there is no rename or delete yet.
 - Archiving keeps every pin already made. A new session with an archived name is

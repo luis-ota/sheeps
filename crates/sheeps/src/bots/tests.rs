@@ -88,6 +88,17 @@ fn invalid_names_are_refused_before_anything_is_written() {
         ("mi\tmosa", NameError::Invisible),
         ("mi\0mosa", NameError::Invisible),
         ("mi\u{7}mosa", NameError::Invisible),
+        // separators and non-ASCII spaces: one name, two looks
+        ("mi\u{2028}mosa", NameError::Whitespace),
+        ("mi\u{2029}mosa", NameError::Whitespace),
+        ("mi\u{a0}mosa", NameError::Whitespace),
+        ("\u{2028}mimosa", NameError::Whitespace),
+        // a Cyrillic 'а' (U+0430) inside a Latin word looks like "mimosa"
+        ("mimos\u{430}", NameError::MixedScripts),
+        ("mimosa\u{3b1}", NameError::MixedScripts),
+        ("mimosa!", NameError::UnsupportedScript),
+        ("羊 mimosa", NameError::UnsupportedScript),
+        ("mimosa\u{1f642}", NameError::UnsupportedScript),
         // zero-width and bidi format characters render two names as one
         ("mi\u{200b}mosa", NameError::Invisible),
         ("\u{feff}mimosa", NameError::Invisible),
@@ -122,6 +133,34 @@ fn name_length_follows_the_chat_bound_in_bytes() {
 fn internal_spaces_and_unicode_are_allowed() {
     assert_eq!(validate_name("sheep one"), Ok(()));
     assert_eq!(validate_name("ovelha ñandú"), Ok(()));
+}
+
+#[test]
+fn one_script_per_name_with_common_characters_is_allowed() {
+    for name in [
+        "mimosa",
+        "canela",
+        "pudim",
+        "Ångström",
+        "ovelha ñandú",
+        "sheep-1.0_a",
+        "bot 2",
+        "мимоза",
+        "мимоза пудинг",
+        "μιμόζα",
+        "ΜΙΜΟΖΑ",
+        "e\u{301}clair",
+    ] {
+        assert_eq!(validate_name(name), Ok(()), "{name:?} should be accepted");
+    }
+}
+
+#[test]
+fn a_mark_without_a_letter_before_it_is_refused() {
+    assert_eq!(
+        validate_name("\u{301}mimosa"),
+        Err(NameError::UnsupportedScript)
+    );
 }
 
 #[test]
