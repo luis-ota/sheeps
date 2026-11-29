@@ -326,6 +326,23 @@ sheeps bots archive mimosa # by name or id; nothing is deleted, pins are kept
     punctuation like `!` or an emoji. This is a deliberate limit for now: it
     keeps the check small and explainable, and a wider script set can be added
     with its own tests.
+  - a name that is not in Unicode NFC, such as `e` + U+0301 for `é`: the
+    composed form is the name. A name that changes under NFKC is refused too:
+    fullwidth letters, ordinal indicators (`ª`), long s (`ſ`), digraphs and
+    mathematical letters all have a plainer form.
+  - a combining mark that does not follow a letter (at the start, or after a
+    digit, space or dot), more than two marks on one letter, and the overlay
+    marks U+0334 to U+0338, which draw a stroke that imitates another letter
+    (`o` with U+0338 reads as `ø`). U+034F, the combining grapheme joiner, is
+    refused as an unsupported character.
+
+Residual risk, accepted for v0.1.0. The script rule stops mixed-script
+lookalikes, but not a name written entirely in one allowed script that imitates
+a common word of that script: Cyrillic `ѕеа` for Latin `sea`, or a dotless `ı`
+inside a Latin word. The check does not compare skeletons, so it does not see
+them. Opening the script set to others, and comparing UTS #39 skeletons for
+confusables, is planned for v0.2; it needs its own tests and a list of the
+confusable pairs it blocks.
 - A name held by an active bot is refused. A name held by an archived bot is also
   refused: archived names stay taken, since there is no rename or delete yet.
 - Archiving keeps every pin already made. A new session with an archived name is

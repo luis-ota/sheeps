@@ -149,7 +149,8 @@ fn one_script_per_name_with_common_characters_is_allowed() {
         "мимоза пудинг",
         "μιμόζα",
         "ΜΙΜΟΖΑ",
-        "e\u{301}clair",
+        "\u{e9}clair",
+        "x\u{301}\u{302}",
     ] {
         assert_eq!(validate_name(name), Ok(()), "{name:?} should be accepted");
     }
@@ -158,8 +159,56 @@ fn one_script_per_name_with_common_characters_is_allowed() {
 #[test]
 fn a_mark_without_a_letter_before_it_is_refused() {
     assert_eq!(
-        validate_name("\u{301}mimosa"),
+        validate_name("\u{323}mimosa"),
+        Err(NameError::MisplacedMark)
+    );
+    // Marks after a digit, a space or a dot have no letter to attach to.
+    assert_eq!(validate_name("ab 1\u{323}"), Err(NameError::MisplacedMark));
+    assert_eq!(validate_name("mi.\u{323}"), Err(NameError::MisplacedMark));
+    assert_eq!(validate_name("ab \u{323}"), Err(NameError::MisplacedMark));
+}
+
+#[test]
+fn decomposed_accents_are_refused_and_the_composed_form_is_accepted() {
+    // "éclair" typed with e + U+0301 is not NFC: the composed form is the name.
+    assert_eq!(validate_name("e\u{301}clair"), Err(NameError::NotNfc));
+    assert_eq!(validate_name("\u{e9}clair"), Ok(()));
+}
+
+#[test]
+fn normalization_changes_are_refused() {
+    for (name, expected) in [
+        ("\u{ff4d}imosa", NameError::NotNfkc),  // fullwidth m
+        ("\u{1d426}imosa", NameError::NotNfkc), // mathematical bold m
+        ("\u{aa}mimosa", NameError::NotNfkc),   // feminine ordinal indicator
+        ("mi\u{17f}osa", NameError::NotNfkc),   // long s
+        ("\u{1c6}ovelha", NameError::NotNfkc),  // latin small letter dz with caron
+    ] {
+        assert_eq!(validate_name(name), Err(expected), "{name:?}");
+    }
+}
+
+#[test]
+fn combining_joiner_is_refused_as_an_unsupported_character() {
+    assert_eq!(
+        validate_name("a\u{34f}b"),
         Err(NameError::UnsupportedScript)
+    );
+}
+
+#[test]
+fn overlay_marks_are_refused_even_after_a_letter() {
+    // o + long solidus overlay reads as ø.
+    assert_eq!(validate_name("o\u{338}"), Err(NameError::OverlayMark));
+    assert_eq!(validate_name("mi\u{335}mosa"), Err(NameError::OverlayMark));
+}
+
+#[test]
+fn at_most_two_marks_stack_on_one_letter() {
+    assert_eq!(validate_name("x\u{301}\u{302}"), Ok(()));
+    assert_eq!(
+        validate_name("x\u{301}\u{302}\u{303}"),
+        Err(NameError::StackedMarks)
     );
 }
 

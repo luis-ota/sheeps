@@ -17,6 +17,7 @@ use sheeps_core::time::Timestamp;
 use sheeps_store::model::{BotRecord, NewBot};
 use sheeps_store::{Store, StoreError};
 use ulid::Ulid;
+use unicode_normalization::UnicodeNormalization;
 
 /// Longest accepted name, in bytes: the bound the chat applies to `--bot`.
 pub const MAX_NAME_BYTES: usize = 200;
@@ -41,6 +42,17 @@ pub enum NameError {
     /// Letters from two of Latin, Greek and Cyrillic in one name, such as a
     /// Cyrillic `а` inside a Latin word: the homoglyph case.
     MixedScripts,
+    /// Not in Unicode NFC: a decomposed accent such as `e` + U+0301.
+    NotNfc,
+    /// Changes under NFKC: fullwidth, ordinal, long s, digraph, math letters.
+    NotNfkc,
+    /// A combining mark that does not follow a letter (start, digit, space, dot).
+    MisplacedMark,
+    /// More than two combining marks on one letter.
+    StackedMarks,
+    /// An overlay mark (U+0334 to U+0338), which draws a stroke over a letter to
+    /// imitate another one, such as `o` with a solidus that reads as `ø`.
+    OverlayMark,
 }
 
 impl fmt::Display for NameError {
@@ -62,6 +74,20 @@ impl fmt::Display for NameError {
             Self::MixedScripts => write!(
                 formatter,
                 "name mixes latin, greek and cyrillic letters in one word"
+            ),
+            Self::NotNfc => write!(
+                formatter,
+                "name is not in unicode nfc form; use precomposed letters, not a letter plus accent"
+            ),
+            Self::NotNfkc => write!(
+                formatter,
+                "name changes under nfkc (fullwidth, ordinal, math or compatibility letters)"
+            ),
+            Self::MisplacedMark => write!(formatter, "combining mark does not follow a letter"),
+            Self::StackedMarks => write!(formatter, "more than two combining marks on one letter"),
+            Self::OverlayMark => write!(
+                formatter,
+                "name uses an overlay combining mark, which can imitate another letter"
             ),
         }
     }
@@ -90,6 +116,13 @@ pub fn validate_name(name: &str) -> Result<(), NameError> {
     }
     if looks_like_id(name) {
         return Err(NameError::LooksLikeId);
+    }
+    // Compare with the normalized text: a name that changes is not the name typed.
+    if !name.chars().nfc().eq(name.chars()) {
+        return Err(NameError::NotNfc);
+    }
+    if !name.chars().nfkc().eq(name.chars()) {
+        return Err(NameError::NotNfkc);
     }
     check_scripts(name)
 }
@@ -137,23 +170,43 @@ fn is_common(ch: char) -> bool {
     ch.is_ascii_digit() || matches!(ch, ' ' | '-' | '_' | '.')
 }
 
-/// Combining marks that attach to the letter before them. They are allowed
-/// only after a letter, and do not change its script.
+/// Most combining marks that may stack on one letter.
+const MAX_MARKS_PER_LETTER: usize = 2;
+
+/// Combining marks, which attach to the letter before them. U+034F (combining
+/// grapheme joiner) is excluded: it joins letters without being visible.
 fn is_mark(ch: char) -> bool {
-    matches!(u32::from(ch), 0x300..=0x36F | 0x483..=0x489)
+    matches!(u32::from(ch), 0x300..=0x34E | 0x350..=0x36F | 0x483..=0x489)
+}
+
+/// Overlay marks draw a stroke across the letter.
+fn is_overlay(ch: char) -> bool {
+    matches!(u32::from(ch), 0x334..=0x338)
 }
 
 /// Requires one script among Latin, Greek and Cyrillic, plus common characters.
+/// A combining mark must follow a letter or another mark of that letter, and at
+/// most `MAX_MARKS_PER_LETTER` may stack on it.
 fn check_scripts(name: &str) -> Result<(), NameError> {
     let mut script: Option<Script> = None;
+    // Marks on the last letter; `None` when the previous character is not a letter.
+    let mut marks: Option<usize> = None;
     for ch in name.chars() {
-        if is_common(ch) {
+        if is_mark(ch) {
+            if is_overlay(ch) {
+                return Err(NameError::OverlayMark);
+            }
+            marks = match marks {
+                None => return Err(NameError::MisplacedMark),
+                Some(count) if count >= MAX_MARKS_PER_LETTER => {
+                    return Err(NameError::StackedMarks);
+                }
+                Some(count) => Some(count + 1),
+            };
             continue;
         }
-        if is_mark(ch) {
-            if script.is_none() {
-                return Err(NameError::UnsupportedScript);
-            }
+        if is_common(ch) {
+            marks = None;
             continue;
         }
         let Some(found) = script_of(ch) else {
@@ -164,6 +217,7 @@ fn check_scripts(name: &str) -> Result<(), NameError> {
             Some(first) if first != found => return Err(NameError::MixedScripts),
             Some(_) => {}
         }
+        marks = Some(0);
     }
     Ok(())
 }
