@@ -198,6 +198,7 @@ fn run_inner(options: &InitOptions) -> Result<u8, InitError> {
         source,
         chosen: chosen_id.clone(),
         authenticated: chosen.evidence.authenticated,
+        login_unchecked: chosen.evidence.login_unchecked,
         sessions_7d: chosen.evidence.sessions_7d,
         sessions_30d: chosen.evidence.sessions_30d,
         last_session: chosen.evidence.last_session,
@@ -371,6 +372,11 @@ fn validate_forced(report: &DetectionReport, id: &str) -> Result<(), InitError> 
             supported_list()
         )));
     }
+    if engine.evidence.login_unchecked {
+        // Named explicitly by the person: the login is confirmed in the
+        // engine's own CLI, and sheeps never runs it during detection.
+        return Ok(());
+    }
     if !engine.evidence.authenticated {
         return Err(InitError::Waiting(format!(
             "engine `{id}` needs login before sheeps init can use it"
@@ -470,7 +476,7 @@ fn confirm_engine(
                     let _ = writeln!(writer, "engine `{id}` is not installed");
                     continue;
                 }
-                if !engine.evidence.authenticated {
+                if !engine.evidence.authenticated && !engine.evidence.login_unchecked {
                     let _ = writeln!(writer, "engine `{id}` needs login");
                     continue;
                 }
@@ -547,6 +553,14 @@ fn print_detection(report: &DetectionReport) {
             println!("no authenticated engine found");
             for engine in report.needs_login() {
                 println!("  {} - needs login", engine.id());
+            }
+            for engine in report.manual_login() {
+                if let Some(spec) = engine_spec(engine.id()) {
+                    println!(
+                        "  {} - login not checked: {} (then pass --engine {})",
+                        spec.id, spec.login_hint, spec.id
+                    );
+                }
             }
         }
         DetectionState::Single => {
@@ -681,8 +695,11 @@ fn json_engine(engine: &EngineScore) -> Value {
         "id": engine.id(),
         "installed": engine.evidence.installed,
         "authenticated": engine.evidence.authenticated,
+        "login_unchecked": engine.evidence.login_unchecked,
         "status": if engine.evidence.authenticated {
             "authenticated"
+        } else if engine.evidence.login_unchecked {
+            "login_not_checked"
         } else if engine.evidence.installed {
             "needs_login"
         } else {

@@ -12,7 +12,7 @@ use sheeps_core::onboarding::{DetectionSource, DetectionState, OnboardingState};
 use sheeps_core::proposal::{SetupProposal, hint as adjustment_hint, parse_adjustment};
 
 use super::chat::{self, Message};
-use super::model::{Detail, Picker, PickerKind, Screen, SheepPhase, Stage, authenticated_ids};
+use super::model::{Detail, Picker, PickerKind, Screen, SheepPhase, Stage, selectable_ids};
 use super::persist::{Confirmation, Draft, login_lines, missing_lines};
 
 impl Screen {
@@ -43,7 +43,7 @@ impl Screen {
     pub(super) fn refresh_environment(&mut self) {
         self.report = super::super::detect::detect(&self.ctx.env, false);
         self.catalogs = super::super::catalog::discover(&self.ctx.env, &self.ctx.workspace_path);
-        self.cli_ids = authenticated_ids(&self.report);
+        self.cli_ids = selectable_ids(&self.report);
         if let Ok(facts) = super::super::project::scan(&self.ctx.workspace_path) {
             self.facts = Some(facts);
         }
@@ -698,9 +698,7 @@ impl Screen {
                     .join(" · ")
             ));
         }
-        for line in login_lines(&self.report) {
-            lines.push(format!("needs login: {line}"));
-        }
+        lines.extend(login_lines(&self.report));
         self.open_detail(Detail {
             title: "why these clis".to_owned(),
             lines,

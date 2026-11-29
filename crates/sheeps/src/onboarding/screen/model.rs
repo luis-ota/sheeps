@@ -432,7 +432,7 @@ impl Screen {
             .facts
             .clone()
             .or_else(|| super::super::project::scan(&ctx.workspace_path).ok());
-        let cli_ids = authenticated_ids(&report);
+        let cli_ids = selectable_ids(&report);
         let engine = ctx
             .existing
             .as_ref()
@@ -766,7 +766,13 @@ impl Screen {
         } else {
             String::new()
         };
-        format!("authenticated · {share}{confidence}")
+        // An unchecked login is never shown as an authenticated one.
+        let login = if engine.evidence.login_unchecked {
+            "login not checked"
+        } else {
+            "authenticated"
+        };
+        format!("{login} · {share}{confidence}")
     }
 }
 
@@ -912,13 +918,21 @@ impl Screen {
     }
 }
 
-pub(super) fn authenticated_ids(report: &DetectionReport) -> Vec<String> {
-    report
+/// Ids the person can pick on the CLI screen. Verified engines come first, so
+/// the default pick is a verified one when there is one. Engines whose login
+/// is unchecked (see `LoginCheck::Manual`) follow; the person still has to
+/// choose them explicitly.
+pub(super) fn selectable_ids(report: &DetectionReport) -> Vec<String> {
+    let verified = report
         .engines
         .iter()
         .filter(|engine| engine.evidence.authenticated && engine.candidate)
-        .map(|engine| engine.id().to_owned())
-        .collect()
+        .map(|engine| engine.id().to_owned());
+    let unchecked = report
+        .manual_login()
+        .into_iter()
+        .map(|engine| engine.id().to_owned());
+    verified.chain(unchecked).collect()
 }
 
 #[cfg(test)]
@@ -955,7 +969,7 @@ pub(crate) fn test_screen(stage: Stage) -> Screen {
         })
         .collect::<Vec<_>>();
     screen.report = assess(&evidence, now, 10);
-    screen.cli_ids = authenticated_ids(&screen.report);
+    screen.cli_ids = selectable_ids(&screen.report);
     screen.engine = Some("opencode".to_owned());
     let mut opencode = EngineModels::new("opencode");
     opencode.configure(Some("provider/model".to_owned()));

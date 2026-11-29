@@ -136,11 +136,7 @@ async fn main() -> ExitCode {
                     }
                 },
             };
-            let command = if command.is_empty() {
-                vec!["opencode".to_owned()]
-            } else {
-                command
-            };
+            let command = chat::default_command(&adapter, command);
             let action_policy = match action_policy
                 .as_deref()
                 .map(chat::ActionPolicy::load)

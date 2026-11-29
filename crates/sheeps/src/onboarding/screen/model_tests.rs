@@ -43,7 +43,7 @@ fn screen(auth: &[&str]) -> Screen {
     let ctx = Context::synthetic(dir, None, Draft::default());
     let mut screen = Screen::new(ctx, false, true);
     screen.report = report(auth);
-    screen.cli_ids = authenticated_ids(&screen.report);
+    screen.cli_ids = selectable_ids(&screen.report);
     for id in &screen.cli_ids {
         let mut models = EngineModels::new(id);
         models.configure(Some(format!("{id}/real-model")));
@@ -457,4 +457,38 @@ fn only_the_text_stages_have_a_composer() {
     ] {
         assert!(!stage.has_composer(), "{stage:?} must not draw a composer");
     }
+}
+
+#[test]
+fn unchecked_login_is_selectable_only_after_verified_engines() {
+    let mut agy = EngineEvidence::new("agy");
+    agy.version = None;
+    agy.login_unchecked = true;
+    let mut claude = EngineEvidence::new("claude");
+    claude.authenticated = true;
+
+    let report = assess(&[agy, claude], now(), 0);
+    assert_eq!(selectable_ids(&report), vec!["claude", "agy"]);
+
+    let lines = super::super::persist::login_lines(&report);
+    let expected = "login not checked: agy - ";
+    assert!(
+        lines.iter().any(|line| line.starts_with(expected)),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|line| line.contains("needs login: agy")));
+}
+
+#[test]
+fn unchecked_login_alone_is_offered_but_never_preselected_as_verified() {
+    let mut agy = EngineEvidence::new("agy");
+    agy.version = None;
+    agy.login_unchecked = true;
+
+    let report = assess(&[agy], now(), 0);
+    assert_eq!(selectable_ids(&report), vec!["agy"]);
+    assert_eq!(
+        report.state,
+        sheeps_core::onboarding::DetectionState::WaitingInput
+    );
 }

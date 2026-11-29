@@ -60,6 +60,18 @@ impl fmt::Display for OnboardingState {
     }
 }
 
+/// How onboarding learns whether an engine is signed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCheck {
+    /// A credential file or variable is read locally: no network call and no
+    /// execution of the engine binary.
+    Local,
+    /// No safe local probe exists. The person confirms the login inside the
+    /// engine's own CLI. Such an engine is never executed during detection,
+    /// so its version is never probed and it is never ranked as verified.
+    Manual,
+}
+
 /// Engines the `f0` onboarding knows how to look for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineSpec {
@@ -71,39 +83,53 @@ pub struct EngineSpec {
     pub install_hint: &'static str,
     /// Exact command the human runs to authenticate the engine.
     pub login_hint: &'static str,
+    /// How the login is checked; see [`LoginCheck`].
+    pub login_check: LoginCheck,
 }
 
 /// Fixed supported order, alphabetical. Used as the final tie-break.
 pub const SUPPORTED_ENGINES: &[EngineSpec] = &[
     EngineSpec {
+        id: "agy",
+        binary: "agy",
+        install_hint: "install the antigravity cli (agy) and add it to path",
+        login_hint: "run agy and finish its sign-in there; sheeps cannot check it",
+        login_check: LoginCheck::Manual,
+    },
+    EngineSpec {
         id: "aider",
         binary: "aider",
         install_hint: "install the aider cli and add it to path",
         login_hint: "aider --api-key <key>",
+        login_check: LoginCheck::Local,
     },
     EngineSpec {
         id: "claude",
         binary: "claude",
         install_hint: "install the claude cli and add it to path",
         login_hint: "claude login",
+        login_check: LoginCheck::Local,
     },
     EngineSpec {
         id: "codex",
         binary: "codex",
         install_hint: "install the codex cli and add it to path",
         login_hint: "codex login",
+        login_check: LoginCheck::Local,
     },
     EngineSpec {
         id: "gemini",
         binary: "gemini",
         install_hint: "install the gemini cli and add it to path",
         login_hint: "gemini login",
+        login_check: LoginCheck::Local,
     },
     EngineSpec {
         id: "opencode",
         binary: "opencode",
         install_hint: "install the opencode cli and add it to path",
         login_hint: "opencode auth login",
+        login_check: LoginCheck::Local,
     },
 ];
 
@@ -157,6 +183,11 @@ pub struct EngineEvidence {
     pub version: Option<String>,
     /// A local credential was found without a network call.
     pub authenticated: bool,
+    /// The binary is installed but its login cannot be checked locally (see
+    /// [`LoginCheck::Manual`]). This is "unknown", not "signed out": the
+    /// person confirms the login in the engine's own CLI.
+    #[serde(default)]
+    pub login_unchecked: bool,
     /// Metadata files changed in the last 7 days.
     pub sessions_7d: u32,
     /// Metadata files changed in the last 30 days.
@@ -177,6 +208,7 @@ impl EngineEvidence {
             installed: true,
             version: Some("unknown".to_owned()),
             authenticated: false,
+            login_unchecked: false,
             sessions_7d: 0,
             sessions_30d: 0,
             last_session: None,
@@ -357,6 +389,8 @@ impl EngineScore {
     pub fn summary_line(&self, now: Timestamp) -> String {
         let auth = if self.evidence.authenticated {
             "authenticated"
+        } else if self.evidence.login_unchecked {
+            "login not checked"
         } else if self.evidence.installed {
             "needs login"
         } else {
@@ -410,11 +444,26 @@ impl DetectionReport {
         self.recommendation.as_ref().map(EngineScore::id)
     }
 
-    /// Engines that are installed but have no local credential.
+    /// Engines that are installed but have no local credential. Engines whose
+    /// login is unchecked are not listed here: they are not known to be signed
+    /// out, see [`DetectionReport::manual_login`].
     pub fn needs_login(&self) -> Vec<&EngineScore> {
         self.engines
             .iter()
-            .filter(|engine| engine.evidence.installed && !engine.evidence.authenticated)
+            .filter(|engine| {
+                engine.evidence.installed
+                    && !engine.evidence.authenticated
+                    && !engine.evidence.login_unchecked
+            })
+            .collect()
+    }
+
+    /// Installed engines whose login the person must confirm in the engine's
+    /// own CLI, because sheeps has no safe local check for them.
+    pub fn manual_login(&self) -> Vec<&EngineScore> {
+        self.engines
+            .iter()
+            .filter(|engine| engine.evidence.installed && engine.evidence.login_unchecked)
             .collect()
     }
 
@@ -909,5 +958,78 @@ mod tests {
             assert!(spec.login_hint.chars().all(|ch| !ch.is_uppercase()));
             assert!(is_supported_engine(spec.id));
         }
+    }
+}
+
+#[cfg(test)]
+mod manual_login_tests {
+    use super::*;
+
+    fn now() -> Timestamp {
+        Timestamp::from_millis(1_000_000_000)
+    }
+
+    /// Installed, login unknown, no version answer: what detection reports for agy.
+    fn unchecked(id: &str) -> EngineEvidence {
+        let mut item = EngineEvidence::new(id);
+        item.version = None;
+        item.login_unchecked = true;
+        item
+    }
+
+    fn verified(id: &str) -> EngineEvidence {
+        let mut item = EngineEvidence::new(id);
+        item.authenticated = true;
+        item
+    }
+
+    #[test]
+    fn agy_is_the_only_manual_login_engine() {
+        let manual: Vec<&str> = SUPPORTED_ENGINES
+            .iter()
+            .filter(|spec| spec.login_check == LoginCheck::Manual)
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(manual, vec!["agy"]);
+        assert_eq!(engine_spec("agy").map(|spec| spec.binary), Some("agy"));
+        assert!(is_supported_engine("agy"));
+        assert!(supported_engine_ids().contains(&"agy"));
+    }
+
+    #[test]
+    fn unchecked_login_is_neither_signed_in_nor_signed_out() {
+        let report = assess(&[unchecked("agy")], now(), 0);
+        let agy = report.engine("agy").expect("agy is scored");
+        assert!(!agy.evidence.authenticated);
+        assert!(!agy.candidate, "no version answer, so never ranked");
+        assert!(
+            report.needs_login().is_empty(),
+            "not reported as signed out"
+        );
+        assert_eq!(report.manual_login().len(), 1);
+        let line = agy.summary_line(now());
+        assert!(line.contains("login not checked"), "{line}");
+        assert!(!line.contains("needs login"), "{line}");
+    }
+
+    #[test]
+    fn unchecked_login_never_becomes_the_recommendation() {
+        let alone = assess(&[unchecked("agy")], now(), 0);
+        assert_eq!(alone.state, DetectionState::WaitingInput);
+        assert!(alone.recommendation.is_none());
+
+        let mixed = assess(&[unchecked("agy"), verified("claude")], now(), 0);
+        assert_eq!(mixed.recommended_id(), Some("claude"));
+        assert!(mixed.runner_up.is_none());
+    }
+
+    #[test]
+    fn engine_that_is_not_installed_is_not_a_manual_login() {
+        let mut missing = unchecked("agy");
+        missing.installed = false;
+        missing.login_unchecked = false;
+        let report = assess(&[missing], now(), 0);
+        assert!(report.manual_login().is_empty());
+        assert_eq!(report.state, DetectionState::Blocked);
     }
 }

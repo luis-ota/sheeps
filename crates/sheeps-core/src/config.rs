@@ -81,6 +81,10 @@ pub struct DetectionSummary {
     pub chosen: String,
     /// Credential was present at detection time.
     pub authenticated: bool,
+    /// The login was not checked by sheeps and is confirmed by the person in
+    /// the engine's own CLI. Absent in configs written before this field.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub login_unchecked: bool,
     /// Session artifacts changed in the last 7 days.
     pub sessions_7d: u32,
     /// Session artifacts changed in the last 30 days.
@@ -307,6 +311,10 @@ impl SheepsConfig {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn default_schema_version() -> u32 {
     1
 }
@@ -426,6 +434,47 @@ mod tests {
                 .unwrap()
                 .contains("none")
         );
+    }
+
+    #[test]
+    fn unchecked_login_roundtrips_and_older_configs_still_parse() {
+        let detection = DetectionSummary {
+            score: 0,
+            confidence: Confidence::Low,
+            margin: 0,
+            source: DetectionSource::Flag,
+            chosen: "agy".to_owned(),
+            authenticated: false,
+            login_unchecked: true,
+            sessions_7d: 0,
+            sessions_30d: 0,
+            last_session: None,
+            signals: Vec::new(),
+            elapsed_ms: 1,
+            detected_at: crate::time::Timestamp::from_millis(1),
+        };
+        let mut cfg = SheepsConfig {
+            engine: EngineConfig {
+                default: Some("agy".to_owned()),
+                detection: Some(detection),
+            },
+            ..SheepsConfig::default()
+        };
+
+        let encoded = toml::to_string_pretty(&cfg).expect("config serializes");
+        assert!(encoded.contains("login_unchecked = true"), "{encoded}");
+        let decoded = SheepsConfig::parse_toml(&encoded).expect("config parses");
+        assert_eq!(decoded, cfg);
+
+        // A config written before the field existed reads as "not unchecked".
+        let legacy = encoded.replace("login_unchecked = true\n", "");
+        let legacy_cfg = SheepsConfig::parse_toml(&legacy).expect("legacy config parses");
+        assert!(!legacy_cfg.engine.detection.unwrap().login_unchecked);
+
+        // A verified login never writes the key.
+        cfg.engine.detection.as_mut().unwrap().login_unchecked = false;
+        let verified = toml::to_string_pretty(&cfg).expect("config serializes");
+        assert!(!verified.contains("login_unchecked"), "{verified}");
     }
 
     #[test]

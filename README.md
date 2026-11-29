@@ -137,6 +137,21 @@ See [the implementation contract](docs/architecture/account-routing-implementati
 for commands, persistence, security boundaries, and qualification gates. This
 slice does not claim cross-account native session portability.
 
+## Engines
+
+`sheeps` runs a sheep on a local engine CLI. `agy` (Google Antigravity CLI) is
+supported as an engine, with a partial scope: onboarding finds it and you choose
+it explicitly, and `sheeps chat --adapter agy` starts it. sheeps never signs in to
+it, never checks its login and never passes permission flags. Use the official
+`agy` CLI to sign in. See [the agy engine note](docs/engines/agy.md) for what is
+and is not supported, and for its provenance.
+
+```sh
+sheeps init --engine agy --json
+sheeps bots add mimosa
+sheeps chat --bot mimosa --adapter agy
+```
+
 ## Sheep registry
 
 A chat tile and its canvas pulses need a registered sheep. Register one from the

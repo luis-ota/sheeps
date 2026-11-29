@@ -13,7 +13,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sheeps_core::Timestamp;
-use sheeps_core::onboarding::{DetectionReport, EngineEvidence, SUPPORTED_ENGINES, assess};
+use sheeps_core::onboarding::{
+    DetectionReport, EngineEvidence, LoginCheck, SUPPORTED_ENGINES, assess,
+};
 
 const MAX_WALK_ENTRIES: usize = 5_000;
 const MAX_HISTORY_LINES: usize = 20_000;
@@ -148,6 +150,9 @@ pub(crate) fn detect(env: &LocalEnvironment, scan_history: bool) -> DetectionRep
         let binary = find_binary(env, spec.binary);
         let installed = binary.is_some();
         let authenticated = installed && is_authenticated(spec.id, env);
+        // Manual-login engines are listed as installed with an unchecked login.
+        // They are never executed here: no version probe and no login probe.
+        let login_unchecked = installed && spec.login_check == LoginCheck::Manual;
         // An unauthenticated binary is listed but never executed.
         let version = if authenticated {
             binary.as_deref().and_then(probe_version)
@@ -164,6 +169,7 @@ pub(crate) fn detect(env: &LocalEnvironment, scan_history: bool) -> DetectionRep
             installed,
             version,
             authenticated,
+            login_unchecked,
             sessions_7d: sessions.sessions_7d,
             sessions_30d: sessions.sessions_30d,
             last_session: sessions.last.map(timestamp),
@@ -372,6 +378,9 @@ fn is_authenticated(id: &str, env: &LocalEnvironment) -> bool {
                     .as_ref()
                     .is_some_and(|home| aider_config_has_key(&home.join(".aider.conf.yml")))
         }
+        // No safe local credential probe is known for agy, so its login stays
+        // unchecked (`LoginCheck::Manual`) and it is not reported as signed out.
+        "agy" => false,
         _ => false,
     }
 }
@@ -687,6 +696,51 @@ mod tests {
         write_executable(&bin, "#!/bin/sh\necho 'opencode 1.2.3'\n");
         assert!(probe_is_available(&env, "opencode"));
         assert_eq!(probe_version(&bin).as_deref(), Some("opencode 1.2.3"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A fake `agy` that records any execution in `marker` and prints a version.
+    fn write_marked_agy(path: &Path, marker: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let body = format!("#!/bin/sh\n: > '{}'\necho 'agy 9.9.9'\n", marker.display());
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn agy_is_installed_with_an_unchecked_login_and_is_never_executed() {
+        let root = std::env::temp_dir().join(format!("sheeps-agy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let env = test_env(&root);
+        let marker = root.join("agy-ran");
+        write_marked_agy(&env.path_dirs[0].join("agy"), &marker, 0o755);
+
+        let report = detect(&env, false);
+        let agy = report.engine("agy").expect("agy is scored");
+        assert!(agy.evidence.installed);
+        assert!(agy.evidence.login_unchecked);
+        assert!(!agy.evidence.authenticated);
+        assert_eq!(agy.evidence.version, None, "no version probe for agy");
+        assert!(!agy.candidate);
+        assert!(!marker.exists(), "detection must never execute agy");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn untrusted_agy_binary_is_not_detected_and_not_executed() {
+        let root =
+            std::env::temp_dir().join(format!("sheeps-agy-untrusted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let env = test_env(&root);
+        let marker = root.join("agy-ran");
+        // World-writable: the trust check must refuse it before any execution.
+        write_marked_agy(&env.path_dirs[0].join("agy"), &marker, 0o777);
+
+        let report = detect(&env, false);
+        let agy = report.engine("agy").expect("agy is scored");
+        assert!(!agy.evidence.installed);
+        assert!(!agy.evidence.login_unchecked);
+        assert!(!marker.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -190,7 +190,8 @@ pub fn cli_help() -> Vec<String> {
         "the score weighs recent sessions, session volume, recency, authentication and a declared default."
             .to_owned(),
         "high confidence needs score >= 70 and a margin >= 20 over the runner-up.".to_owned(),
-        "any engine that needs login stays behind this list until you authenticate it.".to_owned(),
+        "an engine that needs login is not listed; one whose login sheeps cannot check comes last and is confirmed by you."
+            .to_owned(),
     ]
 }
 
