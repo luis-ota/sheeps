@@ -103,11 +103,39 @@ decided or expired before the poll is skipped. System messages are not traffic a
 produce nothing. Only ids and kinds are read: no message text, command or reason
 reaches the canvas.
 
-**Nothing is emitted in any supported installation today.** A sheep is drawn as a
-tile only when the herd roster has its canonical `BotId`, from a terminal labelled
-`sheeps.bot_id`. No producer in this repository writes that label, so the roster
-has no chat tiles, and the feed has no endpoint to name. The wiring is real and
-tested, but it is dormant until a producer exists.
+**When pulses appear.** Pulses need a registered sheep. A chat session is tied to
+a sheep when its `--bot` name (`sheeps chat --bot`, default `mimosa`) matches an
+active, not archived, row in the `bots` table at the moment the session is opened
+or resumed. The session then pins that bot's canonical `BotId` in
+`chat_sessions.sheep_bot_id` (migration 0014), and the chat terminal is labelled
+`sheeps.bot_id` with the same ULID. The herd roster shows that terminal as a
+tile, and the feed emits the rows in the table above for that pinned session.
+
+**No command in this repository registers bots today.** `bots` rows are written
+only by tests. So no session gets a pin, no chat tile appears, and no pulse is
+drawn in any installation until a producer creates the bot row. That producer is
+the next change; this bridge only works once it exists.
+
+- Name matching is exact and case-sensitive, the same rule as the `UNIQUE`
+  constraint on `bots.name`. `bots.name` is global across the store, not scoped
+  to a flock.
+- A name that matches no active bot pins nothing, emits nothing, and runs as
+  before. No bot is created implicitly.
+- The pin is set once and cannot change: a trigger aborts any update that would
+  change or clear it. Renaming or archiving the bot later does not change the
+  session's identity, so its tile and pulses stay on the same sheep.
+- A session opened before migration 0014 has no pin until it is resumed while its
+  bot exists.
+- A session with no pin emits nothing, even if its name looks like a ULID. A
+  display name is never used as an endpoint.
+- The tile is named by the short form of its ULID. A chat tile has no run, so the
+  canvas cannot attach to it: selecting it shows the notice "open it with
+  `sheeps chat --bot <name>`". The chat itself stays in `sheeps chat`.
+
+**What still emits nothing.** Mentions and handoffs have no writer. Sheep replies
+(`origin = sheep`) and sheep-to-sheep messages (`origin = sheep_to_sheep`) have no
+production path in this repository, so they produce no pulse today. Only the
+human's messages and the sheep's pending gates produce pulses.
 
 ## 6. Interaction
 
@@ -174,17 +202,22 @@ keys and says `paused` while the motion is paused.
   reopening starts from the end; a restore with lower high-water marks restarts
   from its end; messages and gates page independently; an expired gate is
   skipped; content never leaves the store read; an unknown endpoint emits
-  nothing.
-- **Message source: what is not covered.** The roster has no chat tiles today.
-  Chat sessions are named by a free string (`sheeps chat --bot`, default
-  `mimosa`), and no producer in this repository writes the `sheeps.bot_id` label
-  that the canvas uses for tiles. So no message is emitted in any supported
-  installation. The feed does not invent endpoints, and this document does not
-  promise a `--bot <ULID>` path: that path does not exist. Joining the two
-  identities is a producer change, not a reader change. A restore is detected only
-  when its high-water marks are lower; a restore with equal or higher marks is
-  read as continuing traffic. Details and the rejected candidates (herdr events,
-  run approvals, handoffs) are in `docs/architecture/canvas-messages.md`.
+  nothing. The identity path is covered too: a registered name pins its
+  identity, an unknown or archived name pins nothing and creates no bot, a pinned
+  identity survives a rename and an archive, the chat terminal carries
+  `sheeps.bot_id` without becoming a run, and a human message written by the
+  coordinator becomes a foreman-to-tile event.
+- **Message source: what is not covered.** Only sessions whose `--bot` name
+  matches a registered bot have a tile, and the tile is the chat terminal of that
+  session. No command registers bots yet, so no session is pinned in practice.
+  A sheep started with `sheeps chat --bot` for a name that is not registered is
+  not on the canvas, and no pulse names it. Sheep replies and
+  sheep-to-sheep messages have no producer, so no pulse is drawn for them. The
+  canvas does not attach to chat terminals. The feed does not invent endpoints,
+  and it does not accept a `--bot <ULID>` form. A restore is detected only when
+  its high-water marks are lower; a restore with equal or higher marks is read as
+  continuing traffic. Details and the rejected candidates (herdr events, run
+  approvals, handoffs) are in `docs/architecture/canvas-messages.md`.
 - **No mentions or handoffs.** No store path writes them, so no pulse is drawn for
   them. `MessageEvent` has only `gate` as a kind, so chat and gate pulses are not
   told apart beyond the honey colour.

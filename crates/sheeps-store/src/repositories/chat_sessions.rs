@@ -1,6 +1,7 @@
 //! Chat sessions, terminal binding, pause and mirrored draft.
 
 use sheeps_core::chat::{SessionId, TerminalBinding};
+use sheeps_core::ids::BotId;
 use sheeps_core::time::Timestamp;
 
 use super::chat_support::{SESSION_COLUMNS, map_session, ms, parse_session, refresh_session_state};
@@ -52,6 +53,22 @@ impl Store {
         refresh_session_state(&transaction, new.id, new.created_at)?;
         transaction.commit()?;
         self.get_chat_session(new.id)
+    }
+
+    /// Pins the registered identity of the session's sheep. Only a NULL value is
+    /// written: once pinned, a later rename or archive of the bot does not
+    /// change the session, and a second call is a no-op.
+    pub fn pin_chat_sheep_bot_id(
+        &mut self,
+        session: SessionId,
+        sheep: BotId,
+    ) -> Result<ChatSessionRecord, StoreError> {
+        self.connection().execute(
+            "UPDATE chat_sessions SET sheep_bot_id = ?2
+             WHERE id = ?1 AND sheep_bot_id IS NULL",
+            rusqlite::params![session.to_string(), sheep.to_string()],
+        )?;
+        self.get_chat_session(session)
     }
 
     /// Reads one session by id.

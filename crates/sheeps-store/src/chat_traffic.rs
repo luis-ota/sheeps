@@ -40,7 +40,9 @@ pub enum ChatTrafficKind {
 pub struct ChatTrafficRecord {
     /// Stored id: `msg_…` for messages, `appr_…` for gates.
     pub id: String,
-    /// `chat_sessions.bot_id` of the session the record belongs to.
+    /// The session's pinned sheep identity, `chat_sessions.sheep_bot_id` (a
+    /// ULID). Sessions without a pin produce no record: a display name is never
+    /// used as an endpoint.
     pub session_bot: String,
     pub kind: ChatTrafficKind,
 }
@@ -75,8 +77,10 @@ impl ReaderStore {
         let mut next = cursor;
         let mut records = Vec::new();
 
+        // Only the pinned identity is an endpoint. A session without a pin is
+        // read past (the cursor still advances) and produces no record.
         let mut messages = connection.prepare_cached(
-            "SELECT m.rowid, m.id, m.origin_json, cs.bot_id
+            "SELECT m.rowid, m.id, m.origin_json, cs.sheep_bot_id
              FROM messages m JOIN chat_sessions cs ON cs.id = m.session_id
              WHERE m.rowid > ?1 ORDER BY m.rowid LIMIT ?2",
         )?;
@@ -85,23 +89,24 @@ impl ReaderStore {
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         for row in rows {
-            let (rowid, id, origin_json, session_bot) = row?;
+            let (rowid, id, origin_json, sheep) = row?;
             next.messages = rowid;
-            if let Some(kind) = message_kind(&origin_json) {
-                records.push(ChatTrafficRecord {
-                    id,
-                    session_bot,
-                    kind,
-                });
-            }
+            let (Some(session_bot), Some(kind)) = (sheep, message_kind(&origin_json)) else {
+                continue;
+            };
+            records.push(ChatTrafficRecord {
+                id,
+                session_bot,
+                kind,
+            });
         }
 
         let mut gates = connection.prepare_cached(
-            "SELECT a.rowid, a.id, a.state, cs.bot_id
+            "SELECT a.rowid, a.id, a.state, cs.sheep_bot_id
              FROM chat_approvals a JOIN chat_sessions cs ON cs.id = a.session_id
              WHERE a.rowid > ?1 ORDER BY a.rowid LIMIT ?2",
         )?;
@@ -110,13 +115,13 @@ impl ReaderStore {
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         for row in rows {
-            let (rowid, id, state, session_bot) = row?;
+            let (rowid, id, state, sheep) = row?;
             next.gates = rowid;
-            if state == "pending" {
+            if let (Some(session_bot), "pending") = (sheep, state.as_str()) {
                 records.push(ChatTrafficRecord {
                     id,
                     session_bot,

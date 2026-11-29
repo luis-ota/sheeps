@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use sheeps_core::ids::BotId;
 
 use super::{find_optional, page_limit, parse_bot_id, require_row, validate_optional_text};
@@ -161,6 +161,27 @@ impl crate::writer::Store {
 
     pub fn get_bot(&self, bot_id: BotId) -> Result<BotRecord, StoreError> {
         get_bot(self.connection(), bot_id)
+    }
+
+    /// Identity of the active (not archived) bot with this name, if any.
+    /// Never creates a bot: an unknown or archived name yields `None`.
+    ///
+    /// The match is exact and case-sensitive, the same rule as the `UNIQUE`
+    /// constraint on `bots.name`, which stores names as given. The onboarding
+    /// normalizer (`normalize_display_name`) is deliberately not applied: it
+    /// would match names that the store never stored in that form.
+    pub fn active_bot_id_by_name(&self, name: &str) -> Result<Option<BotId>, StoreError> {
+        validate_text(name, "name", 200)?;
+        let raw = self
+            .connection()
+            .query_row(
+                "SELECT bot_id FROM bots WHERE name = ?1 AND archived_at_ms IS NULL",
+                [name],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)?;
+        raw.map(|raw| parse_bot_id(&raw)).transpose()
     }
 
     pub fn list_bots(&self, limit: u32, offset: u32) -> Result<Vec<BotRecord>, StoreError> {

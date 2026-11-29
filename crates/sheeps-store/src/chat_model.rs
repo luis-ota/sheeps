@@ -10,6 +10,7 @@ use sheeps_core::chat::{
     AckEvidence, ChatApproval, ChatApprovalId, ChatEventId, DecisionScope, Grant, MessageId,
     Origin, Part, PartId, QueueItemId, QueueState, SessionId, SessionState,
 };
+use sheeps_core::ids::BotId;
 use sheeps_core::time::Timestamp;
 
 /// New chat session.
@@ -28,7 +29,11 @@ pub struct NewChatSession {
 pub struct ChatSessionRecord {
     pub id: SessionId,
     pub flock_id: String,
+    /// Display name of the sheep (the `--bot` value). Not an identity.
     pub bot_id: String,
+    /// Registered identity of the sheep, pinned when the session was opened
+    /// while the sheep existed in `bots`. Never overwritten once set.
+    pub sheep_bot_id: Option<BotId>,
     pub title: String,
     pub state: SessionState,
     pub paused: bool,

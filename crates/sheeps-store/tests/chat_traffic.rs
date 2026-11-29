@@ -8,11 +8,13 @@ use sheeps_core::chat::{
     ActionCommand, ActionKind, ChatApproval, ChatApprovalId, MessageId, Origin, Part, PartId,
     QueueItemId, RiskClass, SessionId,
 };
+use sheeps_core::ids::BotId;
 use sheeps_core::time::Timestamp;
 use sheeps_store::chat_model::{
     NewChatApproval, NewChatMessage, NewChatPart, NewChatSession, NewQueueItem, SubmitChatMessage,
 };
 use sheeps_store::chat_traffic::{ChatTrafficCursor, ChatTrafficKind, ChatTrafficRecord};
+use sheeps_store::model::NewBot;
 use sheeps_store::{ReaderStore, Store};
 use ulid::Ulid;
 
@@ -24,7 +26,25 @@ fn open(directory: &tempfile::TempDir) -> Store {
     Store::open(database_path(directory)).expect("open store")
 }
 
+/// The registered identity of the test sheep. Traffic reports this ULID, not
+/// the display name.
+const SHEEP: &str = "01K46SHEEPS000000000000001";
+
+/// Registers the sheep under `bot`, opens a session and pins the identity, as
+/// opening a chat session does.
 fn new_session(store: &mut Store, bot: &str) -> SessionId {
+    let sheep = BotId::parse(SHEEP).expect("sheep id");
+    store
+        .create_bot(NewBot {
+            bot_id: sheep,
+            name: bot.to_owned(),
+            role: None,
+            provider: None,
+            workspace: None,
+            policy_version: None,
+            created_at_ms: 1,
+        })
+        .expect("register sheep");
     let id = SessionId::from_ulid(Ulid::new());
     store
         .create_chat_session(NewChatSession {
@@ -36,6 +56,9 @@ fn new_session(store: &mut Store, bot: &str) -> SessionId {
             created_at: ts(1),
         })
         .expect("create session");
+    store
+        .pin_chat_sheep_bot_id(id, sheep)
+        .expect("pin identity");
     id
 }
 
@@ -167,12 +190,12 @@ fn records_from_real_writes_carry_their_ids_and_kinds_and_skip_system() {
     let expected = vec![
         ChatTrafficRecord {
             id: human_id,
-            session_bot: "bot-a".to_owned(),
+            session_bot: SHEEP.to_owned(),
             kind: ChatTrafficKind::HumanMessage,
         },
         ChatTrafficRecord {
             id: to_capataz,
-            session_bot: "bot-a".to_owned(),
+            session_bot: SHEEP.to_owned(),
             kind: ChatTrafficKind::SheepMessage {
                 from: "bot-a".to_owned(),
                 to: "capataz".to_owned(),
@@ -180,12 +203,12 @@ fn records_from_real_writes_carry_their_ids_and_kinds_and_skip_system() {
         },
         ChatTrafficRecord {
             id: reply_id,
-            session_bot: "bot-a".to_owned(),
+            session_bot: SHEEP.to_owned(),
             kind: ChatTrafficKind::SheepReply,
         },
         ChatTrafficRecord {
             id: gate_id,
-            session_bot: "bot-a".to_owned(),
+            session_bot: SHEEP.to_owned(),
             kind: ChatTrafficKind::Gate,
         },
     ];

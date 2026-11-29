@@ -14,13 +14,14 @@ use sheeps_core::chat::{
 use sheeps_core::hash::ContentHash;
 use sheeps_core::time::Timestamp;
 
+use super::parse_bot_id;
 use crate::StoreError;
 use crate::chat_model::*;
 use crate::validation::{json_text, parse_json};
 
 pub(crate) const SESSION_COLUMNS: &str = "id, flock_id, bot_id, title, state, paused, connection, \
      adapter_id, terminal_binding_json, terminal_generation, last_seq, created_at_ms, updated_at_ms, \
-     archived_at_ms";
+     archived_at_ms, sheep_bot_id";
 
 pub(crate) const QUEUE_COLUMNS: &str = "id, session_id, seq, state, body, dispatch_attempts, \
      created_at_ms, updated_at_ms, dispatched_at_ms, acked_at_ms, ack_deadline_at_ms, \
@@ -83,6 +84,11 @@ pub(crate) fn map_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatSessi
         id: SessionId::parse(&row.get::<_, String>(0)?).map_err(corrupt)?,
         flock_id: row.get(1)?,
         bot_id: row.get(2)?,
+        sheep_bot_id: row
+            .get::<_, Option<String>>(14)?
+            .map(|raw| parse_bot_id(&raw))
+            .transpose()
+            .map_err(corrupt)?,
         title: row.get(3)?,
         state: vocabulary(&row.get::<_, String>(4)?, SessionState::from_word)?,
         paused: row.get::<_, i64>(5)? != 0,

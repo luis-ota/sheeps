@@ -12,10 +12,11 @@ use sheeps_core::chat::{
     AckKind, AdapterHealth, AdapterObservation, ChatAdapter, DeliveryEnvelope, DeliveryReceipt,
     EnsureTerminalRequest, QueueItemId, SessionId, TerminalBinding, TurnId, TurnState,
 };
+use sheeps_core::ids::BotId;
 use sheeps_herdr::chat::{ChatAdapterConfig, HerdrChatAdapter};
 use sheeps_herdr::model::{
-    ProgramStatus, SendOutcome, TerminalRead, TerminalRecord, TerminalRef, TerminalSnapshot,
-    TerminalState, TerminalStatus,
+    BOT_LABEL, ProgramStatus, RunOwnership, SendOutcome, TerminalRead, TerminalRecord, TerminalRef,
+    TerminalSnapshot, TerminalState, TerminalStatus,
 };
 use sheeps_herdr::{HerdrError, HerdrPort};
 use ulid::Ulid;
@@ -23,6 +24,9 @@ use ulid::Ulid;
 #[derive(Debug, Default)]
 struct FakeState {
     spawned: usize,
+    /// A terminal exists in the fake, with `labels` as its labels.
+    live: bool,
+    labels: BTreeMap<String, String>,
     sent: Vec<String>,
     started: Option<bool>,
     status: Option<TerminalStatus>,
@@ -72,7 +76,7 @@ impl FakePort {
             reported: state.status.is_some(),
             turn,
             parent: None,
-            labels: BTreeMap::new(),
+            labels: state.labels.clone(),
             name: None,
             title: "fake".into(),
             reason: None,
@@ -99,12 +103,14 @@ impl HerdrPort for FakePort {
         Err(HerdrError::Unavailable("no capabilities in fake".into()))
     }
 
-    async fn spawn(&self, _request: sheeps_herdr::SpawnRequest) -> Result<TerminalRef, HerdrError> {
+    async fn spawn(&self, request: sheeps_herdr::SpawnRequest) -> Result<TerminalRef, HerdrError> {
         let mut state = self.state.lock().unwrap();
         if state.fail_spawn {
             return Err(HerdrError::SpawnFailed("fake".into()));
         }
         state.spawned += 1;
+        state.live = true;
+        state.labels = request.labels;
         Ok(TerminalRef::local("core-1", "t1"))
     }
 
@@ -119,8 +125,14 @@ impl HerdrPort for FakePort {
         &self,
         _filter: sheeps_herdr::TerminalFilter,
     ) -> Result<TerminalSnapshot, HerdrError> {
+        let live = self.state.lock().unwrap().live;
+        let terminals = if live {
+            vec![self.record()]
+        } else {
+            Vec::new()
+        };
         Ok(TerminalSnapshot {
-            terminals: Vec::new(),
+            terminals,
             hidden_finished: 0,
             machines: Vec::new(),
         })
@@ -155,9 +167,12 @@ impl HerdrPort for FakePort {
     async fn set_labels(
         &self,
         _terminal: &TerminalRef,
-        _patch: sheeps_herdr::LabelPatch,
+        patch: sheeps_herdr::LabelPatch,
     ) -> Result<TerminalRecord, HerdrError> {
-        unimplemented!()
+        let mut state = self.state.lock().unwrap();
+        patch.apply(&mut state.labels);
+        drop(state);
+        Ok(self.record())
     }
 
     async fn set_keep(
@@ -212,6 +227,7 @@ fn request() -> EnsureTerminalRequest {
     EnsureTerminalRequest {
         session_id: SessionId::from_ulid(Ulid::new()),
         bot_id: "mimosa".into(),
+        sheep_bot_id: None,
         flock_id: "test-flock".into(),
         generation: 1,
         argv: vec!["fake".into()],
@@ -401,6 +417,86 @@ fn binding_preserves_generation() {
     assert_eq!(binding.terminal_id, "t1");
     assert_eq!(binding.core_id, "core-1");
     assert_eq!(port.state.lock().unwrap().spawned, 1);
+}
+
+#[test]
+fn chat_terminal_carries_sheep_identity_but_is_never_a_run() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    let sheep = BotId::from_ulid(Ulid::new());
+    let mut request = request();
+    request.sheep_bot_id = Some(sheep);
+    adapter.ensure_terminal(request).unwrap();
+
+    let labels = port.state.lock().unwrap().labels.clone();
+    assert_eq!(labels.get(BOT_LABEL), Some(&sheep.to_string()));
+    assert_eq!(labels.get("sheeps.bot").map(String::as_str), Some("mimosa"));
+    assert!(
+        RunOwnership::from_labels(&labels).unwrap().is_none(),
+        "a partial label set must never read as run ownership"
+    );
+}
+
+#[test]
+fn chat_terminal_without_identity_has_no_bot_label() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    adapter.ensure_terminal(request()).unwrap();
+
+    let labels = port.state.lock().unwrap().labels.clone();
+    assert!(!labels.contains_key(BOT_LABEL));
+    assert!(labels.contains_key("sheeps.session"));
+}
+
+#[test]
+fn terminal_opened_before_pinning_is_reused_and_gets_its_identity() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    let session = SessionId::from_ulid(Ulid::new());
+    // Opened before the sheep was registered: no identity label yet.
+    let mut first = request();
+    first.session_id = session;
+    adapter.ensure_terminal(first).unwrap();
+
+    // Same session, now with a pinned identity.
+    let sheep = BotId::from_ulid(Ulid::new());
+    let mut pinned = request();
+    pinned.session_id = session;
+    pinned.sheep_bot_id = Some(sheep);
+    adapter.ensure_terminal(pinned).unwrap();
+
+    let state = port.state.lock().unwrap();
+    assert_eq!(
+        state.spawned, 1,
+        "the live terminal is reused, not respawned"
+    );
+    assert_eq!(state.labels.get(BOT_LABEL), Some(&sheep.to_string()));
+}
+
+#[test]
+fn a_different_identity_already_on_the_terminal_is_never_overwritten() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    let session = SessionId::from_ulid(Ulid::new());
+    let first = BotId::from_ulid(Ulid::new());
+    let mut spawn = request();
+    spawn.session_id = session;
+    spawn.sheep_bot_id = Some(first);
+    adapter.ensure_terminal(spawn).unwrap();
+
+    let other = BotId::from_ulid(Ulid::new());
+    let mut again = request();
+    again.session_id = session;
+    again.sheep_bot_id = Some(other);
+    adapter.ensure_terminal(again).unwrap();
+
+    let state = port.state.lock().unwrap();
+    assert_eq!(state.spawned, 1, "the terminal is reused");
+    assert_eq!(
+        state.labels.get(BOT_LABEL),
+        Some(&first.to_string()),
+        "an existing identity label is kept"
+    );
 }
 
 #[test]

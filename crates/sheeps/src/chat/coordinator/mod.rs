@@ -180,6 +180,23 @@ impl ChatCoordinator {
             }
         };
 
+        // Pin the sheep's registered identity while the session is opened. The
+        // lookup is by the session's own display name, which equals `--bot` on
+        // the name path. An unregistered or archived name pins nothing and the
+        // session runs as before, with no canvas identity.
+        let session_name = store
+            .get_chat_session(session)
+            .map_err(|error| format!("session: {error}"))?
+            .bot_id;
+        if let Some(sheep) = store
+            .active_bot_id_by_name(&session_name)
+            .map_err(|error| format!("sheep identity: {error}"))?
+        {
+            store
+                .pin_chat_sheep_bot_id(session, sheep)
+                .map_err(|error| format!("sheep identity: {error}"))?;
+        }
+
         let cwd = options
             .cwd
             .canonicalize()
@@ -596,5 +613,7 @@ impl ChatCoordinator {
     }
 }
 
+#[cfg(test)]
+mod identity_tests;
 #[cfg(test)]
 mod tests;
