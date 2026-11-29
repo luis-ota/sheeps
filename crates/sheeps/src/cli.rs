@@ -375,6 +375,12 @@ mod tests {
             .expect_err("help chat displays the chat help");
         assert_eq!(chat.kind(), ErrorKind::DisplayHelp);
         assert!(chat.to_string().contains("usage: sheeps chat"));
+
+        let help_help = localized_command()
+            .try_get_matches_from(["sheeps", "help", "help"])
+            .expect_err("help help displays the help command's help");
+        assert_eq!(help_help.kind(), ErrorKind::DisplayHelp);
+        assert!(help_help.to_string().contains("usage: sheeps help"));
     }
 
     #[test]

@@ -40,7 +40,9 @@ pub enum ChatTrafficKind {
 pub struct ChatTrafficRecord {
     /// Stored id: `msg_…` for messages, `appr_…` for gates.
     pub id: String,
-    /// `chat_sessions.bot_id` of the session the record belongs to.
+    /// The session's sheep: `chat_sessions.sheep_bot_id` (a ULID) when pinned,
+    /// otherwise the stored display name `chat_sessions.bot_id` as a fallback.
+    /// The canvas only matches it when it is a roster `BotId`.
     pub session_bot: String,
     pub kind: ChatTrafficKind,
 }
@@ -76,7 +78,7 @@ impl ReaderStore {
         let mut records = Vec::new();
 
         let mut messages = connection.prepare_cached(
-            "SELECT m.rowid, m.id, m.origin_json, cs.bot_id
+            "SELECT m.rowid, m.id, m.origin_json, COALESCE(cs.sheep_bot_id, cs.bot_id)
              FROM messages m JOIN chat_sessions cs ON cs.id = m.session_id
              WHERE m.rowid > ?1 ORDER BY m.rowid LIMIT ?2",
         )?;
@@ -101,7 +103,7 @@ impl ReaderStore {
         }
 
         let mut gates = connection.prepare_cached(
-            "SELECT a.rowid, a.id, a.state, cs.bot_id
+            "SELECT a.rowid, a.id, a.state, COALESCE(cs.sheep_bot_id, cs.bot_id)
              FROM chat_approvals a JOIN chat_sessions cs ON cs.id = a.session_id
              WHERE a.rowid > ?1 ORDER BY a.rowid LIMIT ?2",
         )?;

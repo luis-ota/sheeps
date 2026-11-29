@@ -11,6 +11,7 @@ use crate::chat::gate::{ActionCommand, ActionKind, RiskClass};
 use crate::chat::ids::{QueueItemId, SessionId, TurnId};
 use crate::chat::queue::AckEvidence;
 use crate::chat::turn::TurnState;
+use crate::ids::BotId;
 
 /// How text reaches the sheep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,8 +228,12 @@ impl TerminalBinding {
 pub struct EnsureTerminalRequest {
     /// Owning session.
     pub session_id: SessionId,
-    /// Owning bot.
+    /// Owning bot name (display only, never an identity).
     pub bot_id: String,
+    /// Registered identity of the sheep, when the session has one pinned. The
+    /// adapter may label the terminal with it so the canvas can show a tile.
+    /// A chat terminal carries no run ownership, so this never makes it a run.
+    pub sheep_bot_id: Option<BotId>,
     /// Flock.
     pub flock_id: String,
     /// Expected generation; the adapter returns the effective one.

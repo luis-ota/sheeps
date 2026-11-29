@@ -85,6 +85,7 @@ impl ChatCoordinator {
         let binding = match self.adapter.ensure_terminal(EnsureTerminalRequest {
             session_id: session.id,
             bot_id: session.bot_id.clone(),
+            sheep_bot_id: session.sheep_bot_id,
             flock_id: self.flock_id.clone(),
             generation: requested_generation,
             argv: self.command.clone(),

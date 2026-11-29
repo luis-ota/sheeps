@@ -322,8 +322,7 @@ impl Worker {
 
     async fn bind(&self, bot_id: BotId) -> Result<Option<TerminalBinding>, String> {
         let records = self.records().await?;
-        let found = newest_for_bot(&records, bot_id);
-        let Some(record) = found else {
+        let Some(record) = attach_target(&records, bot_id)? else {
             return Ok(None);
         };
         remember(&self.known, &self.terminals, record);
@@ -710,11 +709,36 @@ fn binding_from_record(record: &TerminalRecord) -> Option<TerminalBinding> {
     })
 }
 
+/// Attach notice for a sheep whose only terminal is a chat terminal. Chat
+/// terminals carry `sheeps.bot_id` but no run, so they are shown on the canvas
+/// and are never attached from here.
+const CHAT_TERMINAL_NOTICE: &str =
+    "this sheep is in a chat session; open it with `sheeps chat --bot <name>`";
+
+/// The newest run-bound terminal of a bot. A chat terminal has no run and is
+/// never selected here: attaching or reading it would treat it as a run.
 fn newest_for_bot(records: &[TerminalRecord], bot_id: BotId) -> Option<&TerminalRecord> {
     records
         .iter()
         .filter(|record| bot_of(record) == Some(bot_id))
+        .filter(|record| run_of(record).is_some())
         .max_by_key(|record| record.created_ms)
+}
+
+/// The terminal the canvas may attach to. `Ok(None)` when the bot has no
+/// terminal at all; an error (with an explanation) when its only terminal is a
+/// chat terminal, which the canvas shows but cannot attach to.
+fn attach_target(
+    records: &[TerminalRecord],
+    bot_id: BotId,
+) -> Result<Option<&TerminalRecord>, String> {
+    if let Some(record) = newest_for_bot(records, bot_id) {
+        return Ok(Some(record));
+    }
+    if records.iter().any(|record| bot_of(record) == Some(bot_id)) {
+        return Err(CHAT_TERMINAL_NOTICE.into());
+    }
+    Ok(None)
 }
 
 fn remember(known: &Known, terminals: &Terminals, record: &TerminalRecord) {
@@ -796,6 +820,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+#[cfg(test)]
+#[path = "herdr_runtime_chat_tests.rs"]
+mod chat_tests;
 
 #[cfg(test)]
 mod tests {

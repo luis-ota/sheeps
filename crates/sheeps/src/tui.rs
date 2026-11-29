@@ -21,7 +21,7 @@ mod integration_screen;
 mod integration_tests;
 mod integration_view;
 mod leader;
-mod message_feed;
+pub(crate) mod message_feed;
 mod runtime;
 pub(crate) mod sheep;
 pub(crate) mod state;

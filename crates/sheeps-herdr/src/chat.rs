@@ -20,8 +20,8 @@ use sheeps_core::time::Timestamp;
 use crate::HerdrPort;
 use crate::error::HerdrError;
 use crate::model::{
-    ProgramStatus, ReadRequest, SendRequest, SpawnRequest, TerminalFilter, TerminalRecord,
-    TerminalRef, TerminalSize, TerminalState, TerminalStatus,
+    BOT_LABEL, LabelPatch, ProgramStatus, ReadRequest, SendRequest, SpawnRequest, TerminalFilter,
+    TerminalRecord, TerminalRef, TerminalSize, TerminalState, TerminalStatus,
 };
 
 /// Variables copied from the coordinator process into the sheep terminal.
@@ -188,7 +188,9 @@ impl HerdrChatAdapter {
         })
     }
 
-    /// Canonical labels of a session. A name is not an identity.
+    /// Labels that select a session's terminal. A name is not an identity. The
+    /// sheep identity is deliberately not part of the match, so a terminal
+    /// opened before the identity was pinned is still reused (and patched).
     fn labels(&self, request: &EnsureTerminalRequest) -> BTreeMap<String, String> {
         BTreeMap::from([
             ("sheeps".to_owned(), "true".to_owned()),
@@ -197,6 +199,17 @@ impl HerdrChatAdapter {
             ("sheeps.session".to_owned(), request.session_id.to_string()),
             ("sheeps.sandbox".to_owned(), "env-i/v1".to_owned()),
         ])
+    }
+
+    /// Labels given at spawn: the match labels plus `sheeps.bot_id` when the
+    /// sheep is registered, so the canvas can show it. This label alone never
+    /// makes the terminal a run: `RunOwnership` needs run, attempt and spawn too.
+    fn spawn_labels(&self, request: &EnsureTerminalRequest) -> BTreeMap<String, String> {
+        let mut labels = self.labels(request);
+        if let Some(sheep) = request.sheep_bot_id {
+            labels.insert(BOT_LABEL.to_owned(), sheep.to_string());
+        }
+        labels
     }
 
     fn binding(
@@ -276,11 +289,23 @@ impl ChatAdapter for HerdrChatAdapter {
             .iter()
             .find(|record| record.is_live() && record.matches_labels(&labels))
         {
+            // A terminal opened before the identity was pinned gets it now.
+            // Best effort: without the label the session still works, and the
+            // next ensure retries the patch.
+            let unlabelled = request
+                .sheep_bot_id
+                .filter(|_| !record.labels.contains_key(BOT_LABEL));
+            if let Some(sheep) = unlabelled {
+                let patch = LabelPatch(BTreeMap::from([(BOT_LABEL.to_owned(), sheep.to_string())]));
+                let _ = self
+                    .runtime
+                    .block_on(self.port.set_labels(record.terminal_ref(), patch));
+            }
             return self.binding(record.terminal_ref(), request.generation.max(1));
         }
         let environment = self.config.sandbox.environment();
         let argv = self.config.sandbox.argv(&request.argv, &environment);
-        let mut spawn = SpawnRequest::root(argv, labels);
+        let mut spawn = SpawnRequest::root(argv, self.spawn_labels(&request));
         spawn.cwd = Some(std::path::PathBuf::from(request.cwd));
         spawn.environment = environment;
         spawn.size = self.config.terminal_size;

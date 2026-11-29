@@ -13,8 +13,8 @@ mod converter_9b2e6b4;
 
 use rusqlite_migration::{M, Migrations};
 
-/// Number of migrations supported by this binary (0001 to 0013).
-pub const SCHEMA_VERSION: i64 = 13;
+/// Number of migrations supported by this binary (0001 to 0014).
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// Single source of the migration list: the SQL of each file, in order.
 const MIGRATION_FILES: &[&str] = &[
@@ -31,6 +31,7 @@ const MIGRATION_FILES: &[&str] = &[
     include_str!("migrations/0011_automation_canonical.sql"),
     include_str!("migrations/0012_legacy_audit_anchor.sql"),
     include_str!("migrations/0013_web_accounting.sql"),
+    include_str!("migrations/0014_chat_sheep_identity.sql"),
 ];
 
 /// List of migrations for a herd database, up to [`SCHEMA_VERSION`].
@@ -272,7 +273,7 @@ mod tests {
         assert_eq!(
             count(
                 &connection,
-                "SELECT COUNT(*) FROM pragma_user_version WHERE user_version = 13"
+                "SELECT COUNT(*) FROM pragma_user_version WHERE user_version = 14"
             ),
             1
         );
@@ -712,7 +713,7 @@ mod tests {
         drop(connection);
 
         let store = Store::open(&path).expect("base v8 database upgrades to latest");
-        assert_eq!(SCHEMA_VERSION, 13);
+        assert_eq!(SCHEMA_VERSION, 14);
         let connection = store.connection();
         assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 2);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM audit_events"), 1);
