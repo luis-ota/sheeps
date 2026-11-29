@@ -166,6 +166,64 @@ fn an_unregistered_name_runs_without_an_identity() {
     );
 }
 
+/// The path a person takes: `sheeps bots add mimosa`, then `sheeps chat --bot
+/// mimosa`. The session pins the new identity at open, the human message becomes
+/// the foreman-to-tile event, and archiving afterwards keeps the pin.
+#[test]
+fn bots_add_then_a_chat_pins_the_sheep_and_its_event_reaches_the_tile() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("state.sqlite3");
+    let mut store = open_store(&directory);
+    let sheep = crate::bots::add(&mut store, "mimosa", Timestamp::from_millis(1))
+        .expect("bots add mimosa")
+        .bot_id;
+    let (mut coordinator, requests) = coordinator_for(&directory, store, "mimosa");
+    let session = coordinator.session();
+
+    coordinator.submit("before the feed", false).unwrap();
+    coordinator.tick().unwrap();
+    let requests = requests.lock().unwrap();
+    assert!(!requests.is_empty(), "dispatch ensures a terminal");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.sheep_bot_id == Some(sheep)),
+        "dispatch carries the identity added by bots add: {requests:?}"
+    );
+    drop(requests);
+
+    let reader = ReaderStore::open(&path).unwrap();
+    let roster: HashSet<BotId> = HashSet::from([sheep]);
+    let mut tracker = Tracker::default();
+    let mut out: Vec<MessageEvent> = Vec::new();
+    tracker.step(&reader, &roster, &mut out).unwrap();
+    assert!(out.is_empty(), "history is not replayed");
+
+    coordinator.submit("after the feed", false).unwrap();
+    tracker.step(&reader, &roster, &mut out).unwrap();
+    let expected = MessageEvent {
+        from: Endpoint::Foreman,
+        to: Endpoint::Sheep(sheep),
+        gate: false,
+    };
+    assert!(out.contains(&expected), "missing {expected:?} in {out:?}");
+    drop(coordinator);
+
+    let mut store = open_store(&directory);
+    assert_eq!(
+        store.get_chat_session(session).unwrap().sheep_bot_id,
+        Some(sheep),
+        "the session is pinned when it opens"
+    );
+    crate::bots::archive(&mut store, "mimosa", Timestamp::from_millis(2))
+        .expect("bots archive mimosa");
+    assert_eq!(
+        store.get_chat_session(session).unwrap().sheep_bot_id,
+        Some(sheep),
+        "archiving keeps the pinned identity"
+    );
+}
+
 #[test]
 fn a_human_message_becomes_a_foreman_to_tile_event() {
     let directory = tempfile::tempdir().unwrap();

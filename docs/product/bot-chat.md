@@ -295,7 +295,32 @@ Every gate records: who asked, what exactly was requested, the risk class, the p
 | archive | reversible; nothing is deleted by default; archived sessions leave the default list |
 | fork | phase 2; new session id with a frozen snapshot of context |
 | bot-to-bot | allowed inside the flock, always marked `sheep`, never answers gates |
-| registered identity | `sheeps chat --bot <name>` keeps the name as the display name. When an active bot with that exact name exists in the `bots` table, the session also pins that bot's identity (`sheep_bot_id`) when it is opened or resumed, and the canvas can show the sheep. The name is global, not per flock, and the match is case-sensitive. A name with no active bot runs as before and creates no bot. No command registers bots yet, so today no session is pinned. The pin cannot be changed or cleared, even by a later rename or archive. See `docs/product/canvas.md` §5 |
+| registered identity | `sheeps chat --bot <name>` keeps the name as the display name. When an active bot with that exact name exists in the `bots` table, the session also pins that bot's identity (`sheep_bot_id`) when it is opened or resumed, and the canvas can show the sheep. The name is global, not per flock, and the match is case-sensitive. A name with no active bot runs as before and creates no bot. `sheeps bots add <name>` is the only way to register one (see below). The pin cannot be changed or cleared, even by a later rename or archive. See `docs/product/canvas.md` §5 |
+
+### 7.1 registering a sheep
+
+Registration is explicit, from the CLI. A chat never registers a sheep itself.
+
+```sh
+sheeps onboarding          # once: bot writes wait for a finished onboarding
+sheeps bots add mimosa     # prints: added mimosa <BOT_ID>
+sheeps chat --bot mimosa   # the session pins <BOT_ID>
+sheeps bots list           # active bots; --all adds archived ones; --json for scripts
+sheeps bots archive mimosa # by name or id; nothing is deleted, pins are kept
+```
+
+- Names follow the chat's `--bot` rule, matched exactly: no empty name, no control
+  character, no spaces at either end, at most 200 bytes. Internal spaces and
+  unicode are fine.
+- A name held by an active bot is refused. A name held by an archived bot is also
+  refused: archived names stay taken, since there is no rename or delete yet.
+- Archiving keeps every pin already made. A new session with an archived name is
+  not pinned, and it runs as before.
+- The store has one writer. While another sheeps process holds it (for example a
+  running `sheeps chat`), `bots add` and `bots archive` stop at once with "the
+  store is busy"; run them again after it closes. `bots list` only reads, so it
+  works at any time.
+- What pulses still do not cover is in `docs/product/canvas.md` §9.
 
 Session states, as words the human sees:
 

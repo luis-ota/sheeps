@@ -5,6 +5,7 @@
 //! docs/engineering/foundation.md and docs/architecture/target.md.
 
 mod accounts;
+mod bots;
 mod chat;
 mod cli;
 mod integrations;
@@ -206,6 +207,23 @@ async fn main() -> ExitCode {
                 Err(error) => {
                     eprintln!(
                         "🐑 integration thread failed: {}",
+                        crate::sanitize::text(&error.to_string())
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some(Command::Bots(command)) => {
+            let run = tokio::task::spawn_blocking(move || bots::cli::run(command)).await;
+            match run {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(error)) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&error.message));
+                    ExitCode::from(error.code)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "🐑 bot thread failed: {}",
                         crate::sanitize::text(&error.to_string())
                     );
                     ExitCode::from(2)

@@ -135,19 +135,49 @@ pub(crate) fn list_bots(
         .map_err(StoreError::from_sqlite)
 }
 
+pub(crate) fn find_bot_by_name(
+    connection: &Connection,
+    name: &str,
+) -> Result<Option<BotRecord>, StoreError> {
+    find_optional(
+        connection,
+        "SELECT bot_id, name, role, provider, workspace, policy_version,
+             archived_at_ms, created_at_ms, updated_at_ms
+         FROM bots WHERE name = ?1",
+        &[&name],
+        map_bot,
+    )
+}
+
+pub(crate) fn list_all_bots(
+    connection: &Connection,
+    include_archived: bool,
+) -> Result<Vec<BotRecord>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT bot_id, name, role, provider, workspace, policy_version,
+             archived_at_ms, created_at_ms, updated_at_ms
+         FROM bots WHERE ?1 OR archived_at_ms IS NULL
+         ORDER BY created_at_ms ASC, bot_id ASC",
+    )?;
+    statement
+        .query_map([include_archived], map_bot)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StoreError::from_sqlite)
+}
+
+/// Archives a bot. Archiving is a one-way flag that deletes nothing, and it is
+/// idempotent: an already archived bot keeps its first archive time.
 pub(crate) fn archive_bot(
     connection: &Connection,
     bot_id: BotId,
     now_ms: i64,
 ) -> Result<BotRecord, StoreError> {
     validate_timestamp(now_ms, "now_ms")?;
-    let changed = connection.execute(
-        "UPDATE bots SET archived_at_ms = ?2, updated_at_ms = ?2 WHERE bot_id = ?1",
+    connection.execute(
+        "UPDATE bots SET archived_at_ms = ?2, updated_at_ms = ?2
+         WHERE bot_id = ?1 AND archived_at_ms IS NULL",
         rusqlite::params![bot_id.to_string(), now_ms],
     )?;
-    if changed != 1 {
-        return Err(StoreError::NotFound("bot"));
-    }
     get_bot(connection, bot_id)
 }
 
@@ -184,8 +214,20 @@ impl crate::writer::Store {
         raw.map(|raw| parse_bot_id(&raw)).transpose()
     }
 
+    /// The bot registered under this exact name, active or archived. Names are
+    /// unique across both states, so this is the one place a name is checked.
+    pub fn bot_by_name(&self, name: &str) -> Result<Option<BotRecord>, StoreError> {
+        validate_text(name, "name", 200)?;
+        find_bot_by_name(self.connection(), name)
+    }
+
     pub fn list_bots(&self, limit: u32, offset: u32) -> Result<Vec<BotRecord>, StoreError> {
         list_bots(self.connection(), limit, offset)
+    }
+
+    /// Every bot, oldest first. Archived bots only when `include_archived`.
+    pub fn list_all_bots(&self, include_archived: bool) -> Result<Vec<BotRecord>, StoreError> {
+        list_all_bots(self.connection(), include_archived)
     }
 
     pub fn archive_bot(&mut self, bot_id: BotId, now_ms: i64) -> Result<BotRecord, StoreError> {

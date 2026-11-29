@@ -17,8 +17,9 @@ use crate::model::{
     SettingRecord, StoredEvent, TimelinePage,
 };
 use crate::repositories::{
-    get_approval, get_artifact, get_attempt, get_bot, get_run, get_setting, list_artifacts,
-    list_bots, list_pool_accounts, list_runs, load_account, load_pool, map_wait_ticket, timeline,
+    get_approval, get_artifact, get_attempt, get_bot, get_run, get_setting, list_all_bots,
+    list_artifacts, list_bots, list_pool_accounts, list_runs, load_account, load_pool,
+    map_wait_ticket, timeline,
 };
 
 fn row_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
@@ -64,6 +65,11 @@ impl ReaderStore {
 
     pub fn list_bots(&self, limit: u32, offset: u32) -> Result<Vec<BotRecord>, StoreError> {
         list_bots(&self.connection, limit, offset)
+    }
+
+    /// Every bot, oldest first, without taking the writer lock.
+    pub fn list_all_bots(&self, include_archived: bool) -> Result<Vec<BotRecord>, StoreError> {
+        list_all_bots(&self.connection, include_archived)
     }
 
     pub fn get_run(&self, run_id: RunId) -> Result<RunRecord, StoreError> {
