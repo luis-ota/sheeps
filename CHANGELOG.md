@@ -1,24 +1,59 @@
 # Changelog
 
-All notable changes intended for users should be recorded here. The project is
-in its research and scaffold phase; proposals are not shipped features.
+All notable changes intended for users should be recorded here. Entries under
+Unreleased are not shipped yet. Anything the docs call a proposal is not a
+shipped feature, and an entry here describes only behavior the code has.
 
 ## Unreleased
 
+## [0.1.0] - 2026-11-29
+
+First tagged release. It is a Linux x86_64 binary built from source in this
+repository. The release workflow creates a draft that the owner checks and
+publishes by hand, and no other platform is built.
+
 ### Added
 
-- Workspace quality checks for GitHub Actions, pending validation on instabox.
-- A draft-only Linux x86_64 release workflow and checksum-verifying installer,
-  both pending qualification; no release or supported binary is claimed yet.
-- An installer animation on interactive terminals: download progress with
-  bytes, speed and ETA, and feature cards with their real status. `--quiet`
-  turns it off.
-- `sheeps bots add|list|archive`: registers a sheep so that a chat opened with
-  its `--bot` name gets a canvas identity and pulses. Refused until onboarding
-  is finished; archiving keeps existing pins.
+- Terminal UI (`sheeps`, or `sheeps tui`) with a first-run screen and the
+  onboarding flow (`sheeps onboarding`). Onboarding detects the local engine and
+  writes a read-only `bento` config after one confirmation.
+- `bento` is the default name of that config, and `capataz` is the foreman
+  sheep id shown in the message feed. The capataz's grants and plans are still a
+  proposal, not shipped behavior.
+- Flock chat (`sheeps chat`) over the durable store, with `--bot` naming a
+  sheep. Action mediation is opt-in and denies by default: an allowlist passed
+  with `--action-policy` is confirmed only inside the chat TUI and recorded in a
+  durable audit log.
+- Account and pool commands (`sheeps accounts`, `sheeps pools`): the account
+  registry, Codex enrollment, quota probing and capacity coordination.
+- Integrations screen in the TUI, and the `sheeps integrations` command.
+- Canvas with a message feed, and a bridge from chat to canvas through
+  `sheeps bots add|list|archive`. A chat opened with a registered `--bot` name
+  gets a canvas identity and pulses; archiving keeps existing pins.
+- Startup intro on the TUI, skipped with the global `--no-intro` flag.
+- Animated installer on interactive terminals: download progress with bytes,
+  speed and ETA, and feature cards with their real status. `--quiet` and
+  `--no-animation` turn it off.
+- Name rule for `sheeps bots add`: a name is refused when it is empty, longer
+  than 200 bytes, padded with spaces, contains a control or invisible character,
+  contains whitespace other than the space (U+2028, U+2029, no-break space), or
+  parses as a bot id. It must not be in Unicode NFC or NFKC form (decomposed
+  accents, fullwidth letters, ordinal and long-s forms are refused). It must use
+  one script of Latin, Greek or Cyrillic, with digits, space, `-`, `_` and `.`
+  as common characters, so a Cyrillic `а` in a Latin word is refused. Marks must
+  follow a letter, at most two per letter, and the overlay marks U+0334 to U+0338
+  are refused. Names are unique across active and archived bots.
+- Lowercase CLI messages: errors and status lines are written in lowercase.
+- Workspace quality checks in CI: formatting, Clippy with warnings denied, tests,
+  installer and packaging checks, and workflow lint.
 
-### Changed
+### Upgrade notes
 
-### Fixed
-
-### Security
+- The store migrates to schema 14 the first time this version opens it. A binary
+  older than 0.1.0 refuses to open a schema 14 store, so the upgrade is one way
+  for that store.
+- A backup made at schema 13 cannot be restored by 0.1.0, which restores only the
+  schema it supports. Keep such a backup only for reference, and take a new one
+  with 0.1.0 after the upgrade.
+- The `sheeps` binary does not include the web tools, the browser runtime or the
+  automation server. Those crates are not linked into this release.

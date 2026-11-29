@@ -88,6 +88,17 @@ fn invalid_names_are_refused_before_anything_is_written() {
         ("mi\tmosa", NameError::Invisible),
         ("mi\0mosa", NameError::Invisible),
         ("mi\u{7}mosa", NameError::Invisible),
+        // separators and non-ASCII spaces: one name, two looks
+        ("mi\u{2028}mosa", NameError::Whitespace),
+        ("mi\u{2029}mosa", NameError::Whitespace),
+        ("mi\u{a0}mosa", NameError::Whitespace),
+        ("\u{2028}mimosa", NameError::Whitespace),
+        // a Cyrillic 'а' (U+0430) inside a Latin word looks like "mimosa"
+        ("mimos\u{430}", NameError::MixedScripts),
+        ("mimosa\u{3b1}", NameError::MixedScripts),
+        ("mimosa!", NameError::UnsupportedScript),
+        ("羊 mimosa", NameError::UnsupportedScript),
+        ("mimosa\u{1f642}", NameError::UnsupportedScript),
         // zero-width and bidi format characters render two names as one
         ("mi\u{200b}mosa", NameError::Invisible),
         ("\u{feff}mimosa", NameError::Invisible),
@@ -122,6 +133,83 @@ fn name_length_follows_the_chat_bound_in_bytes() {
 fn internal_spaces_and_unicode_are_allowed() {
     assert_eq!(validate_name("sheep one"), Ok(()));
     assert_eq!(validate_name("ovelha ñandú"), Ok(()));
+}
+
+#[test]
+fn one_script_per_name_with_common_characters_is_allowed() {
+    for name in [
+        "mimosa",
+        "canela",
+        "pudim",
+        "Ångström",
+        "ovelha ñandú",
+        "sheep-1.0_a",
+        "bot 2",
+        "мимоза",
+        "мимоза пудинг",
+        "μιμόζα",
+        "ΜΙΜΟΖΑ",
+        "\u{e9}clair",
+        "x\u{301}\u{302}",
+    ] {
+        assert_eq!(validate_name(name), Ok(()), "{name:?} should be accepted");
+    }
+}
+
+#[test]
+fn a_mark_without_a_letter_before_it_is_refused() {
+    assert_eq!(
+        validate_name("\u{323}mimosa"),
+        Err(NameError::MisplacedMark)
+    );
+    // Marks after a digit, a space or a dot have no letter to attach to.
+    assert_eq!(validate_name("ab 1\u{323}"), Err(NameError::MisplacedMark));
+    assert_eq!(validate_name("mi.\u{323}"), Err(NameError::MisplacedMark));
+    assert_eq!(validate_name("ab \u{323}"), Err(NameError::MisplacedMark));
+}
+
+#[test]
+fn decomposed_accents_are_refused_and_the_composed_form_is_accepted() {
+    // "éclair" typed with e + U+0301 is not NFC: the composed form is the name.
+    assert_eq!(validate_name("e\u{301}clair"), Err(NameError::NotNfc));
+    assert_eq!(validate_name("\u{e9}clair"), Ok(()));
+}
+
+#[test]
+fn normalization_changes_are_refused() {
+    for (name, expected) in [
+        ("\u{ff4d}imosa", NameError::NotNfkc),  // fullwidth m
+        ("\u{1d426}imosa", NameError::NotNfkc), // mathematical bold m
+        ("\u{aa}mimosa", NameError::NotNfkc),   // feminine ordinal indicator
+        ("mi\u{17f}osa", NameError::NotNfkc),   // long s
+        ("\u{1c6}ovelha", NameError::NotNfkc),  // latin small letter dz with caron
+    ] {
+        assert_eq!(validate_name(name), Err(expected), "{name:?}");
+    }
+}
+
+#[test]
+fn combining_joiner_is_refused_as_an_unsupported_character() {
+    assert_eq!(
+        validate_name("a\u{34f}b"),
+        Err(NameError::UnsupportedScript)
+    );
+}
+
+#[test]
+fn overlay_marks_are_refused_even_after_a_letter() {
+    // o + long solidus overlay reads as ø.
+    assert_eq!(validate_name("o\u{338}"), Err(NameError::OverlayMark));
+    assert_eq!(validate_name("mi\u{335}mosa"), Err(NameError::OverlayMark));
+}
+
+#[test]
+fn at_most_two_marks_stack_on_one_letter() {
+    assert_eq!(validate_name("x\u{301}\u{302}"), Ok(()));
+    assert_eq!(
+        validate_name("x\u{301}\u{302}\u{303}"),
+        Err(NameError::StackedMarks)
+    );
 }
 
 #[test]
