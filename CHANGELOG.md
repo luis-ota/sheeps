@@ -13,6 +13,9 @@ in its research and scaffold phase; proposals are not shipped features.
 - An installer animation on interactive terminals: download progress with
   bytes, speed and ETA, and feature cards with their real status. `--quiet`
   turns it off.
+- `sheeps bots add|list|archive`: registers a sheep so that a chat opened with
+  its `--bot` name gets a canvas identity and pulses. Refused until onboarding
+  is finished; archiving keeps existing pins.
 
 ### Changed
 

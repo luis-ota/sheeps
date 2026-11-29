@@ -58,16 +58,18 @@ reader:
 - The pin is protected by a trigger in migration 0014: once set it cannot be
   changed or cleared, so a rename or archive of the bot never re-points a session.
 
-**Current state:** no production path creates rows in `bots`: `create_bot` and
-`save_bot` are called only from tests. So today no session is pinned, no chat
-tile appears, and no pulse is drawn. The bridge is complete but dormant, and it
-starts working only when a producer registers the sheep. A session whose `--bot`
-name is a registered, active bot, once such a producer exists, gets a tile and
-its traffic can produce pulses. A session with an unregistered name, or
-one opened before the pin existed and never resumed while its bot was present,
-stays as before and emits nothing. A terminal opened before the pin is patched with
-the label on its next ensure. The `--bot <ULID>` path is still not a separate
-option: the identity comes from the name lookup.
+**Current state:** the only production writer of `bots` is `sheeps bots add
+<name>`. It creates an active bot with a fresh ULID and refuses a name that an
+active or archived bot already holds. `sheeps bots archive` sets
+`archived_at_ms` and deletes nothing. A chat never creates a bot. With that row
+the bridge works end to end: a session opened with the same `--bot` name is
+pinned, its terminal carries `sheeps.bot_id`, and its human messages become
+foreman-to-tile events. A session with an unregistered name stays as before and
+emits nothing. So does a session opened before the pin existed that has not been
+opened again since its bot was added: the pin is set on the next open. A terminal
+opened before the pin is patched with the label on its next ensure. The
+`--bot <ULID>` path is still not a separate option: the identity comes from the
+name lookup.
 
 ## 4. Chosen source and how it is read
 
@@ -116,8 +118,11 @@ endpoint that fails either check produces no event.
 ## 6. What this does not cover
 
 - In the default `sheeps chat` setup (name `mimosa`) a tile and pulses exist only
-  when a bot named `mimosa` is registered and active in `bots`. No command
-  registers bots yet, so **no event is emitted** in any installation.
+  when a bot named `mimosa` is registered and active in `bots`: run
+  `sheeps bots add mimosa` once. Without it, **no event is emitted**.
+- Pulses for sheep replies, sheep-to-sheep messages, mentions and handoffs are
+  still not emitted, even for a registered sheep: they have no production writer
+  (see `docs/product/canvas.md` §5 and §9).
 - `bots.name` is globally unique, not scoped to a flock. The lookup is exact and
   case-sensitive, like that constraint.
 - Herdr-run sheep (`sheeps.bot_id` with a run) and chat sheep (a chat terminal

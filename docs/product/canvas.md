@@ -111,10 +111,19 @@ or resumed. The session then pins that bot's canonical `BotId` in
 `sheeps.bot_id` with the same ULID. The herd roster shows that terminal as a
 tile, and the feed emits the rows in the table above for that pinned session.
 
-**No command in this repository registers bots today.** `bots` rows are written
-only by tests. So no session gets a pin, no chat tile appears, and no pulse is
-drawn in any installation until a producer creates the bot row. That producer is
-the next change; this bridge only works once it exists.
+**Registering a sheep.** `sheeps bots add <name>` is the producer. It creates an
+active bot with a fresh ULID, and a chat opened with that `--bot` name pins it:
+
+```sh
+sheeps onboarding          # once: bot writes wait for a finished onboarding
+sheeps bots add mimosa     # prints: added mimosa <BOT_ID>
+sheeps chat --bot mimosa   # the session pins <BOT_ID>; its tile and pulses appear
+```
+
+A session opened before `bots add` pins the identity the next time it is opened.
+`sheeps bots archive mimosa` keeps every pin already made: the archived name stops
+pinning new sessions, and the name stays taken. The commands are in
+`docs/product/bot-chat.md`. A chat never registers a bot by itself.
 
 - Name matching is exact and case-sensitive, the same rule as the `UNIQUE`
   constraint on `bots.name`. `bots.name` is global across the store, not scoped
@@ -206,10 +215,15 @@ keys and says `paused` while the motion is paused.
   identity, an unknown or archived name pins nothing and creates no bot, a pinned
   identity survives a rename and an archive, the chat terminal carries
   `sheeps.bot_id` without becoming a run, and a human message written by the
-  coordinator becomes a foreman-to-tile event.
+  coordinator becomes a foreman-to-tile event. The end-to-end path runs too:
+  `sheeps bots add mimosa` through the bot service, then a chat opened through the
+  real coordinator pins the identity and emits the event, and archiving keeps the
+  pin. That test injects the roster (the set of registered ids the feed is given)
+  and uses a recording chat adapter; it does not run a live herdr-core (hc).
 - **Message source: what is not covered.** Only sessions whose `--bot` name
   matches a registered bot have a tile, and the tile is the chat terminal of that
-  session. No command registers bots yet, so no session is pinned in practice.
+  session. Registration is `sheeps bots add <name>`; a name that was never
+  registered is not pinned.
   A sheep started with `sheeps chat --bot` for a name that is not registered is
   not on the canvas, and no pulse names it. Sheep replies and
   sheep-to-sheep messages have no producer, so no pulse is drawn for them. The

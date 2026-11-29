@@ -9,6 +9,7 @@ use clap::builder::StyledStr;
 use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::accounts::{AccountsCommand, PoolsCommand};
+use crate::bots::cli::BotsCommand;
 use crate::integrations::cli::IntegrationsCommand;
 
 /// control plane in the terminal for teams of autonomous agents.
@@ -68,6 +69,8 @@ pub enum Command {
     Pools(PoolsCommand),
     /// list, show and grant the owner's official third-party CLIs
     Integrations(IntegrationsCommand),
+    /// register, list and archive the sheeps a chat can pin to a canvas tile
+    Bots(BotsCommand),
     /// open the interactive TUI (the default when no subcommand is given)
     Tui {
         /// plain text: disables color, animation and unicode ornaments
@@ -267,6 +270,7 @@ mod tests {
             "doctor",
             "accounts",
             "pools",
+            "bots",
             "tui",
             "chat",
             "bench",

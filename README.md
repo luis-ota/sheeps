@@ -137,6 +137,21 @@ See [the implementation contract](docs/architecture/account-routing-implementati
 for commands, persistence, security boundaries, and qualification gates. This
 slice does not claim cross-account native session portability.
 
+## Sheep registry
+
+A chat tile and its canvas pulses need a registered sheep. Register one from the
+CLI; `sheeps chat` never registers a sheep itself:
+
+```sh
+sheeps bots add mimosa
+sheeps chat --bot mimosa
+sheeps bots list --all --json
+sheeps bots archive mimosa
+```
+
+See [bot chat, §7.1](docs/product/bot-chat.md) and
+[canvas, §5 and §9](docs/product/canvas.md) for the rules and what still emits no pulse.
+
 ## 🔐 Principles
 
 1. **Local-first:** state and execution stay close to the user.
