@@ -106,6 +106,46 @@ fn a_run_terminal_wins_over_a_newer_chat_terminal() {
 }
 
 #[test]
+fn a_run_defines_the_tile_over_a_newer_live_chat_terminal() {
+    let sheep = BotId::parse("01K46SHEEPS000000000000001").unwrap();
+    let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
+    let mut run_record = run_terminal(sheep, run, 1_000);
+    let labels = &mut run_record.labels;
+    labels.insert(TASK_LABEL.into(), "run task".into());
+    let mut chat = chat_terminal(sheep, 5_000);
+    chat.title = "chat title".into();
+    let records = vec![run_record, chat];
+    let known: Known = Arc::new(Mutex::new(HashMap::new()));
+
+    let snapshot = project(&records, &known, 6_000);
+
+    assert_eq!(snapshot.bots.len(), 1);
+    assert_eq!(snapshot.bots[0].run_id, Some(run));
+    assert_eq!(snapshot.bots[0].task, "run task");
+}
+
+#[test]
+fn a_finished_chat_terminal_never_defines_the_tile() {
+    let sheep = BotId::parse("01K46SHEEPS000000000000001").unwrap();
+    let run = RunId::parse("01K46SHEEPS000000000000002").unwrap();
+    let mut run_record = run_terminal(sheep, run, 1_000);
+    let labels = &mut run_record.labels;
+    labels.insert(TASK_LABEL.into(), "run task".into());
+    let mut dead_chat = chat_terminal(sheep, 5_000);
+    dead_chat.title = "dead chat".into();
+    dead_chat.state = TerminalState::Finished;
+    let known: Known = Arc::new(Mutex::new(HashMap::new()));
+
+    let with_run = project(&[run_record, dead_chat.clone()], &known, 6_000);
+    assert_eq!(with_run.bots.len(), 1);
+    assert_eq!(with_run.bots[0].run_id, Some(run));
+    assert_eq!(with_run.bots[0].task, "run task");
+
+    let alone = project(&[dead_chat], &known, 6_000);
+    assert!(alone.bots.is_empty(), "a dead chat terminal is not a tile");
+}
+
+#[test]
 fn a_sheep_without_any_terminal_has_nothing_to_attach() {
     let sheep = BotId::parse("01K46SHEEPS000000000000001").unwrap();
     let other = BotId::parse("01K46SHEEPS000000000000003").unwrap();

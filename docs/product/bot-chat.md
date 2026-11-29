@@ -295,7 +295,7 @@ Every gate records: who asked, what exactly was requested, the risk class, the p
 | archive | reversible; nothing is deleted by default; archived sessions leave the default list |
 | fork | phase 2; new session id with a frozen snapshot of context |
 | bot-to-bot | allowed inside the flock, always marked `sheep`, never answers gates |
-| registered identity | `sheeps chat --bot <name>` keeps the name as the display name. When an active bot with that name exists in the flock's bots, the session also pins that bot's identity (`sheep_bot_id`) when it is opened or resumed, and the canvas shows the sheep. A name with no active bot runs as before, creates no bot, and shows no canvas tile. The pin is never changed by a later rename or archive. See `docs/product/canvas.md` §5 |
+| registered identity | `sheeps chat --bot <name>` keeps the name as the display name. When an active bot with that exact name exists in the `bots` table, the session also pins that bot's identity (`sheep_bot_id`) when it is opened or resumed, and the canvas can show the sheep. The name is global, not per flock, and the match is case-sensitive. A name with no active bot runs as before and creates no bot. No command registers bots yet, so today no session is pinned. The pin cannot be changed or cleared, even by a later rename or archive. See `docs/product/canvas.md` §5 |
 
 Session states, as words the human sees:
 

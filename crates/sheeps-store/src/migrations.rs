@@ -261,8 +261,8 @@ mod tests {
     }
 
     /// Upgrading a v10 database from the 9b2e6b4 layout records the anchor in
-    /// 0011, converts the chain, and 0012 verifies the converted rows; 0013
-    /// then leaves the schema at the latest version.
+    /// 0011, converts the chain, and 0012 verifies the converted rows; 0013 and
+    /// 0014 then leave the schema at the latest version.
     #[test]
     fn legacy_v10_upgrades_to_latest_with_verified_anchor() {
         let mut connection = Connection::open_in_memory().unwrap();

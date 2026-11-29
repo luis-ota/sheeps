@@ -557,9 +557,14 @@ fn project(records: &[TerminalRecord], known: &Known, now_ms: u64) -> Snapshot {
         let Some(bot_id) = bot_of(record) else {
             continue;
         };
+        // A finished chat terminal never defines a tile: it has no run and
+        // nothing left to show.
+        if run_of(record).is_none() && !record.is_live() {
+            continue;
+        }
         let replace = latest
             .get(&bot_id)
-            .is_none_or(|current| record.created_ms >= current.created_ms);
+            .is_none_or(|current| projection_rank(record) >= projection_rank(current));
         if replace {
             latest.insert(bot_id, record);
         }
@@ -589,6 +594,12 @@ fn project(records: &[TerminalRecord], known: &Known, now_ms: u64) -> Snapshot {
         bots,
         connection: ConnectionState::Connected,
     }
+}
+
+/// Which terminal defines a bot's tile: a run-bound terminal before a chat
+/// terminal (the same preference `attach_target` uses), then the newest.
+fn projection_rank(record: &TerminalRecord) -> (bool, u64) {
+    (run_of(record).is_some(), record.created_ms)
 }
 
 fn workspace_view(path: String, bot_ids: Vec<BotId>) -> WorkspaceView {

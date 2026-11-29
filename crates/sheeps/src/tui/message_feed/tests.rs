@@ -214,6 +214,9 @@ fn tracker_starts_at_the_end_of_the_real_store_and_then_reports_new_traffic() {
         created_at: ts(1),
     };
     store.create_chat_session(session_row).expect("session");
+    store
+        .pin_chat_sheep_bot_id(session, sheep)
+        .expect("pin identity");
     write_human(&mut store, session, "written before the feed", 2);
 
     let reader = ReaderStore::open(&path).expect("reader");
@@ -340,6 +343,10 @@ fn store_with_session(path: &Path, sheep: BotId) -> (Store, SessionId) {
         created_at: ts(1),
     };
     store.create_chat_session(row).expect("session");
+    // Opening a session pins its registered identity; the feed needs it.
+    store
+        .pin_chat_sheep_bot_id(session, sheep)
+        .expect("pin identity");
     (store, session)
 }
 

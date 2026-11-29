@@ -474,6 +474,32 @@ fn terminal_opened_before_pinning_is_reused_and_gets_its_identity() {
 }
 
 #[test]
+fn a_different_identity_already_on_the_terminal_is_never_overwritten() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    let session = SessionId::from_ulid(Ulid::new());
+    let first = BotId::from_ulid(Ulid::new());
+    let mut spawn = request();
+    spawn.session_id = session;
+    spawn.sheep_bot_id = Some(first);
+    adapter.ensure_terminal(spawn).unwrap();
+
+    let other = BotId::from_ulid(Ulid::new());
+    let mut again = request();
+    again.session_id = session;
+    again.sheep_bot_id = Some(other);
+    adapter.ensure_terminal(again).unwrap();
+
+    let state = port.state.lock().unwrap();
+    assert_eq!(state.spawned, 1, "the terminal is reused");
+    assert_eq!(
+        state.labels.get(BOT_LABEL),
+        Some(&first.to_string()),
+        "an existing identity label is kept"
+    );
+}
+
+#[test]
 fn health_without_core_is_unavailable() {
     let port = FakePort::new();
     let mut adapter = adapter(port);

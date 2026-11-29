@@ -19,6 +19,12 @@ The test fixtures preserve the 0010/0011 SQL and converter source from commits
 v8 data to construct v11 databases independently of the current hook. The
 anchor captured during conversion is not an independent historical witness.
 
-Migration 0013 (`0013_web_accounting.sql`) is the latest. It is plain SQL that
-creates the web accounting tables on upgrade. `StoreAccounting` never creates
-them: it refuses a database where they are absent.
+Migration 0013 (`0013_web_accounting.sql`) creates the web accounting tables on
+upgrade. `StoreAccounting` never creates them: it refuses a database where they
+are absent.
+
+Migration 0014 (`0014_chat_sheep_identity.sql`) is the latest. It adds the
+nullable `chat_sessions.sheep_bot_id` column, a ULID checked by `CHECK`, and a
+trigger that forbids changing or clearing a pinned value. The pin is written
+only by the chat coordinator, once. No command in this repository creates rows
+in `bots` yet, so no session gets a pin until a producer does.

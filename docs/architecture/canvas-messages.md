@@ -18,7 +18,7 @@ identify both ends by an id the canvas can resolve, or emit nothing.
 | chat `messages`, `origin = sheep` (sheep reply) | none: no production path writes it | sender: `chat_sessions.sheep_bot_id` | included in the mapping, no traffic today |
 | chat `messages`, `origin = sheep_to_sheep {from,to}` | none: only the domain type and tests | `from`/`to` are sheep names | **used** if written; no traffic today |
 | chat `messages`, `origin = system` | `ChatCoordinator::system_message` (turn, gate, delivery notices) | none (no sheep is the author) | **skipped**: not traffic between endpoints |
-| chat `chat_approvals` (gate request) | `ChatCoordinator` `request_chat_approval` (`actions.rs`) | sender: `chat_sessions.bot_id`; receiver: the human | **used** → pulse to the foreman, `gate = true` |
+| chat `chat_approvals` (gate request) | `ChatCoordinator` `request_chat_approval` (`actions.rs`) | sender: `chat_sessions.sheep_bot_id` (pinned); receiver: the human | **used** (only for a pinned session) → pulse to the foreman, `gate = true` |
 | handoff of the capataz | none in code. `handoff` exists only in `sheeps-browser` (human takeover of a browser tab) | — | **rejected**, nothing to observe |
 | herdr events (`HerdrEvent`) | `hc` lifecycle: created, status, finished, removed | terminal ids only, no messages | **rejected**: not sheep-to-sheep traffic |
 | run `approvals` (`ApprovalRecord`) | no production writer for runs: `BOT_LABEL` only appears in tests | run id → bot id would be needed | **rejected** for now: no real producer |
@@ -52,11 +52,18 @@ reader:
 - The session's terminal is spawned with `sheeps.bot_id = <ULID>` as well as
   `sheeps.bot`. `RunOwnership` needs run, attempt and spawn labels too, so the
   chat terminal never reads as a run, and `cancel` and reconcile do not touch it.
-- The reader joins through `COALESCE(cs.sheep_bot_id, cs.bot_id)`. A session
-  without a pin keeps the old name, which matches no roster tile.
+- The reader takes only `cs.sheep_bot_id`. A session without a pin is read past
+  (its cursor advances) and produces no record. The display name is never an
+  endpoint, not even as a fallback.
+- The pin is protected by a trigger in migration 0014: once set it cannot be
+  changed or cleared, so a rename or archive of the bot never re-points a session.
 
-**Current state:** a session whose `--bot` name is a registered, active bot gets a
-tile and its traffic can produce pulses. A session with an unregistered name, or
+**Current state:** no production path creates rows in `bots`: `create_bot` and
+`save_bot` are called only from tests. So today no session is pinned, no chat
+tile appears, and no pulse is drawn. The bridge is complete but dormant, and it
+starts working only when a producer registers the sheep. A session whose `--bot`
+name is a registered, active bot, once such a producer exists, gets a tile and
+its traffic can produce pulses. A session with an unregistered name, or
 one opened before the pin existed and never resumed while its bot was present,
 stays as before and emits nothing. A terminal opened before the pin is patched with
 the label on its next ensure. The `--bot <ULID>` path is still not a separate
@@ -109,8 +116,10 @@ endpoint that fails either check produces no event.
 ## 6. What this does not cover
 
 - In the default `sheeps chat` setup (name `mimosa`) a tile and pulses exist only
-  when a bot named `mimosa` is registered and active in `bots`. Without it there
-  is no identity to pin, and **no event is emitted**.
+  when a bot named `mimosa` is registered and active in `bots`. No command
+  registers bots yet, so **no event is emitted** in any installation.
+- `bots.name` is globally unique, not scoped to a flock. The lookup is exact and
+  case-sensitive, like that constraint.
 - Herdr-run sheep (`sheeps.bot_id` with a run) and chat sheep (a chat terminal
   with `sheeps.bot_id` and no run) share the identity space but not the
   ownership: a chat tile cannot be attached from the canvas.

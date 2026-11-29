@@ -13,3 +13,12 @@ ALTER TABLE chat_sessions ADD COLUMN sheep_bot_id TEXT
         length(sheep_bot_id) = 26
         AND sheep_bot_id NOT GLOB '*[^0123456789ABCDEFGHJKMNPQRSTVWXYZ]*'
     ));
+
+-- Once pinned, the identity never changes and is never cleared. Re-writing the
+-- same value is not a change. The pin itself (NULL to a value) is allowed.
+CREATE TRIGGER chat_sessions_sheep_identity_immutable
+BEFORE UPDATE OF sheep_bot_id ON chat_sessions
+WHEN OLD.sheep_bot_id IS NOT NULL AND NEW.sheep_bot_id IS NOT OLD.sheep_bot_id
+BEGIN
+    SELECT RAISE(ABORT, 'chat session sheep identity is immutable once pinned');
+END;

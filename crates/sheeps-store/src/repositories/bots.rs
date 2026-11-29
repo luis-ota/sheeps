@@ -165,6 +165,11 @@ impl crate::writer::Store {
 
     /// Identity of the active (not archived) bot with this name, if any.
     /// Never creates a bot: an unknown or archived name yields `None`.
+    ///
+    /// The match is exact and case-sensitive, the same rule as the `UNIQUE`
+    /// constraint on `bots.name`, which stores names as given. The onboarding
+    /// normalizer (`normalize_display_name`) is deliberately not applied: it
+    /// would match names that the store never stored in that form.
     pub fn active_bot_id_by_name(&self, name: &str) -> Result<Option<BotId>, StoreError> {
         validate_text(name, "name", 200)?;
         let raw = self

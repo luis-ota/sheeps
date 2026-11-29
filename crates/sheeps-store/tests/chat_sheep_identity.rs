@@ -150,26 +150,66 @@ fn archived_bot_is_not_resolved_and_a_pinned_identity_survives_rename_and_archiv
 }
 
 #[test]
-fn canvas_feed_reads_the_pinned_identity_and_falls_back_to_the_name() {
+fn canvas_feed_reports_only_pinned_sessions_and_never_their_display_name() {
     let directory = tempfile::tempdir().unwrap();
     let path = database_path(&directory);
     let mut store = open(&directory);
     let mimosa = register(&mut store, "mimosa");
     let pinned = new_session(&mut store, "mimosa");
     store.pin_chat_sheep_bot_id(pinned, mimosa).unwrap();
-    let unpinned = new_session(&mut store, "ghost");
+    // A display name that looks like a ULID is still not an identity.
+    let lookalike = "01K46SHEEPS000000000000009";
+    let unpinned = new_session(&mut store, lookalike);
     write_human(&mut store, pinned, 2);
     write_human(&mut store, unpinned, 3);
 
     let reader = ReaderStore::open(&path).unwrap();
-    let (records, _) = reader
+    let (records, cursor) = reader
         .chat_traffic_after(ChatTrafficCursor::default(), 100)
         .unwrap();
 
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 1, "the unpinned session emits nothing");
     assert_eq!(records[0].session_bot, mimosa.to_string());
     assert_eq!(records[0].kind, ChatTrafficKind::HumanMessage);
-    assert_eq!(records[1].session_bot, "ghost");
+    assert!(
+        records.iter().all(|record| record.session_bot != lookalike),
+        "no record names a display name"
+    );
+    assert!(cursor.messages > 0, "rows without a pin are still consumed");
+}
+
+#[test]
+fn a_pinned_identity_cannot_be_changed_by_an_update() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let mimosa = register(&mut store, "mimosa");
+    let other = BotId::from_ulid(Ulid::new());
+    let session = new_session(&mut store, "mimosa");
+    store.pin_chat_sheep_bot_id(session, mimosa).unwrap();
+
+    let changed = store.connection().execute(
+        "UPDATE chat_sessions SET sheep_bot_id = ?2 WHERE id = ?1",
+        rusqlite::params![session.to_string(), other.to_string()],
+    );
+    assert!(changed.is_err(), "the trigger aborts the change");
+    let cleared = store.connection().execute(
+        "UPDATE chat_sessions SET sheep_bot_id = NULL WHERE id = ?1",
+        [session.to_string()],
+    );
+    assert!(cleared.is_err(), "a pinned identity cannot be cleared");
+    assert_eq!(
+        store.get_chat_session(session).unwrap().sheep_bot_id,
+        Some(mimosa)
+    );
+
+    // Re-writing the same value is not a change and stays allowed.
+    store
+        .connection()
+        .execute(
+            "UPDATE chat_sessions SET sheep_bot_id = ?2 WHERE id = ?1",
+            rusqlite::params![session.to_string(), mimosa.to_string()],
+        )
+        .expect("same identity is not a change");
 }
 
 #[test]

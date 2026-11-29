@@ -297,9 +297,15 @@ impl ChatAdapter for HerdrChatAdapter {
                 .filter(|_| !record.labels.contains_key(BOT_LABEL));
             if let Some(sheep) = unlabelled {
                 let patch = LabelPatch(BTreeMap::from([(BOT_LABEL.to_owned(), sheep.to_string())]));
-                let _ = self
+                if let Err(error) = self
                     .runtime
-                    .block_on(self.port.set_labels(record.terminal_ref(), patch));
+                    .block_on(self.port.set_labels(record.terminal_ref(), patch))
+                {
+                    tracing::warn!(
+                        error = %error,
+                        "chat terminal identity label was not written; no canvas tile until a later ensure succeeds"
+                    );
+                }
             }
             return self.binding(record.terminal_ref(), request.generation.max(1));
         }
