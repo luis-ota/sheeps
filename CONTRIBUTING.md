@@ -42,11 +42,13 @@ Releases are drafts first. A publication is always a separate, reviewed step.
    `## [X.Y.Z] - YYYY-MM-DD` with at least one bullet under it in
    `CHANGELOG.md`. Choose the version deliberately; CI never bumps it.
 2. With that commit on `main`, an approved annotated tag `vX.Y.Z` on that commit
-   starts `release.yml`. A manual run (`workflow_dispatch`) is allowed only from
-   `main` and takes the existing tag as its `tag` input.
-3. The workflow checks that the tag is a stable semver tag on `main`, that it
-   matches the Cargo version, and that the changelog section exists with real
-   entries. It runs the quality gates, then `scripts/package-linux.sh` builds
+   starts `release.yml`. A manual run (`workflow_dispatch`, from `main`, with the
+   existing tag as its `tag` input) is a dry run: it runs the gates and builds the
+   bundle, and stops before the `draft` job. Only a tag push creates a draft.
+3. The workflow checks that the tag is a stable semver tag, that its commit is in
+   the first-parent history of `main`, that it matches the Cargo version, and that
+   the changelog section exists with real entries. It runs the quality gates,
+   then `scripts/package-linux.sh` builds
    Linux x86_64, smoke-tests `--help`, writes a reproducible archive and
    `SHA256SUMS`, and creates a **draft release** with `--latest=false`. A draft
    is never marked latest, and the workflow never publishes it.
@@ -63,21 +65,21 @@ Releases are drafts first. A publication is always a separate, reviewed step.
 These are GitHub settings, not code. The repository owner applies them by hand,
 and no change in this repository applies them. Status:
 
-- **Tag ruleset "release tags" for `v*`: applied.** Creation, update and deletion
-  of `v*` tags are blocked, and so are non-fast-forward updates. Only the admin
-  can bypass it. A tag must still be created on a commit that is on `main`:
-  rulesets cannot check commit ancestry, so the release workflow enforces that
-  with its `merge-base --is-ancestor` check.
-- **`release` environment: applied, restricted to `v*` tags.** The `draft` job
-  runs in it (`environment: release`), so the job only sees deployments from
-  `v*` tags. A manual run (`workflow_dispatch`) comes from `main`, which this
-  rule does not allow; decide how manual runs reach the draft job before using
-  them.
-- **Required reviewers on `release`: not applied.** The current plan (private
-  repository, free account) does not support them. Until a plan supports them,
-  the human gate is the tag ruleset (only the admin creates `v*` tags) together
-  with the manual publication of the draft. When a plan supports it, add the
-  owner as a required reviewer on `release`.
+- **Tag ruleset "release tags" for `v*`: configured, not enforced on the current
+  plan.** Its rules (creation, update and deletion of `v*` tags blocked, and
+  non-fast-forward updates too; only the admin can bypass) take effect only on
+  GitHub Pro or Team, or once the repository is public. On this private
+  repository under the free plan they are not applied. The workflow's
+  first-parent check is the only ancestry control: rulesets cannot check it.
+- **`release` environment: configured with a `v*` tag policy, not enforced on the
+  current plan.** The `draft` job runs in it (`environment: release`). Deployment
+  branch and tag policies have the same plan limit as rulesets, so the tag
+  restriction does not apply here either.
+- **Required reviewers on `release`: not available.** The current plan does not
+  support them. When a plan supports them, add the owner as a required reviewer.
+- **The real gate today:** the repository has a single collaborator, the owner,
+  who creates the tag and publishes the draft by hand. No tag or release is
+  published without that manual step, and the workflow never publishes.
 - **Approval for outside contributors: not applicable yet.** "Require approval
   for all external contributors" exists only for public repositories. Today
   "Run workflows from fork pull requests" is off on this private repository.

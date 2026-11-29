@@ -8,7 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing vMAJOR.MINOR.PATCH tag on main to package as a draft'
+        description: >-
+          Existing vMAJOR.MINOR.PATCH tag on main. Dry run only: runs the gates and
+          packages the bundle, but never creates a draft. Only a tag push creates one.
         required: true
         type: string
 
@@ -54,7 +56,13 @@ jobs:
           git checkout --detach "refs/tags/$tag"
           commit=$(git rev-parse --verify "refs/tags/$tag^{commit}")
           [ "$(git rev-parse HEAD)" = "$commit" ] || { echo 'error: checkout is not the tag commit' >&2; exit 1; }
-          git merge-base --is-ancestor HEAD origin/main || { echo 'error: tag commit is not on main' >&2; exit 1; }
+          # First-parent history of main, written to a file: piping into grep -q
+          # can SIGPIPE git under pipefail and fail a commit that is present.
+          git rev-list --first-parent origin/main > "$RUNNER_TEMP/main-first-parent.txt"
+          grep -qx "$commit" "$RUNNER_TEMP/main-first-parent.txt" || {
+            echo 'error: tag commit is not on the first-parent history of main (merge it with --no-ff, tag the merge commit, or tag main itself)' >&2
+            exit 1
+          }
           version=$(awk '/^\[workspace.package\]/{p=1; next} /^\[/{p=0} p && /^version = /{gsub(/"/, "", $3); print $3}' Cargo.toml)
           [ "v$version" = "$tag" ] || { echo "error: Cargo version $version does not match $tag" >&2; exit 1; }
           awk -v h="## [$version] - " 'index($0, h) == 1 {found = 1; next} found && /^## / {exit} found {print} END {exit !found}' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md" || { echo 'error: no changelog section for this version' >&2; exit 1; }
@@ -99,6 +107,8 @@ jobs:
 
   draft:
     name: Create draft (not published)
+    # Only a tag push creates a draft; workflow_dispatch stops after the build (dry run).
+    if: github.event_name == 'push'
     needs: build
     runs-on: instabox-medium
     timeout-minutes: 15
