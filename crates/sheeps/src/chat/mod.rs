@@ -25,15 +25,15 @@ use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort};
 
 use crate::service::AppContext;
 
-/// Sheep argv for `sheeps chat` when none is given after `--`: the binary of
-/// the adapter's engine (`agy` for `--adapter agy`), else `opencode` as before.
-/// The argv is exactly the binary name; no permission or mode flag is added.
+/// Sheep argv for `sheeps chat` when none is given after `--`. Only the `agy`
+/// adapter changes it: `["agy"]`. Every other adapter keeps `["opencode"]`, as
+/// before. The argv is exactly the binary name; no permission or mode flag is
+/// added, and an explicit command always wins.
 pub fn default_command(adapter: &str, command: Vec<String>) -> Vec<String> {
     if !command.is_empty() {
         return command;
     }
-    let binary =
-        sheeps_core::onboarding::engine_spec(adapter).map_or("opencode", |spec| spec.binary);
+    let binary = if adapter == "agy" { "agy" } else { "opencode" };
     vec![binary.to_owned()]
 }
 
@@ -79,20 +79,29 @@ mod tests {
 
     #[test]
     fn other_adapters_keep_the_previous_opencode_default() {
-        assert_eq!(
-            default_command("opencode", Vec::new()),
-            vec!["opencode".to_owned()]
-        );
-        assert_eq!(
-            default_command("fake", Vec::new()),
-            vec!["opencode".to_owned()]
-        );
+        for adapter in [
+            "opencode",
+            "claude",
+            "codex",
+            "gemini",
+            "aider",
+            "fake",
+            "unknown-engine",
+        ] {
+            assert_eq!(
+                default_command(adapter, Vec::new()),
+                vec!["opencode".to_owned()],
+                "adapter {adapter}"
+            );
+        }
     }
 
     #[test]
     fn an_explicit_command_is_never_replaced() {
         let explicit = vec!["sh".to_owned(), "-c".to_owned()];
         assert_eq!(default_command("agy", explicit.clone()), explicit);
+        assert_eq!(default_command("claude", explicit.clone()), explicit);
+        assert_eq!(default_command("opencode", explicit.clone()), explicit);
     }
 
     #[test]

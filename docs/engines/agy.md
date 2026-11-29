@@ -68,13 +68,22 @@ sheeps does not drive its API.
 
 ## Known limitations
 
-- The chat sandbox passes only the allowlisted variables (see
-  `DEFAULT_ENV_ALLOWLIST` in `crates/sheeps-herdr/src/chat.rs`). `HOME` and
-  `XDG_*` pass; the D-Bus session address, `GEMINI_API_KEY`, `GOOGLE_*` and
-  `AGY_ADC_AUTH` do not. If agy finds its credentials only through the keyring
-  or those variables, a sign-in may be asked again inside the chat. This is
-  inferred from the allowlist; it was not tested against a live agy session.
-  sheeps does not widen the allowlist for an engine.
+- The chat sandbox runs every sheep with `env -i` and re-injects only the
+  allowlisted variables (`DEFAULT_ENV_ALLOWLIST` in
+  `crates/sheeps-herdr/src/chat.rs`). `HOME` and `XDG_*` pass. These do **not**
+  pass: `GEMINI_API_KEY`, `GOOGLE_API_KEY`, every `GOOGLE_*` variable (including
+  `GOOGLE_GENAI_USE_VERTEXAI` and `GOOGLE_CLOUD_PROJECT`), `AGY_ADC_AUTH`, and the
+  D-Bus session address that the keyring needs.
+- Consequently, inside `sheeps chat` these agy modes are **not supported**:
+  the Gemini API key mode (`GEMINI_API_KEY`, with `modelProvider` set to
+  `gemini`), the Application Default Credentials mode (`AGY_ADC_AUTH`, with
+  `gcloud` credentials), and the Gemini Enterprise / Google Cloud variables. The
+  keyring sign-in is also not supported there, because the D-Bus address is
+  missing. Run agy in a terminal outside sheeps for those modes, or use the
+  account sign-in that works without them. Whether that account sign-in works
+  inside the chat was not tested against a live agy session.
+- sheeps does not widen the allowlist for an engine. Doing so would forward
+  credentials to every sheep and is a separate security decision.
 - The login may expire or be removed outside sheeps. sheeps does not notice.
   Check it with `agy` itself.
 

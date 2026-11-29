@@ -69,7 +69,7 @@ impl Screen {
             };
         }
         self.toast = Some(format!(
-            "rescanned · {} authenticated cli{}",
+            "rescanned · {} selectable cli{}",
             self.cli_ids.len(),
             if self.cli_ids.len() == 1 { "" } else { "s" }
         ));
