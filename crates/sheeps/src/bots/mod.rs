@@ -26,8 +26,12 @@ pub const MAX_NAME_BYTES: usize = 200;
 pub enum NameError {
     Empty,
     TooLong,
-    Control,
+    /// A control, zero-width or bidi format character: the terminal would show
+    /// two different names as the same text.
+    Invisible,
     Padded,
+    /// The name parses as a bot id, so an id reference could mean this bot.
+    LooksLikeId,
 }
 
 impl fmt::Display for NameError {
@@ -35,15 +39,17 @@ impl fmt::Display for NameError {
         match self {
             Self::Empty => write!(formatter, "name is empty"),
             Self::TooLong => write!(formatter, "name is longer than {MAX_NAME_BYTES} bytes"),
-            Self::Control => write!(formatter, "name contains a control character"),
+            Self::Invisible => write!(formatter, "name contains a control or invisible character"),
             Self::Padded => write!(formatter, "name starts or ends with whitespace"),
+            Self::LooksLikeId => write!(formatter, "name looks like a bot id"),
         }
     }
 }
 
 /// Checks a sheep name. The chat accepts any non-empty name without NUL up to
-/// the same bound; this also refuses control characters and padding, so a name
-/// that is registered is one a person can type and read back exactly.
+/// the same bound; this also refuses characters the terminal does not keep
+/// (`sanitize::keeps`), padding, and names that parse as a bot id. The last rule
+/// keeps `archive` unambiguous: an id reference always means that id.
 pub fn validate_name(name: &str) -> Result<(), NameError> {
     if name.is_empty() {
         return Err(NameError::Empty);
@@ -51,13 +57,21 @@ pub fn validate_name(name: &str) -> Result<(), NameError> {
     if name.len() > MAX_NAME_BYTES {
         return Err(NameError::TooLong);
     }
-    if name.chars().any(char::is_control) {
-        return Err(NameError::Control);
+    if name.chars().any(|ch| !crate::sanitize::keeps(ch)) {
+        return Err(NameError::Invisible);
     }
     if name.trim() != name {
         return Err(NameError::Padded);
     }
+    if looks_like_id(name) {
+        return Err(NameError::LooksLikeId);
+    }
     Ok(())
+}
+
+/// Whether the text parses as a bot id, in either letter case.
+fn looks_like_id(name: &str) -> bool {
+    BotId::parse(name).is_ok() || BotId::parse(&name.to_ascii_uppercase()).is_ok()
 }
 
 /// A failed bot operation, with the exit code the CLI reports for it.

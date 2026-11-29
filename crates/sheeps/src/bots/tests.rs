@@ -3,6 +3,7 @@
 use sheeps_core::ids::BotId;
 use sheeps_core::time::Timestamp;
 use sheeps_store::Store;
+use sheeps_store::model::NewBot;
 use ulid::Ulid;
 
 use super::{
@@ -83,10 +84,18 @@ fn invalid_names_are_refused_before_anything_is_written() {
         (" mimosa", NameError::Padded),
         ("mimosa ", NameError::Padded),
         ("   ", NameError::Padded),
-        ("mi\nmosa", NameError::Control),
-        ("mi\tmosa", NameError::Control),
-        ("mi\0mosa", NameError::Control),
-        ("mi\u{7}mosa", NameError::Control),
+        ("mi\nmosa", NameError::Invisible),
+        ("mi\tmosa", NameError::Invisible),
+        ("mi\0mosa", NameError::Invisible),
+        ("mi\u{7}mosa", NameError::Invisible),
+        // zero-width and bidi format characters render two names as one
+        ("mi\u{200b}mosa", NameError::Invisible),
+        ("\u{feff}mimosa", NameError::Invisible),
+        ("mi\u{202e}mosa", NameError::Invisible),
+        ("mimosa\u{2066}", NameError::Invisible),
+        // a name that parses as an id is refused in either letter case
+        ("01ARZ3NDEKTSV4RRFFQ69G5FAV", NameError::LooksLikeId),
+        ("01arz3ndektsv4rrffq69g5fav", NameError::LooksLikeId),
     ] {
         let error = add(&mut store, name, at(1)).expect_err(name);
         assert!(
@@ -113,6 +122,56 @@ fn name_length_follows_the_chat_bound_in_bytes() {
 fn internal_spaces_and_unicode_are_allowed() {
     assert_eq!(validate_name("sheep one"), Ok(()));
     assert_eq!(validate_name("ovelha ñandú"), Ok(()));
+}
+
+#[test]
+fn an_id_refused_as_a_name_is_refused_and_writes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let ulid = BotId::from_ulid(Ulid::new()).to_string();
+    assert!(matches!(
+        add(&mut store, &ulid, at(1)),
+        Err(BotsError::InvalidName(NameError::LooksLikeId))
+    ));
+    assert_eq!(bot_count(&store, true), 0);
+}
+
+#[test]
+fn an_id_reference_never_reaches_another_bot() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open(&directory);
+    let target = add(&mut store, "ortiga", at(1)).expect("add ortiga");
+    let other = add(&mut store, "mimosa", at(2)).expect("add mimosa");
+
+    // Archiving by one bot's id archives that bot and no other.
+    let ArchiveOutcome::Archived(bot) =
+        archive(&mut store, &target.bot_id.to_string(), at(3)).expect("archive by id")
+    else {
+        panic!("the first archive of ortiga must report archived");
+    };
+    assert_eq!(bot.bot_id, target.bot_id);
+    assert_eq!(store.get_bot(other.bot_id).unwrap().archived_at_ms, None);
+
+    // Validation is the only door for a name, and it refuses id-shaped names.
+    // A name written past it still resolves by id first, so the reference
+    // keeps meaning the bot with that id.
+    let impostor = store
+        .create_bot(NewBot {
+            bot_id: BotId::from_ulid(Ulid::new()),
+            name: other.bot_id.to_string(),
+            role: None,
+            provider: None,
+            workspace: None,
+            policy_version: None,
+            created_at_ms: 3,
+        })
+        .expect("a store write bypasses the cli check");
+    assert_eq!(
+        resolve(&store, &other.bot_id.to_string()).unwrap().bot_id,
+        other.bot_id,
+        "the id is tried first"
+    );
+    assert_eq!(store.get_bot(impostor.bot_id).unwrap().archived_at_ms, None);
 }
 
 #[test]

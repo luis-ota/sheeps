@@ -180,7 +180,8 @@ fn check_onboarded(config: &SheepsConfig) -> Result<(), BotsCliError> {
     }
 }
 
-/// The writer lock is held by a running chat or TUI; a busy store says so.
+/// The writer lock is held by a running sheeps chat (or another writer process);
+/// `Store::open` refuses at once instead of waiting.
 fn open_writer(context: &AppContext) -> Result<Store, BotsCliError> {
     context.open_store().map_err(store_error)
 }
@@ -192,7 +193,7 @@ fn store_error(error: StoreError) -> BotsCliError {
 fn store_message(error: &StoreError) -> String {
     match error {
         StoreError::WriterAlreadyRunning { .. } => {
-            "the store is busy: another sheeps process is writing; try again when it finishes"
+            "the store is busy: a running sheeps chat holds the writer; close it and try again"
                 .to_owned()
         }
         other => other.to_string(),
@@ -232,7 +233,7 @@ fn print_json(value: Value) {
 
 #[cfg(test)]
 mod tests {
-    use clap::{CommandFactory, Parser};
+    use clap::Parser;
     use sheeps_core::config::SetupConfig;
     use sheeps_core::onboarding::OnboardingState;
 
@@ -260,11 +261,27 @@ mod tests {
         }
     }
 
+    /// The rendered `sheeps bots --help`, from the localized command tree the
+    /// binary uses: every line that starts at column 0 is lowercase.
     #[test]
-    fn help_is_lowercase_and_lists_the_three_actions() {
-        let help = Harness::command().render_long_help().to_string();
+    fn help_lists_the_three_actions_in_lowercase() {
+        let mut root = crate::cli::localized_command();
+        let help = root
+            .find_subcommand_mut("bots")
+            .expect("bots is a subcommand")
+            .render_long_help()
+            .to_string();
         for word in ["add", "list", "archive"] {
-            assert!(help.contains(word), "help misses {word}");
+            assert!(help.contains(word), "help misses {word}: {help}");
+        }
+        for line in help
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with(' '))
+        {
+            assert!(
+                !line.starts_with(char::is_uppercase),
+                "uppercase help line: {line}"
+            );
         }
     }
 

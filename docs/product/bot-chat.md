@@ -309,18 +309,39 @@ sheeps bots list           # active bots; --all adds archived ones; --json for s
 sheeps bots archive mimosa # by name or id; nothing is deleted, pins are kept
 ```
 
-- Names follow the chat's `--bot` rule, matched exactly: no empty name, no control
-  character, no spaces at either end, at most 200 bytes. Internal spaces and
-  unicode are fine.
+- Names follow the chat's `--bot` rule, matched exactly: no empty name, at most
+  200 bytes, no spaces at either end. Internal spaces and unicode are fine.
+  Refused on top of that: any control, zero-width or bidi format character (the
+  terminal would show two names as the same text), and a name that parses as a
+  bot id in either letter case (so an id always means that bot).
 - A name held by an active bot is refused. A name held by an archived bot is also
   refused: archived names stay taken, since there is no rename or delete yet.
 - Archiving keeps every pin already made. A new session with an archived name is
   not pinned, and it runs as before.
-- The store has one writer. While another sheeps process holds it (for example a
-  running `sheeps chat`), `bots add` and `bots archive` stop at once with "the
-  store is busy"; run them again after it closes. `bots list` only reads, so it
-  works at any time.
+- Registering while a chat is open does not pin that chat. The pin is set when a
+  session is opened, so run `sheeps chat --bot <name>` again after `bots add`.
+- The store has one writer. A running `sheeps chat` holds it, and `bots add` and
+  `bots archive` then stop at once with "the store is busy"; close the chat and
+  run them again. `bots list` only reads, so it works at any time, and it prints
+  "no bots yet" when the store does not exist.
+- Shared namespace with automation. The automation edge (`sheeps-server`) finds a
+  sheep by the same `bots` name, active rows only. It creates runs only for a bot
+  that also has a `bot_versions` row, and `bots add` writes none, so a registered
+  name cannot run anything through it today. The `sheeps` binary does not link
+  `sheeps-server`, so no `sheeps` command reaches that path. When a bot version
+  command exists, a name registered here becomes runnable there.
 - What pulses still do not cover is in `docs/product/canvas.md` §9.
+
+Exit codes of `sheeps bots`:
+
+| code | meaning |
+|---|---|
+| 0 | done, or nothing to do (`archive` of an archived bot, `list` with no store) |
+| 2 | invalid name or usage |
+| 3 | store or config failure, including a busy store |
+| 4 | no bot with that name or id |
+| 5 | name taken: by an active bot, or by an archived one |
+| 6 | onboarding not finished; writes are refused |
 
 Session states, as words the human sees:
 

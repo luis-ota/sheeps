@@ -218,7 +218,8 @@ keys and says `paused` while the motion is paused.
   coordinator becomes a foreman-to-tile event. The end-to-end path runs too:
   `sheeps bots add mimosa` through the bot service, then a chat opened through the
   real coordinator pins the identity and emits the event, and archiving keeps the
-  pin.
+  pin. That test injects the roster (the set of registered ids the feed is given)
+  and uses a recording chat adapter; it does not run a live herdr-core (hc).
 - **Message source: what is not covered.** Only sessions whose `--bot` name
   matches a registered bot have a tile, and the tile is the chat terminal of that
   session. Registration is `sheeps bots add <name>`; a name that was never
