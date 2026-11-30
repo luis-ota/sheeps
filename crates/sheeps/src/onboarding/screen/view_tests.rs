@@ -250,11 +250,10 @@ fn confirm_card_bottom_border_is_not_overwritten_by_disclaimer() {
             note_row > bottom_row,
             "disclaimer (row {note_row}) must sit below bottom border (row {bottom_row})"
         );
-        for row in (top_row + 1)..bottom_row {
+        for (row, line) in lines.iter().enumerate().take(bottom_row).skip(top_row + 1) {
             assert!(
-                lines[row].contains('│'),
-                "confirm card row {row} missing side border: {:?}",
-                lines[row]
+                line.contains('│'),
+                "confirm card row {row} missing side border: {line:?}"
             );
         }
     }
