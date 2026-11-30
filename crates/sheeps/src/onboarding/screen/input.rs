@@ -542,12 +542,12 @@ impl Screen {
                     self.needs_redraw = true;
                     return;
                 }
-                self.mouse_drag = MouseDragMode::Screen;
-                self.screen_selection.start(mouse.column, mouse.row);
                 let action = self.action_at(position).cloned();
                 if let Some(action) = action
                     && action != Action::Composer
                 {
+                    self.screen_selection.clear();
+                    self.mouse_drag = MouseDragMode::None;
                     let double = self.last_click.as_ref().is_some_and(|(last, at)| {
                         last == &action && now.saturating_duration_since(*at) <= DOUBLE_CLICK
                     });
@@ -557,6 +557,9 @@ impl Screen {
                         Some((action.clone(), now))
                     };
                     self.activate_action(action, double);
+                } else {
+                    self.mouse_drag = MouseDragMode::Screen;
+                    self.screen_selection.start(mouse.column, mouse.row);
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => match self.mouse_drag {
@@ -580,7 +583,6 @@ impl Screen {
                         .and_then(|buf| self.screen_selection.finish(buf));
                     if let Some(text) = copied {
                         self.pending_copy = Some(text);
-                        self.set_toast("copied to clipboard", now);
                     } else {
                         self.screen_selection.clear();
                     }

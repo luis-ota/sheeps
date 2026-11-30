@@ -327,6 +327,12 @@ impl Context {
             bots_talk: proposal.bots_talk,
             updated_at: Some(now()),
         });
+        // Register bots in the flock store before writing `config.toml` or
+        // advancing the draft to `Done`. `register_confirmed_bots` is
+        // idempotent on `NameInUse`/`NameArchived`, so a failure here leaves
+        // `config.toml` untouched, matching `Stage::Failed`'s guarantee that
+        // nothing was written to config.
+        self.register_confirmed_bots(proposal)?;
         // The draft records the confirmed state before the authoritative write.
         // A crash between the two leaves `Done` without a confirmed config, which
         // `Screen::new` already resumes at the card. A failed save stops here.
@@ -349,7 +355,6 @@ impl Context {
                 Err(restore) => Err(format!("{failure}; {restore}")),
             };
         }
-        self.register_confirmed_bots(proposal)?;
         self.existing = Some(config);
         Ok(())
     }
@@ -881,5 +886,62 @@ mod tests {
         let encoded = toml::to_string_pretty(&sheep).expect("encode");
         let decoded: SetupSheep = toml::from_str(&encoded).expect("decode");
         assert_eq!(decoded, sheep);
+    }
+
+    #[test]
+    fn confirm_does_not_write_config_when_bot_registration_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "sheeps-onboarding-confirm-fail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("state.sqlite3")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let mut ctx = Context::synthetic(
+            dir.clone(),
+            None,
+            Draft {
+                state: Some(OnboardingState::Confirming),
+                ..Draft::default()
+            },
+        );
+        let timestamp = now();
+        let mut evidence = sheeps_core::onboarding::EngineEvidence::new("opencode");
+        evidence.authenticated = true;
+        evidence.sessions_30d = 4;
+        evidence.sessions_7d = 1;
+        evidence.last_session = Some(timestamp);
+        let report = sheeps_core::onboarding::assess(&[evidence], timestamp, 10);
+        let proposal = proposal();
+        let catalogs = BTreeMap::new();
+
+        let result = ctx.confirm(Confirmation {
+            project: "fix a control plane",
+            proposal: &proposal,
+            engine: "opencode",
+            plan: None,
+            fallback: None,
+            report: &report,
+            source: DetectionSource::Detection,
+            catalogs: &catalogs,
+        });
+
+        assert!(result.is_err(), "expected bot registration failure");
+        assert!(
+            !ctx.config_path.exists(),
+            "config.toml must not be written when bot registration fails"
+        );
+        assert!(ctx.existing.is_none());
+        assert_eq!(ctx.draft.state, Some(OnboardingState::Confirming));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

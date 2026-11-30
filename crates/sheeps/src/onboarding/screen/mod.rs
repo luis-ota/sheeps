@@ -18,8 +18,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
-use crossterm::execute;
+use crossterm::event::{self, Event};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Rect;
@@ -27,7 +26,7 @@ use ratatui::layout::Rect;
 use crate::tui::theme::{ColorLevel, Palette};
 use crate::tui::{EmbeddedBackend, TerminalGuard};
 
-use model::{FrameLayout, Screen};
+use model::{FrameLayout, MouseDragMode, Screen};
 use persist::Context;
 
 const EXIT_OK: u8 = 0;
@@ -121,21 +120,6 @@ pub(crate) fn run(options: ScreenOptions) -> u8 {
     )
 }
 
-struct BracketedPasteGuard;
-
-impl BracketedPasteGuard {
-    fn enter() -> Self {
-        let _ = execute!(io::stdout(), EnableBracketedPaste);
-        Self
-    }
-}
-
-impl Drop for BracketedPasteGuard {
-    fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableBracketedPaste);
-    }
-}
-
 fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
     let guard = match TerminalGuard::enter() {
         Ok(guard) => guard,
@@ -144,7 +128,6 @@ fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
             return EXIT_FAILURE;
         }
     };
-    let paste_guard = BracketedPasteGuard::enter();
     let backend = EmbeddedBackend::new(io::stdout());
     let terminal = match Terminal::new(backend) {
         Ok(terminal) => terminal,
@@ -159,7 +142,6 @@ fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         event_loop(terminal, &mut screen, show_intro)
     }));
-    drop(paste_guard);
     drop(guard);
     match result {
         Ok(Ok(())) => EXIT_OK,
@@ -218,15 +200,19 @@ fn handle_screen_event(screen: &mut Screen, event: Event) {
         Event::Key(key) => screen.handle_key(key),
         Event::Mouse(mouse) => screen.handle_mouse(mouse, Instant::now()),
         Event::Paste(text) => screen.handle_paste(text),
-        Event::Resize(_, _) => screen.needs_redraw = true,
+        Event::Resize(_, _) => {
+            screen.screen_selection.clear();
+            screen.mouse_drag = MouseDragMode::None;
+            screen.needs_redraw = true;
+        }
         Event::FocusLost | Event::FocusGained => {}
     }
 }
 
 fn flush_pending_copy(screen: &mut Screen) {
     if let Some(text) = screen.take_pending_copy() {
-        let _ = crate::clipboard::copy(&text);
-        let _ = crate::clipboard::emit_osc52(&mut io::stdout(), &text);
+        let result = crate::clipboard::copy(&text);
+        screen.report_copy_result(result, Instant::now());
     }
 }
 

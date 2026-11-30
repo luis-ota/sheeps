@@ -561,6 +561,12 @@ fn screen_drag_selection_copies_outside_composer_and_shows_brief_toast() {
         now,
     );
     assert_eq!(screen.take_pending_copy().as_deref(), Some("configure"));
+    assert!(
+        screen.toast.is_none(),
+        "toast must wait for clipboard::copy outcome"
+    );
+
+    screen.report_copy_result(Ok(()), now);
     assert_eq!(screen.toast.as_deref(), Some("copied to clipboard"));
 
     let (with_toast, _, _) = render_layout(&screen, 80, 24);
@@ -571,6 +577,58 @@ fn screen_drag_selection_copies_outside_composer_and_shows_brief_toast() {
 
     screen.tick(now + Duration::from_secs(3));
     assert!(screen.toast.is_none(), "toast should expire automatically");
+
+    screen.report_copy_result(Err("clipboard copy failed: no tool".to_owned()), now);
+    assert_eq!(
+        screen.toast.as_deref(),
+        Some("clipboard copy failed: no tool")
+    );
+}
+
+#[test]
+fn clicking_interactive_action_does_not_start_screen_selection() {
+    let mut screen = test_screen(Stage::Welcome);
+    let (_, layout, buf) = render_layout(&screen, 80, 24);
+    let start_hit = layout
+        .hits
+        .iter()
+        .find(|hit| hit.action == Action::Start)
+        .expect("start action hit")
+        .rect;
+    screen.publish_layout(layout, buf);
+
+    let now = Instant::now();
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: start_hit.x,
+            row: start_hit.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    assert_eq!(screen.stage, Stage::CliSelect);
+    assert!(!screen.screen_selection.has_drag());
+
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: start_hit.x + 10,
+            row: start_hit.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: start_hit.x + 10,
+            row: start_hit.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    assert!(screen.take_pending_copy().is_none());
 }
 
 #[test]

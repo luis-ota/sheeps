@@ -549,6 +549,14 @@ impl Screen {
         self.needs_redraw = true;
     }
 
+    /// Updates the toast notification with the outcome of a clipboard copy.
+    pub fn report_copy_result(&mut self, result: Result<(), String>, now: Instant) {
+        match result {
+            Ok(()) => self.set_toast("copied to clipboard", now),
+            Err(err) => self.set_toast(crate::sanitize::text(&err).to_lowercase(), now),
+        }
+    }
+
     /// Takes any text queued for clipboard copy after a completed screen drag.
     pub fn take_pending_copy(&mut self) -> Option<String> {
         self.pending_copy.take()
