@@ -223,6 +223,16 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
     let config = std::fs::read_to_string(&screen.ctx.config_path).unwrap();
     assert!(config.contains("state = \"done\""), "{config}");
     assert!(config.contains("channels"));
+    let store = sheeps_store::Store::open(screen.ctx.workspace_path.join("state.sqlite3"))
+        .expect("open flock store");
+    assert!(
+        store.bot_by_name("bento").unwrap().is_some(),
+        "bento should be registered in sheeps-store"
+    );
+    assert!(
+        store.bot_by_name("scout").unwrap().is_some(),
+        "confirmed sheep should be registered in sheeps-store"
+    );
 }
 
 #[test]
@@ -564,4 +574,52 @@ fn confirm_cli_reconciles_stale_fallback() {
     screen.cli_selected = 0;
     screen.confirm_cli();
     assert_eq!(screen.fallback, None);
+}
+
+#[test]
+fn bento_pose_animates_over_time_when_motion_is_enabled() {
+    let mut screen = test_screen(Stage::Welcome);
+    screen.motion = false;
+    assert_eq!(screen.bento_pose(), Pose::default());
+
+    screen.motion = true;
+    let start = screen.anim_start;
+    let mut saw_blink = false;
+    let mut saw_hop = false;
+    let mut fx_phases = std::collections::BTreeSet::new();
+    for step in 0..=45 {
+        let now = start + Duration::from_millis(step * 110);
+        screen.tick(now);
+        let pose = screen.bento_pose();
+        if pose.blink {
+            saw_blink = true;
+        }
+        if pose.hop > 0 {
+            saw_hop = true;
+        }
+        if let Fx::Sparkle(phase) = pose.fx {
+            fx_phases.insert(phase);
+        }
+    }
+    assert!(saw_blink, "bento should blink periodically");
+    assert!(saw_hop, "bento should gently hop periodically");
+    assert!(fx_phases.len() >= 2, "bento sparkle fx should cycle");
+}
+
+#[test]
+fn spinner_glyph_advances_and_respects_plain_and_no_motion() {
+    let mut screen = test_screen(Stage::Activating);
+    screen.motion = false;
+    screen.unicode = true;
+    let static_unicode = screen.spinner_glyph();
+    screen.unicode = false;
+    assert!(screen.spinner_glyph().is_ascii());
+
+    screen.motion = true;
+    screen.unicode = true;
+    let start = screen.anim_start;
+    screen.tick(start + Duration::from_millis(250));
+    assert_ne!(screen.spinner_glyph(), static_unicode);
+    screen.unicode = false;
+    assert!(screen.spinner_glyph().is_ascii());
 }

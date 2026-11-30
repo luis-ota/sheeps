@@ -1,12 +1,15 @@
 //! Cards, option rows, the composer and overlays of the onboarding screen.
 
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 
 use super::model::{Action, Detail, HitArea, PickerKind, Screen, Stage};
-use super::paint::{Canvas, accent, muted, panel_accent, panel_ink, panel_muted, text};
+use super::paint::{
+    Canvas, accent_bold, muted, panel_accent, panel_accent_bold, panel_bold, panel_border,
+    panel_ink, panel_muted, panel_tag, panel_warn, row_selected_accent, row_selected_bg,
+    row_selected_muted, row_selected_tag, row_selected_warn, text,
+};
 use super::view::wrap;
-use crate::tui::theme::Palette;
 
 /// Height of the confirmation card, used by the card itself and by the layout.
 pub(super) const CONFIRM_CARD_HEIGHT: u16 = 9;
@@ -59,52 +62,9 @@ impl CardMetrics {
     }
 }
 
-fn sheet(canvas: &mut Canvas<'_>, x: u16, y: u16, width: u16, title: &str) -> Rect {
-    let palette = canvas.palette;
-    let max_width = canvas.area.right().saturating_sub(x);
-    let width = width.min(max_width);
-    if width < 4 {
-        return Rect::new(x, y, width, 1);
-    }
-    let title_budget = width.saturating_sub(4) as usize;
-    let clipped_title: String = title.chars().take(title_budget).collect();
-    let label = format!(" {clipped_title} ");
-    canvas.fill_rect(Rect::new(x, y, width, 1), Style::new().bg(palette.panel));
-    canvas.put(x, y, &format!("┌{label}"), panel_text(palette));
-    let fill_start = x.saturating_add(1 + label.chars().count() as u16);
-    let right_corner = x.saturating_add(width - 1);
-    for column in fill_start..right_corner {
-        canvas.put(column, y, "─", panel_text(palette));
-    }
-    canvas.put(right_corner, y, "┐", panel_text(palette));
-    Rect::new(x, y, width, 1)
-}
-
-fn sheet_bottom(canvas: &mut Canvas<'_>, rect: Rect, height: u16) {
-    if rect.width < 2 || height < 2 {
-        return;
-    }
-    let palette = canvas.palette;
-    let right_corner = rect.right().saturating_sub(1);
-    for row in rect.y.saturating_add(1)..rect.y.saturating_add(height - 1) {
-        canvas.put(rect.x, row, "│", panel_text(palette));
-        canvas.put(right_corner, row, "│", panel_text(palette));
-    }
-    let y = rect.y.saturating_add(height - 1);
-    canvas.put(rect.x, y, "└", panel_text(palette));
-    for column in rect.x.saturating_add(1)..right_corner {
-        canvas.put(column, y, "─", panel_text(palette));
-    }
-    canvas.put(right_corner, y, "┘", panel_text(palette));
-}
-
-fn panel_text(palette: Palette) -> Style {
-    panel_muted(palette)
-}
-
 fn card_width(canvas: &Canvas<'_>, x: u16, requested: usize) -> u16 {
     let max_available = canvas.area.right().saturating_sub(x.saturating_add(2));
-    let cap = (requested as u16).min(72).min(max_available);
+    let cap = (requested as u16).min(88).min(max_available);
     cap.max(24.min(max_available))
 }
 
@@ -121,18 +81,23 @@ pub(super) fn proposal_card(
     let width = card_width(canvas, x, width);
     let inner = width.saturating_sub(4);
     let height = proposal_height(proposal.sheep.len());
-    canvas.fill_rect(
+    let badge = format!("{} sheep", proposal.sheep.len());
+    canvas.rounded_box(
         Rect::new(x, y, width, height),
-        Style::new().bg(palette.panel),
+        Some("suggestion"),
+        Some(&badge),
+        panel_border(palette),
+        panel_accent_bold(palette),
+        panel_ink(palette),
     );
-    let top = sheet(canvas, x, y, width, "suggestion");
     let mut row = y + 1;
+    canvas.put_clipped(x + 2, row, 10, "workspace", panel_muted(palette));
     canvas.put_clipped(
-        x + 2,
+        x + 13,
         row,
-        inner,
-        &format!("workspace  {}", proposal.workspace),
-        panel_text(palette),
+        inner.saturating_sub(11),
+        &proposal.workspace,
+        panel_bold(palette),
     );
     row += 1;
     let channels = proposal
@@ -140,34 +105,95 @@ pub(super) fn proposal_card(
         .iter()
         .map(|channel| format!("#{channel}"))
         .collect::<Vec<_>>()
-        .join("   ");
+        .join("  ");
+    canvas.put_clipped(x + 2, row, 10, "channels", panel_muted(palette));
     canvas.put_clipped(
-        x + 2,
+        x + 13,
         row,
-        inner,
-        &format!("channels   {channels}"),
-        panel_text(palette),
+        inner.saturating_sub(11),
+        &channels,
+        panel_tag(palette),
     );
     row += 1;
     for (index, sheep) in proposal.sheep.iter().enumerate() {
         let focused = index == screen.sheep_question;
         let hovered = screen.hover == Some(Action::SheepLine(index));
-        let marker = if focused { "▸ " } else { "  " };
-        let line = format!(
-            "{marker}{:<9} {:<12} {:<5} #{}",
-            sheep.name, sheep.template, sheep.fence, sheep.channel
-        );
-        canvas.put_clipped(
-            x + 2,
-            row,
-            inner,
-            &line,
-            if hovered || focused {
-                panel_accent(palette)
+        let active = focused || hovered;
+        if active {
+            canvas.fill_rect(Rect::new(x + 2, row, inner, 1), row_selected_bg(palette));
+            canvas.put(x + 2, row, "▎ ", row_selected_accent(palette));
+        } else {
+            canvas.put(x + 2, row, "  ", panel_muted(palette));
+        }
+        let name_style = if active {
+            row_selected_accent(palette)
+        } else {
+            panel_bold(palette)
+        };
+        let meta_style = if active {
+            row_selected_muted(palette)
+        } else {
+            panel_muted(palette)
+        };
+        let fence_style = if sheep.fence.to_string().contains("write") {
+            if active {
+                row_selected_warn(palette)
             } else {
-                panel_text(palette)
-            },
+                panel_warn(palette)
+            }
+        } else if active {
+            row_selected_accent(palette)
+        } else {
+            panel_accent(palette)
+        };
+        let chan_style = if active {
+            row_selected_tag(palette)
+        } else {
+            panel_tag(palette)
+        };
+        let right_edge = x + 2 + inner;
+        let mut col = x + 4;
+        let name_col = format!("{:<9}", sheep.name);
+        canvas.put_clipped(
+            col,
+            row,
+            right_edge.saturating_sub(col),
+            &name_col,
+            name_style,
         );
+        col = col.saturating_add(10);
+        if col < right_edge {
+            let tmpl_col = format!("{:<12}", sheep.template);
+            canvas.put_clipped(
+                col,
+                row,
+                right_edge.saturating_sub(col),
+                &tmpl_col,
+                meta_style,
+            );
+            col = col.saturating_add(13);
+        }
+        if col < right_edge {
+            let fence_col = format!("[{}]", sheep.fence);
+            canvas.put_clipped(
+                col,
+                row,
+                right_edge.saturating_sub(col),
+                &fence_col,
+                fence_style,
+            );
+            col = col.saturating_add((fence_col.chars().count() as u16).max(7) + 1);
+        }
+        if col < right_edge {
+            let ch_col = format!("#{}", sheep.channel);
+            canvas.put_clipped(
+                col,
+                row,
+                right_edge.saturating_sub(col),
+                &ch_col,
+                chan_style,
+            );
+        }
         hits.push(HitArea {
             rect: Rect::new(x + 2, row, inner, 1),
             action: Action::SheepLine(index),
@@ -177,8 +203,19 @@ pub(super) fn proposal_card(
     row += 1;
     let mut column = x + 2;
     let right_limit = x.saturating_add(width).saturating_sub(2);
+    let create_hovered = screen.hover == Some(Action::ProposalCreate);
+    if column < right_limit {
+        column += canvas.primary_button(
+            column,
+            row,
+            "[a] create",
+            Action::ProposalCreate,
+            create_hovered,
+            hits,
+        );
+        column += 2;
+    }
     for (label, action) in [
-        ("[a] create", Action::ProposalCreate),
         ("[e] adjust", Action::ProposalAdjust),
         ("[d] start over", Action::ProposalRestart),
         ("enter details", Action::ProposalDetails),
@@ -190,8 +227,7 @@ pub(super) fn proposal_card(
         column += canvas.panel_button(column, row, label, action, hovered, hits);
         column += 2;
     }
-    sheet_bottom(canvas, top, height);
-    top.y + height
+    y + height
 }
 
 pub(super) fn confirm_card(
@@ -206,18 +242,21 @@ pub(super) fn confirm_card(
     let width = card_width(canvas, x, width);
     let inner = width.saturating_sub(4);
     let height = CONFIRM_CARD_HEIGHT;
-    canvas.fill_rect(
+    canvas.rounded_box(
         Rect::new(x, y, width, height),
-        Style::new().bg(palette.panel),
+        Some("create"),
+        Some("p1 · ~2 min"),
+        panel_border(palette),
+        panel_accent_bold(palette),
+        panel_ink(palette),
     );
-    let top = sheet(canvas, x, y, width, "create");
     let mut row = y + 1;
     canvas.put_clipped(
         x + 2,
         row,
         inner,
-        &format!("{}   p1 · ~2 min", proposal.confirmation_line()),
-        panel_text(palette),
+        &proposal.confirmation_line(),
+        panel_bold(palette),
     );
     row += 1;
     let channels = proposal
@@ -231,7 +270,7 @@ pub(super) fn confirm_card(
         row,
         inner,
         &format!("workspace {} · channels {channels}", proposal.workspace),
-        panel_text(palette),
+        panel_tag(palette),
     );
     row += 1;
     let sheep = proposal
@@ -240,7 +279,7 @@ pub(super) fn confirm_card(
         .map(|sheep| format!("{} ({})", sheep.name, sheep.fence))
         .collect::<Vec<_>>()
         .join(" · ");
-    canvas.put_clipped(x + 2, row, inner, &sheep, panel_text(palette));
+    canvas.put_clipped(x + 2, row, inner, &sheep, panel_ink(palette));
     row += 1;
     canvas.put_clipped(
         x + 2,
@@ -252,7 +291,7 @@ pub(super) fn confirm_card(
             proposal.sheep.len(),
             sheeps_core::proposal::MAX_WRITE_SHEEP
         ),
-        panel_text(palette),
+        panel_warn(palette),
     );
     row += 1;
     let brains = proposal
@@ -269,7 +308,7 @@ pub(super) fn confirm_card(
             "brains {brains} · bots talk: {}",
             if proposal.bots_talk { "yes" } else { "no" }
         ),
-        panel_text(palette),
+        panel_muted(palette),
     );
     row += 1;
     let models = proposal
@@ -283,25 +322,30 @@ pub(super) fn confirm_card(
         row,
         inner,
         &format!("models {models}"),
-        panel_text(palette),
+        panel_muted(palette),
     );
     row += 1;
     let mut column = x + 2;
     let right_limit = x.saturating_add(width).saturating_sub(2);
-    for (label, action) in [
-        ("[a] create", Action::ConfirmCreate),
-        ("[d] deny", Action::ConfirmDeny),
-    ] {
-        if column >= right_limit {
-            break;
-        }
-        column += canvas.panel_button(column, row, label, action, false, hits);
+    if column < right_limit {
+        column += canvas.primary_button(
+            column,
+            row,
+            "[a] create",
+            Action::ConfirmCreate,
+            false,
+            hits,
+        );
+        column += 2;
+    }
+    if column < right_limit {
+        column += canvas.panel_button(column, row, "[d] deny", Action::ConfirmDeny, false, hits);
         column += 2;
     }
     if column < right_limit {
         let details = "enter details";
         let max_details = right_limit.saturating_sub(column);
-        canvas.put_clipped(column, row, max_details, details, panel_text(palette));
+        canvas.put_clipped(column, row, max_details, details, panel_muted(palette));
         hits.push(HitArea {
             rect: Rect::new(
                 column,
@@ -312,8 +356,7 @@ pub(super) fn confirm_card(
             action: Action::ConfirmDetails,
         });
     }
-    sheet_bottom(canvas, top, height);
-    top.y + height
+    y + height
 }
 
 pub(super) fn bots_options(canvas: &mut Canvas<'_>, x: u16, y: u16, hits: &mut Vec<HitArea>) {
@@ -321,26 +364,18 @@ pub(super) fn bots_options(canvas: &mut Canvas<'_>, x: u16, y: u16, hits: &mut V
     let right_limit = canvas.area.right().saturating_sub(2);
     let no = "[enter] no";
     let yes = "y yes, only inside a channel, at most 2 hops";
-    canvas.put_clipped(
-        x + 2,
-        y,
-        right_limit.saturating_sub(x + 2),
-        no,
-        accent(palette),
-    );
-    let no_w = (no.chars().count() as u16).min(right_limit.saturating_sub(x + 2));
-    hits.push(HitArea {
-        rect: Rect::new(x + 2, y, no_w, 1),
-        action: Action::BotsNo,
-    });
-    let offset = x + 2 + no_w + 2;
-    if offset + 2 < right_limit {
-        canvas.put(offset, y, "·", muted(palette));
-        let yes_max = right_limit.saturating_sub(offset + 2);
-        canvas.put_clipped(offset + 2, y, yes_max, yes, muted(palette));
+    let mut col = x + 2;
+    if col < right_limit {
+        col += canvas.primary_button(col, y, no, Action::BotsNo, false, hits);
+        col += 2;
+    }
+    if col + 2 < right_limit {
+        canvas.put(col, y, "·", muted(palette));
+        let yes_max = right_limit.saturating_sub(col + 2);
+        canvas.put_clipped(col + 2, y, yes_max, yes, muted(palette));
         let yes_w = (yes.chars().count() as u16).min(yes_max);
         hits.push(HitArea {
-            rect: Rect::new(offset + 2, y, yes_w, 1),
+            rect: Rect::new(col + 2, y, yes_w, 1),
             action: Action::BotsYes,
         });
     }
@@ -357,21 +392,22 @@ pub(super) fn sheep_options(
     let palette = canvas.palette;
     let options = screen.sheep_options();
     let start = screen.sheep_focus.saturating_sub(5);
+    let row_w = width.saturating_sub(4) as u16;
     let max_label = width.saturating_sub(6) as u16;
     for (row_offset, (index, option)) in options.iter().enumerate().skip(start).take(6).enumerate()
     {
         let row_y = y + row_offset as u16;
         let selected = index == screen.sheep_focus;
-        let marker = if selected { "▸ " } else { "  " };
-        let style = if selected {
-            accent(palette)
+        if selected {
+            canvas.fill_rect(Rect::new(x + 2, row_y, row_w, 1), panel_ink(palette));
+            canvas.put(x + 2, row_y, "▎ ", panel_accent_bold(palette));
+            canvas.put_clipped(x + 4, row_y, max_label, option, panel_accent_bold(palette));
         } else {
-            text(palette)
-        };
-        canvas.put(x + 2, row_y, marker, accent(palette));
-        canvas.put_clipped(x + 4, row_y, max_label, option, style);
+            canvas.put(x + 2, row_y, "  ", muted(palette));
+            canvas.put_clipped(x + 4, row_y, max_label, option, text(palette));
+        }
         hits.push(HitArea {
-            rect: Rect::new(x + 2, row_y, width.saturating_sub(4) as u16, 1),
+            rect: Rect::new(x + 2, row_y, row_w, 1),
             action: Action::SheepRow(index),
         });
     }
@@ -386,12 +422,21 @@ pub(super) fn composer(
     hits: &mut Vec<HitArea>,
 ) {
     let palette = canvas.palette;
-    let prefix = "> ";
-    canvas.put(x, y, prefix, accent(palette));
-    let available = width.saturating_sub(prefix.len()).max(4);
-    let field_x = x + prefix.len() as u16;
+    let bar_w = (width as u16).min(canvas.area.right().saturating_sub(x));
+    canvas.fill_rect(Rect::new(x, y, bar_w, 1), panel_ink(palette));
+    let prefix = "▎ > ";
+    canvas.put(x, y, prefix, panel_accent_bold(palette));
+    let prefix_w = prefix.chars().count();
+    let available = (bar_w as usize).saturating_sub(prefix_w + 1).max(4);
+    let field_x = x + prefix_w as u16;
     if screen.input.text.is_empty() {
-        canvas.put(field_x, y, "_", muted(palette));
+        canvas.put_clipped(
+            field_x,
+            y,
+            available as u16,
+            "type your answer and press enter...",
+            panel_muted(palette),
+        );
     } else {
         let chars: Vec<char> = screen
             .input
@@ -407,20 +452,20 @@ pub(super) fn composer(
             0
         };
         let visible: String = chars.iter().skip(skip).take(available).collect();
-        canvas.put(field_x, y, &visible, text(palette));
+        canvas.put(field_x, y, &visible, panel_ink(palette));
         let cursor_col = field_x.saturating_add(cursor.saturating_sub(skip) as u16);
         if cursor_col < field_x.saturating_add(available as u16) {
-            let under = chars.get(cursor).copied().unwrap_or('_');
+            let under = chars.get(cursor).copied().unwrap_or(' ');
             let style = if cursor < chars.len() {
-                text(palette).add_modifier(Modifier::REVERSED)
+                panel_ink(palette).add_modifier(Modifier::REVERSED)
             } else {
-                muted(palette)
+                accent_bold(palette).add_modifier(Modifier::REVERSED)
             };
             canvas.put(cursor_col, y, &under.to_string(), style);
         }
     }
     hits.push(HitArea {
-        rect: Rect::new(x, y, width as u16, 1),
+        rect: Rect::new(x, y, bar_w, 1),
         action: Action::Composer,
     });
 }
@@ -459,33 +504,32 @@ pub(super) fn overlay_detail(
     let x = canvas.area.x + (canvas.area.width.saturating_sub(width)) / 2;
     let y = canvas.area.y + (canvas.area.height.saturating_sub(height)) / 2;
     let rect = Rect::new(x, y, width, height);
-    canvas.fill_rect(rect, panel_ink(palette));
-    let top = sheet(canvas, x, y, width, &detail.title);
+    canvas.rounded_box(
+        rect,
+        Some(&detail.title),
+        Some("?"),
+        panel_border(palette),
+        panel_accent_bold(palette),
+        panel_ink(palette),
+    );
     for (index, line) in lines
         .iter()
         .take(height.saturating_sub(4) as usize)
         .enumerate()
     {
-        canvas.put_clipped(
-            x + 3,
-            y + 1 + index as u16,
-            inner,
-            line,
-            panel_text(palette),
-        );
+        canvas.put_clipped(x + 3, y + 1 + index as u16, inner, line, panel_ink(palette));
     }
     canvas.put_clipped(
         x + 3,
-        top.y.saturating_add(height - 2),
+        y.saturating_add(height - 2),
         inner,
         "esc close",
-        panel_accent(palette),
+        panel_accent_bold(palette),
     );
     hits.push(HitArea {
         rect,
         action: Action::CloseDetail,
     });
-    sheet_bottom(canvas, top, height);
 }
 
 pub(super) fn overlay_picker(
@@ -497,7 +541,7 @@ pub(super) fn overlay_picker(
     let palette = canvas.palette;
     let options = screen.picker_options();
     let max_width = canvas.area.width.saturating_sub(2);
-    let width = 56
+    let width = 58
         .min(canvas.area.width.saturating_sub(6))
         .max(28.min(max_width))
         .min(max_width);
@@ -511,7 +555,6 @@ pub(super) fn overlay_picker(
     let x = canvas.area.x + (canvas.area.width.saturating_sub(width)) / 2;
     let y = canvas.area.y + (canvas.area.height.saturating_sub(height)) / 2;
     let rect = Rect::new(x, y, width, height);
-    canvas.fill_rect(rect, panel_ink(palette));
     let title = match kind {
         PickerKind::Tier(tier) => format!("pick {}", tier.as_str()),
         PickerKind::Fallback => "pick fallback".to_owned(),
@@ -519,7 +562,15 @@ pub(super) fn overlay_picker(
         PickerKind::SheepModel(_) => "pick model".to_owned(),
         PickerKind::SheepChannel(_) => "pick channel".to_owned(),
     };
-    let top = sheet(canvas, x, y, width, &title);
+    let count_badge = format!("{} matches", options.len());
+    canvas.rounded_box(
+        rect,
+        Some(&title),
+        Some(&count_badge),
+        panel_border(palette),
+        panel_accent_bold(palette),
+        panel_ink(palette),
+    );
     let query = screen
         .picker
         .as_ref()
@@ -530,8 +581,8 @@ pub(super) fn overlay_picker(
         x + 2,
         y + 1,
         inner,
-        &format!("search: {query}"),
-        panel_text(palette),
+        &format!("search: {query}_"),
+        panel_muted(palette),
     );
     let selected = screen
         .picker
@@ -547,14 +598,20 @@ pub(super) fn overlay_picker(
     for (index, option) in options.iter().enumerate().skip(scroll).take(visible_limit) {
         let row_y = y + 2 + (index - scroll) as u16;
         let selected_row = index == selected;
-        let marker = if selected_row { "▸ " } else { "  " };
-        let style = if selected_row {
-            panel_accent(palette)
+        if selected_row {
+            canvas.fill_rect(Rect::new(x + 2, row_y, inner, 1), row_selected_bg(palette));
+            canvas.put(x + 2, row_y, "▎ ", row_selected_accent(palette));
+            canvas.put_clipped(
+                x + 4,
+                row_y,
+                label_max,
+                &option.label(),
+                row_selected_accent(palette),
+            );
         } else {
-            panel_text(palette)
-        };
-        canvas.put(x + 2, row_y, marker, panel_accent(palette));
-        canvas.put_clipped(x + 4, row_y, label_max, &option.label(), style);
+            canvas.put(x + 2, row_y, "  ", panel_muted(palette));
+            canvas.put_clipped(x + 4, row_y, label_max, &option.label(), panel_ink(palette));
+        }
         hits.push(HitArea {
             rect: Rect::new(x + 2, row_y, inner, 1),
             action: Action::PickerRow(index),
@@ -570,10 +627,15 @@ pub(super) fn overlay_picker(
         );
     }
     let close_y = y.saturating_add(height - 2);
-    canvas.put_clipped(x + 2, close_y, inner, "esc close", panel_accent(palette));
+    canvas.put_clipped(
+        x + 2,
+        close_y,
+        inner,
+        "esc close · enter select",
+        panel_accent(palette),
+    );
     hits.push(HitArea {
         rect: Rect::new(x + 2, close_y, 9.min(inner), 1),
         action: Action::PickerClose,
     });
-    sheet_bottom(canvas, top, height);
 }
