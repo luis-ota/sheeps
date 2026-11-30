@@ -108,7 +108,6 @@ pub(crate) fn draw_layout(screen: &Screen, area: Rect, buf: &mut Buffer) -> Fram
         composer_text_rect = None;
         overlay_picker(&mut canvas, screen, picker.kind.clone(), &mut hits);
     }
-    drop(canvas);
     if screen.screen_selection.has_drag() {
         let (bg, fg) = selection_colors(palette);
         screen.screen_selection.highlight(buf, bg, fg);
