@@ -238,7 +238,10 @@ fn confirm_card_bottom_border_is_not_overwritten_by_disclaimer() {
             .expect("confirm top border");
         let bottom_row = lines
             .iter()
-            .position(|line| line.contains('╰') && line.contains('╯'))
+            .enumerate()
+            .skip(top_row + 1)
+            .find(|(_, line)| line.contains('╰') && line.contains('╯'))
+            .map(|(index, _)| index)
             .expect("confirm bottom border");
         let note_row = lines
             .iter()
