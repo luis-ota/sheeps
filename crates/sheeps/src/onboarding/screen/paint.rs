@@ -2,7 +2,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 
 use super::model::{Action, HitArea};
 use crate::tui::theme::{ColorLevel, Palette};
@@ -347,13 +347,6 @@ pub(super) fn warn_bold(palette: Palette) -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-pub(super) fn tag_bold(palette: Palette) -> Style {
-    Style::new()
-        .fg(palette.lavender)
-        .bg(palette.pasture)
-        .add_modifier(Modifier::BOLD)
-}
-
 pub(super) fn panel_ink(palette: Palette) -> Style {
     Style::new().fg(palette.ink).bg(palette.panel)
 }
@@ -401,6 +394,22 @@ pub(super) fn panel_error(palette: Palette) -> Style {
 
 pub(super) fn panel_tag(palette: Palette) -> Style {
     Style::new().fg(palette.lavender).bg(palette.panel)
+}
+
+pub(super) fn panel_selection(palette: Palette) -> Style {
+    if palette.level() == ColorLevel::NoColor {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().fg(palette.pasture).bg(palette.mint)
+    }
+}
+
+pub(super) fn selection_colors(palette: Palette) -> (Color, Color) {
+    if palette.level() == ColorLevel::NoColor {
+        (Color::Reset, Color::Reset)
+    } else {
+        (palette.mint, palette.pasture)
+    }
 }
 
 pub(super) fn pill_primary(palette: Palette) -> Style {

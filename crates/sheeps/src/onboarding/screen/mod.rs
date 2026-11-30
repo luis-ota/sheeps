@@ -18,7 +18,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event};
+use crossterm::execute;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Rect;
@@ -26,7 +27,7 @@ use ratatui::layout::Rect;
 use crate::tui::theme::{ColorLevel, Palette};
 use crate::tui::{EmbeddedBackend, TerminalGuard};
 
-use model::Screen;
+use model::{FrameLayout, Screen};
 use persist::Context;
 
 const EXIT_OK: u8 = 0;
@@ -120,6 +121,21 @@ pub(crate) fn run(options: ScreenOptions) -> u8 {
     )
 }
 
+struct BracketedPasteGuard;
+
+impl BracketedPasteGuard {
+    fn enter() -> Self {
+        let _ = execute!(io::stdout(), EnableBracketedPaste);
+        Self
+    }
+}
+
+impl Drop for BracketedPasteGuard {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+    }
+}
+
 fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
     let guard = match TerminalGuard::enter() {
         Ok(guard) => guard,
@@ -128,6 +144,7 @@ fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
             return EXIT_FAILURE;
         }
     };
+    let paste_guard = BracketedPasteGuard::enter();
     let backend = EmbeddedBackend::new(io::stdout());
     let terminal = match Terminal::new(backend) {
         Ok(terminal) => terminal,
@@ -142,6 +159,7 @@ fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         event_loop(terminal, &mut screen, show_intro)
     }));
+    drop(paste_guard);
     drop(guard);
     match result {
         Ok(Ok(())) => EXIT_OK,
@@ -168,6 +186,7 @@ fn event_loop<B: Backend>(
     };
     if let Some(event) = intro_event.take() {
         handle_screen_event(screen, event);
+        flush_pending_copy(screen);
     }
     loop {
         let now = Instant::now();
@@ -189,6 +208,7 @@ fn event_loop<B: Backend>(
                 screen,
                 event::read().map_err(|error| format!("event: {error}"))?,
             );
+            flush_pending_copy(screen);
         }
     }
 }
@@ -203,16 +223,28 @@ fn handle_screen_event(screen: &mut Screen, event: Event) {
     }
 }
 
+fn flush_pending_copy(screen: &mut Screen) {
+    if let Some(text) = screen.take_pending_copy() {
+        let _ = crate::clipboard::copy(&text);
+        let _ = crate::clipboard::emit_osc52(&mut io::stdout(), &text);
+    }
+}
+
 fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, screen: &mut Screen) -> Result<(), String> {
-    let mut hits = Vec::new();
-    let mut area = Rect::default();
+    let mut layout = FrameLayout::default();
+    let mut snapshot = None;
     terminal
         .draw(|frame| {
-            area = frame.area();
-            hits = view::draw(screen, area, frame.buffer_mut());
+            let area = frame.area();
+            layout = view::draw_layout(screen, area, frame.buffer_mut());
+            snapshot = Some(frame.buffer_mut().clone());
         })
         .map_err(|error| format!("draw: {error}"))?;
-    screen.publish_frame(area, hits);
+    if let Some(buf) = snapshot {
+        screen.publish_layout(layout, buf);
+    } else {
+        screen.publish_frame(Rect::default(), layout.hits);
+    }
     terminal
         .hide_cursor()
         .map_err(|error| format!("cursor: {error}"))?;

@@ -5,11 +5,12 @@ use ratatui::style::Modifier;
 
 use super::model::{Action, Detail, HitArea, PickerKind, Screen, Stage};
 use super::paint::{
-    Canvas, accent_bold, muted, panel_accent, panel_accent_bold, panel_bold, panel_border,
-    panel_ink, panel_muted, panel_tag, panel_warn, row_selected_accent, row_selected_bg,
+    Canvas, muted, panel_accent, panel_accent_bold, panel_bold, panel_border, panel_ink,
+    panel_muted, panel_selection, panel_tag, panel_warn, row_selected_accent, row_selected_bg,
     row_selected_muted, row_selected_tag, row_selected_warn, text,
 };
 use super::view::wrap;
+use crate::text_editor::DEFAULT_MAX_VISIBLE_ROWS;
 
 /// Height of the confirmation card, used by the card itself and by the layout.
 pub(super) const CONFIRM_CARD_HEIGHT: u16 = 9;
@@ -31,7 +32,7 @@ pub(super) struct CardMetrics {
 }
 
 impl CardMetrics {
-    pub(super) fn for_screen(screen: &Screen) -> Self {
+    pub(super) fn for_screen(screen: &Screen, width: usize, max_composer_rows: usize) -> Self {
         let card = match screen.stage {
             Stage::Proposal => proposal_height(
                 screen
@@ -49,7 +50,14 @@ impl CardMetrics {
             }
             _ => 0,
         };
-        let composer = if screen.stage.has_composer() { 1 } else { 0 };
+        let composer = if screen.stage.has_composer() {
+            let wrap_width = width.saturating_sub(4).max(4);
+            let max_rows = max_composer_rows.clamp(1, DEFAULT_MAX_VISIBLE_ROWS);
+            let visible = screen.input.desired_height(wrap_width, max_rows);
+            visible as u16 + 1
+        } else {
+            0
+        };
         Self {
             card,
             options,
@@ -413,61 +421,147 @@ pub(super) fn sheep_options(
     }
 }
 
+/// Renders the OpenCode-style auto-growing bottom composer and returns
+/// `(outer_composer_rect, inner_text_rect)`.
 pub(super) fn composer(
     canvas: &mut Canvas<'_>,
     screen: &Screen,
     x: u16,
     y: u16,
     width: usize,
+    max_visible_rows: usize,
     hits: &mut Vec<HitArea>,
-) {
+) -> (Rect, Rect) {
     let palette = canvas.palette;
     let bar_w = (width as u16).min(canvas.area.right().saturating_sub(x));
-    canvas.fill_rect(Rect::new(x, y, bar_w, 1), panel_ink(palette));
-    let prefix = "▎ > ";
-    canvas.put(x, y, prefix, panel_accent_bold(palette));
-    let prefix_w = prefix.chars().count();
-    let available = (bar_w as usize).saturating_sub(prefix_w + 1).max(4);
-    let field_x = x + prefix_w as u16;
-    if screen.input.text.is_empty() {
-        canvas.put_clipped(
-            field_x,
-            y,
-            available as u16,
-            "type your answer and press enter...",
-            panel_muted(palette),
-        );
+    let avail_h = canvas.area.bottom().saturating_sub(y);
+    if bar_w < 6 || avail_h == 0 {
+        return (Rect::default(), Rect::default());
+    }
+
+    let text_x = x + 2;
+    let text_w = bar_w.saturating_sub(4).max(4);
+    let wrap_width = usize::from(text_w);
+    let max_rows = max_visible_rows.clamp(1, DEFAULT_MAX_VISIBLE_ROWS);
+    let lines = screen.input.visual_lines(wrap_width);
+    let total_lines = lines.len().max(1);
+    let desired_rows = screen.input.desired_height(wrap_width, max_rows);
+
+    let has_shortcut_bar = avail_h >= 2;
+    let actual_text_rows = if has_shortcut_bar {
+        desired_rows.min(usize::from(avail_h - 1)).max(1)
     } else {
-        let chars: Vec<char> = screen
-            .input
-            .text
-            .chars()
-            .map(|ch| if ch == '\n' { ' ' } else { ch })
-            .collect();
-        let cursor = screen.input.cursor_char_index().min(chars.len());
-        let window_slots = available.saturating_sub(1).max(1);
-        let skip = if cursor >= window_slots {
-            cursor + 1 - window_slots
-        } else {
-            0
-        };
-        let visible: String = chars.iter().skip(skip).take(available).collect();
-        canvas.put(field_x, y, &visible, panel_ink(palette));
-        let cursor_col = field_x.saturating_add(cursor.saturating_sub(skip) as u16);
-        if cursor_col < field_x.saturating_add(available as u16) {
-            let under = chars.get(cursor).copied().unwrap_or(' ');
-            let style = if cursor < chars.len() {
-                panel_ink(palette).add_modifier(Modifier::REVERSED)
-            } else {
-                accent_bold(palette).add_modifier(Modifier::REVERSED)
-            };
-            canvas.put(cursor_col, y, &under.to_string(), style);
+        1
+    };
+    let total_h = if has_shortcut_bar {
+        (actual_text_rows as u16 + 1).min(avail_h)
+    } else {
+        1
+    };
+
+    let composer_rect = Rect::new(x, y, bar_w, total_h);
+    let composer_text_rect = Rect::new(text_x, y, text_w, actual_text_rows as u16);
+    canvas.fill_rect(composer_rect, panel_ink(palette));
+
+    let scroll = screen
+        .input
+        .scroll_offset()
+        .min(total_lines.saturating_sub(actual_text_rows));
+    let (cursor_row, cursor_col) = screen.input.cursor_visual_pos(wrap_width);
+    let selection = screen.input.selected_range();
+    let ind_x = x + bar_w - 1;
+
+    for vis_row in 0..actual_text_rows {
+        let row_y = y + vis_row as u16;
+        canvas.put(x, row_y, "┃ ", panel_accent_bold(palette));
+
+        if screen.input.is_empty() {
+            if vis_row == 0 {
+                canvas.put_clipped(
+                    text_x,
+                    row_y,
+                    text_w,
+                    "type your answer and press enter...",
+                    panel_muted(palette),
+                );
+            }
+        } else if let Some(vline) = lines.get(scroll + vis_row) {
+            let abs_row = scroll + vis_row;
+            let mut rendered_len = 0usize;
+            for (col_idx, ch) in vline.text.chars().enumerate().take(wrap_width) {
+                let char_offset = vline.start + col_idx;
+                let is_selected =
+                    selection.is_some_and(|(start, end)| char_offset >= start && char_offset < end);
+                let is_cursor = abs_row == cursor_row && col_idx == cursor_col;
+                let style = if is_cursor {
+                    panel_ink(palette).add_modifier(Modifier::REVERSED)
+                } else if is_selected {
+                    panel_selection(palette)
+                } else {
+                    panel_ink(palette)
+                };
+                canvas.put(text_x + col_idx as u16, row_y, &ch.to_string(), style);
+                rendered_len = col_idx + 1;
+            }
+            if abs_row == cursor_row && cursor_col >= rendered_len {
+                let cursor_x = text_x.saturating_add((cursor_col as u16).min(text_w - 1));
+                canvas.put(
+                    cursor_x,
+                    row_y,
+                    " ",
+                    panel_accent_bold(palette).add_modifier(Modifier::REVERSED),
+                );
+            }
+        }
+
+        if total_lines > actual_text_rows {
+            if vis_row == 0 && scroll > 0 {
+                canvas.put(ind_x, row_y, "↑", panel_accent(palette));
+            } else if vis_row + 1 == actual_text_rows && scroll + actual_text_rows < total_lines {
+                canvas.put(ind_x, row_y, "↓", panel_accent(palette));
+            }
         }
     }
+
+    if has_shortcut_bar {
+        let meta_y = y + actual_text_rows as u16;
+        canvas.put(x, meta_y, "┃ ", panel_muted(palette));
+
+        let mut hint_budget = bar_w.saturating_sub(3);
+        let right_meta = if let Some(toast) = &screen.toast {
+            Some((toast.clone(), panel_accent_bold(palette)))
+        } else if total_lines > actual_text_rows {
+            Some((
+                format!("line {}/{}", (cursor_row + 1).min(total_lines), total_lines),
+                panel_accent(palette),
+            ))
+        } else {
+            None
+        };
+
+        if let Some((badge, badge_style)) = right_meta {
+            let badge_w = badge.chars().count() as u16;
+            if hint_budget > badge_w + 4 {
+                let badge_x = x + bar_w - 1 - badge_w;
+                canvas.put(badge_x, meta_y, &badge, badge_style);
+                hint_budget = hint_budget.saturating_sub(badge_w + 2);
+            }
+        }
+
+        canvas.put_clipped(
+            text_x,
+            meta_y,
+            hint_budget,
+            "enter send · shift+enter newline · ctrl+v paste · ctrl+c clear",
+            panel_muted(palette),
+        );
+    }
+
     hits.push(HitArea {
-        rect: Rect::new(x, y, bar_w, 1),
+        rect: composer_rect,
         action: Action::Composer,
     });
+    (composer_rect, composer_text_rect)
 }
 
 pub(super) fn overlay_detail(

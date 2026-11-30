@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use sheeps_core::models::{ModelPlan, ModelTier};
 use sheeps_core::onboarding::{DetectionReport, DetectionState, EngineScore, OnboardingState};
@@ -16,10 +17,13 @@ use sheeps_core::proposal::SetupProposal;
 use super::super::catalog::{self, EngineModels};
 use super::chat::{self, Message};
 use super::persist::Context;
+use crate::clipboard::ScreenSelection;
+use crate::text_editor::{DEFAULT_MAX_VISIBLE_ROWS, TextEditor};
 use crate::tui::animation::{Fx, Pose};
 
 const ACTIVATION_HOLD: Duration = Duration::from_millis(800);
 const HOP_BURST: Duration = Duration::from_millis(320);
+const TOAST_HOLD: Duration = Duration::from_millis(2_200);
 const WALK_FRAME: u64 = 120;
 const HOP_FRAME: u64 = 180;
 const TYPE_FRAME: u64 = 25;
@@ -193,86 +197,21 @@ impl Arrival {
     }
 }
 
-/// Editable single-field composer with a cursor.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct TextInput {
-    pub text: String,
-    cursor: usize,
+/// Which surface owns an in-progress left-button mouse drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MouseDragMode {
+    #[default]
+    None,
+    Composer,
+    Screen,
 }
 
-impl TextInput {
-    pub fn take(&mut self) -> String {
-        let value = self.text.trim().to_owned();
-        self.text.clear();
-        self.cursor = 0;
-        value
-    }
-
-    pub fn clear(&mut self) {
-        self.text.clear();
-        self.cursor = 0;
-    }
-
-    pub fn insert(&mut self, ch: char) {
-        self.cursor = self.cursor.min(self.text.len());
-        self.text.insert(self.cursor, ch);
-        self.cursor += ch.len_utf8();
-    }
-
-    pub fn newline(&mut self) {
-        self.insert('\n');
-    }
-
-    pub fn backspace(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        let previous = self.text[..self.cursor]
-            .chars()
-            .next_back()
-            .map(char::len_utf8)
-            .unwrap_or(0);
-        let cursor = self.cursor - previous;
-        self.text.replace_range(cursor..self.cursor, "");
-        self.cursor = cursor;
-    }
-
-    pub fn delete(&mut self) {
-        if self.cursor >= self.text.len() {
-            return;
-        }
-        let next = self.text[self.cursor..]
-            .chars()
-            .next()
-            .map(char::len_utf8)
-            .unwrap_or(0);
-        self.text.replace_range(self.cursor..self.cursor + next, "");
-    }
-
-    pub fn left(&mut self) {
-        if let Some((index, _)) = self.text[..self.cursor].char_indices().next_back() {
-            self.cursor = index;
-        }
-    }
-
-    pub fn right(&mut self) {
-        if let Some(ch) = self.text[self.cursor..].chars().next() {
-            self.cursor += ch.len_utf8();
-        }
-    }
-
-    pub fn home(&mut self) {
-        self.cursor = 0;
-    }
-
-    pub fn end(&mut self) {
-        self.cursor = self.text.len();
-    }
-
-    pub fn cursor_char_index(&self) -> usize {
-        let clamped = self.cursor.min(self.text.len());
-        self.text[..clamped].chars().count()
-    }
+/// Geometry and hit targets published by one rendered frame.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FrameLayout {
+    pub hits: Vec<HitArea>,
+    pub composer_rect: Option<Rect>,
+    pub composer_text_rect: Option<Rect>,
 }
 
 /// One clickable area of the current frame.
@@ -402,11 +341,12 @@ pub(crate) struct Screen {
     pub sheep_phase: SheepPhase,
     pub sheep_focus: usize,
     pub messages: Vec<Message>,
-    pub input: TextInput,
+    pub input: TextEditor,
     pub timeline_scroll: usize,
     pub detail: Option<Detail>,
     pub problem: Option<String>,
     pub toast: Option<String>,
+    pub toast_until: Option<Instant>,
     pub deferred_once: bool,
     pub motion: bool,
     pub anim_start: Instant,
@@ -418,6 +358,12 @@ pub(crate) struct Screen {
     pub activating_at: Option<Instant>,
     pub activation_status: Option<String>,
     pub hits: Vec<HitArea>,
+    pub composer_rect: Option<Rect>,
+    pub composer_text_rect: Option<Rect>,
+    pub screen_selection: ScreenSelection,
+    pub mouse_drag: MouseDragMode,
+    pub last_buffer: Option<Buffer>,
+    pub pending_copy: Option<String>,
     pub hover: Option<Action>,
     pub needs_redraw: bool,
     pub quit: bool,
@@ -546,11 +492,12 @@ impl Screen {
             sheep_phase: SheepPhase::Brain,
             sheep_focus: 0,
             messages: Vec::new(),
-            input: TextInput::default(),
+            input: TextEditor::new(),
             timeline_scroll: 0,
             detail: None,
             problem: None,
             toast: None,
+            toast_until: None,
             deferred_once: false,
             motion,
             anim_start: now,
@@ -562,6 +509,12 @@ impl Screen {
             activating_at: None,
             activation_status: None,
             hits: Vec::new(),
+            composer_rect: None,
+            composer_text_rect: None,
+            screen_selection: ScreenSelection::new(),
+            mouse_drag: MouseDragMode::None,
+            last_buffer: None,
+            pending_copy: None,
             hover: None,
             needs_redraw: true,
             quit: false,
@@ -579,6 +532,48 @@ impl Screen {
     /// Latest hit map, published by the renderer.
     pub fn publish_frame(&mut self, _area: Rect, hits: Vec<HitArea>) {
         self.hits = hits;
+    }
+
+    /// Publishes frame hit targets, composer geometry, and the rendered buffer snapshot.
+    pub fn publish_layout(&mut self, layout: FrameLayout, buffer: Buffer) {
+        self.hits = layout.hits;
+        self.composer_rect = layout.composer_rect;
+        self.composer_text_rect = layout.composer_text_rect;
+        self.last_buffer = Some(buffer);
+    }
+
+    /// Shows a brief lowercase toast notification that clears automatically.
+    pub fn set_toast(&mut self, message: impl Into<String>, now: Instant) {
+        self.toast = Some(message.into());
+        self.toast_until = Some(now + TOAST_HOLD);
+        self.needs_redraw = true;
+    }
+
+    /// Takes any text queued for clipboard copy after a completed screen drag.
+    pub fn take_pending_copy(&mut self) -> Option<String> {
+        self.pending_copy.take()
+    }
+
+    /// Current text wrap width for the onboarding composer.
+    pub fn composer_wrap_width(&self) -> usize {
+        self.composer_text_rect
+            .map_or(72, |rect| usize::from(rect.width).max(1))
+    }
+
+    /// Keeps the composer cursor visible within the auto-growing viewport.
+    pub fn ensure_composer_cursor_visible(&mut self) {
+        let wrap_width = self.composer_wrap_width();
+        let visible = self
+            .input
+            .desired_height(wrap_width, DEFAULT_MAX_VISIBLE_ROWS);
+        self.input.ensure_cursor_visible(wrap_width, visible);
+    }
+
+    /// Takes trimmed composer text and resets the editor buffer, selection, and scroll.
+    pub fn take_composer_text(&mut self) -> String {
+        let value = self.input.text().trim().to_owned();
+        self.input.clear();
+        value
     }
 
     pub fn action_at(&self, position: Position) -> Option<&Action> {
@@ -632,6 +627,11 @@ impl Screen {
             self.hop_until = None;
             redraw = true;
         }
+        if self.toast_until.is_some_and(|until| now >= until) {
+            self.toast = None;
+            self.toast_until = None;
+            redraw = true;
+        }
         if self.motion && now.saturating_duration_since(self.last_anim_step) >= self.anim_interval()
         {
             self.anim_frame = self.anim_frame.wrapping_add(1);
@@ -653,12 +653,10 @@ impl Screen {
         let anim_deadline = self
             .motion
             .then(|| self.last_anim_step + self.anim_interval());
-        match (stage_deadline, anim_deadline) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        [stage_deadline, anim_deadline, self.toast_until]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Content area used by the arrival animation.

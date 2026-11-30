@@ -175,7 +175,7 @@ fn the_suggestion_is_a_draft_until_the_card_is_accepted() {
     screen.confirm_cli();
     screen.accept_brain();
     screen.open_chat();
-    screen.input.text = "a terminal control plane".to_owned();
+    screen.input.set_text("a terminal control plane");
     screen.send_composer();
     assert_eq!(screen.stage, Stage::Proposal);
     let proposal = screen.proposal().cloned().expect("proposal");
@@ -348,17 +348,17 @@ fn esc_twice_exits_and_keeps_the_resume_point() {
 
 #[test]
 fn text_input_edits_by_grapheme_boundary() {
-    let mut input = TextInput::default();
-    input.insert('b');
-    input.insert('o');
-    input.left();
-    input.insert('e');
-    assert_eq!(input.text, "beo");
+    let mut input = TextEditor::new();
+    input.insert_char('b');
+    input.insert_char('o');
+    input.move_left(false);
+    input.insert_char('e');
+    assert_eq!(input.text(), "beo");
     input.backspace();
-    assert_eq!(input.text, "bo");
-    input.end();
-    input.insert('\n');
-    assert!(input.text.contains('\n'));
+    assert_eq!(input.text(), "bo");
+    input.move_end(false);
+    input.insert_newline();
+    assert!(input.text().contains('\n'));
 }
 
 #[test]
@@ -622,4 +622,56 @@ fn spinner_glyph_advances_and_respects_plain_and_no_motion() {
     assert_ne!(screen.spinner_glyph(), static_unicode);
     screen.unicode = false;
     assert!(screen.spinner_glyph().is_ascii());
+}
+
+#[test]
+fn composer_ctrl_a_and_backspace_deletes_all_and_shift_select_replaces() {
+    let mut screen = test_screen(Stage::TeamChat);
+    screen.input.set_text("hello world");
+
+    // Shift+Left selects "ld", typing '!' replaces the selection.
+    screen.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    screen.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    assert_eq!(screen.input.selected_text().as_deref(), Some("ld"));
+    screen.handle_key(key(KeyCode::Char('!')));
+    assert_eq!(screen.input.text(), "hello wor!");
+
+    // Ctrl+A selects all and Backspace deletes the entire buffer.
+    screen.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    assert_eq!(screen.input.selected_text().as_deref(), Some("hello wor!"));
+    screen.handle_key(key(KeyCode::Backspace));
+    assert!(screen.input.is_empty());
+    assert_eq!(screen.input.cursor_char_index(), 0);
+}
+
+#[test]
+fn composer_ctrl_c_clears_non_empty_input_and_defers_when_empty() {
+    let mut screen = test_screen(Stage::TeamChat);
+    screen.input.set_text("draft message\nsecond line");
+    screen.input.select_all();
+
+    screen.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(screen.input.is_empty());
+    assert_eq!(screen.input.selected_range(), None);
+    assert_eq!(screen.input.scroll_offset(), 0);
+    assert!(
+        !screen.quit,
+        "ctrl+c with text must clear instead of quitting"
+    );
+
+    screen.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(screen.quit, "ctrl+c on empty composer should exit/defer");
+}
+
+#[test]
+fn composer_bracketed_paste_replaces_selection_and_normalizes_crlf() {
+    let mut screen = test_screen(Stage::TeamChat);
+    screen.input.set_text("build app");
+    screen.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    screen.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    screen.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+    assert_eq!(screen.input.selected_text().as_deref(), Some("app"));
+
+    screen.handle_paste("tui\r\ncli".to_owned());
+    assert_eq!(screen.input.text(), "build tui\ncli");
 }

@@ -180,7 +180,7 @@ impl Screen {
 
     /// Sends the composer content for the active chat question.
     pub fn send_composer(&mut self) {
-        let text = self.input.take();
+        let text = self.take_composer_text();
         if text.is_empty() {
             return;
         }
