@@ -5,6 +5,8 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::text_editor::TextEditor;
+
 /// Active screen region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -38,6 +40,8 @@ pub enum UiAction {
     Help,
     Diag,
     CopyLast,
+    Paste,
+    Interrupt,
     Quit,
     Ignore,
 }
@@ -103,10 +107,100 @@ pub fn map_key(mode: Mode, key: KeyEvent) -> UiAction {
             KeyCode::Char('p') if control(&key) => UiAction::Palette,
             KeyCode::Char('b') if control(&key) => UiAction::ToggleSidebar,
             KeyCode::Char('q') if control(&key) => UiAction::Quit,
+            KeyCode::Char('c') if control(&key) => UiAction::Interrupt,
+            KeyCode::Char('v') if control(&key) => UiAction::Paste,
             KeyCode::Char('y') if control(&key) => UiAction::CopyLast,
             KeyCode::Char('?') => UiAction::Help,
             _ => UiAction::Ignore,
         },
+    }
+}
+
+/// Handles `Ctrl+C` while focused in the composer.
+///
+/// Clears all composer text (plus selection and scroll) and returns `true` when
+/// non-empty; returns `false` when empty so the caller can exit/interrupt.
+pub(crate) fn handle_ctrl_c(editor: &mut TextEditor) -> bool {
+    if editor.is_empty() {
+        false
+    } else {
+        editor.clear();
+        true
+    }
+}
+
+/// Applies a keyboard edit or navigation key to [`TextEditor`].
+///
+/// Returns `true` when the text content changed.
+pub(crate) fn edit_editor(key: KeyEvent, editor: &mut TextEditor, wrap_width: usize) -> bool {
+    if control(&key) {
+        return match key.code {
+            KeyCode::Char('a') => {
+                editor.select_all();
+                false
+            }
+            KeyCode::Char('u') => {
+                let changed = !editor.is_empty();
+                editor.clear();
+                changed
+            }
+            KeyCode::Char('w') => {
+                let before = editor.text().len();
+                editor.delete_word_backward();
+                editor.text().len() != before
+            }
+            KeyCode::Char('j') => {
+                editor.insert_newline();
+                true
+            }
+            _ => false,
+        };
+    }
+    let extend = shift(&key);
+    match key.code {
+        KeyCode::Char(character) => {
+            editor.insert_char(character);
+            true
+        }
+        KeyCode::Enter => {
+            editor.insert_newline();
+            true
+        }
+        KeyCode::Backspace => {
+            let before = editor.text().len();
+            editor.backspace();
+            editor.text().len() != before
+        }
+        KeyCode::Delete => {
+            let before = editor.text().len();
+            editor.delete();
+            editor.text().len() != before
+        }
+        KeyCode::Left => {
+            editor.move_left(extend);
+            false
+        }
+        KeyCode::Right => {
+            editor.move_right(extend);
+            false
+        }
+        KeyCode::Up => {
+            editor.move_up(wrap_width, extend);
+            false
+        }
+        KeyCode::Down => {
+            editor.move_down(wrap_width, extend);
+            false
+        }
+        KeyCode::Home => {
+            editor.move_home(extend);
+            false
+        }
+        KeyCode::End => {
+            editor.move_end(extend);
+            false
+        }
+        _ => false,
     }
 }
 
@@ -317,5 +411,76 @@ mod tests {
         ));
         assert!(text.is_empty());
         assert_eq!(cursor, 0);
+    }
+
+    #[test]
+    fn ctrl_c_clears_non_empty_composer_and_exits_when_empty() {
+        assert_eq!(
+            map_key(
+                Mode::Composer,
+                key(KeyCode::Char('c'), KeyModifiers::CONTROL)
+            ),
+            UiAction::Interrupt
+        );
+
+        let mut editor = TextEditor::new();
+        editor.set_text("line1\nline2\nline3\nline4\nline5\nline6");
+        editor.ensure_cursor_visible(20, 5);
+        editor.select_all();
+        assert!(!editor.is_empty());
+        assert!(editor.selected_range().is_some());
+        assert!(editor.scroll_offset() > 0);
+
+        // Non-empty: Ctrl+C clears text, selection, and scroll instead of exiting.
+        assert!(handle_ctrl_c(&mut editor));
+        assert!(editor.is_empty());
+        assert_eq!(editor.cursor_char_index(), 0);
+        assert_eq!(editor.selected_range(), None);
+        assert_eq!(editor.scroll_offset(), 0);
+
+        // Empty: Ctrl+C returns false so the caller exits/interrupts.
+        assert!(!handle_ctrl_c(&mut editor));
+    }
+
+    #[test]
+    fn ctrl_a_select_all_and_delete_or_replace() {
+        let mut editor = TextEditor::new();
+        editor.set_text("hello world");
+
+        assert!(!edit_editor(
+            key(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            &mut editor,
+            40
+        ));
+        assert_eq!(editor.selected_text().as_deref(), Some("hello world"));
+
+        assert!(edit_editor(
+            key(KeyCode::Delete, KeyModifiers::NONE),
+            &mut editor,
+            40
+        ));
+        assert!(editor.is_empty());
+
+        editor.set_text("alpha beta");
+        edit_editor(key(KeyCode::Left, KeyModifiers::SHIFT), &mut editor, 40);
+        edit_editor(key(KeyCode::Left, KeyModifiers::SHIFT), &mut editor, 40);
+        assert_eq!(editor.selected_text().as_deref(), Some("ta"));
+        assert!(edit_editor(
+            key(KeyCode::Char('!'), KeyModifiers::NONE),
+            &mut editor,
+            40
+        ));
+        assert_eq!(editor.text(), "alpha be!");
+    }
+
+    #[test]
+    fn ctrl_v_maps_to_paste() {
+        assert_eq!(
+            map_key(
+                Mode::Composer,
+                key(KeyCode::Char('v'), KeyModifiers::CONTROL)
+            ),
+            UiAction::Paste
+        );
     }
 }

@@ -8,11 +8,11 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
 use super::keys::Mode;
 use super::view::{ActiveView, ChatSnapshot, PaletteEntry, PartStyle, SessionSummary};
+use crate::text_editor::{DEFAULT_MAX_VISIBLE_ROWS, TextEditor, VisualLine};
 
 /// Ephemeral UI state that does not belong to the domain.
 pub struct UiState {
-    pub composer_text: String,
-    pub composer_cursor: usize,
+    pub composer: TextEditor,
     pub mode: Mode,
     pub sidebar: bool,
     pub scroll_from_bottom: usize,
@@ -21,6 +21,16 @@ pub struct UiState {
     pub notice: Option<String>,
     pub plain: bool,
     pub diag: String,
+}
+
+/// Screen regions computed during the most recent chat frame for mouse hit-testing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ChatLayout {
+    pub timeline_area: Rect,
+    pub composer_box_area: Rect,
+    pub composer_text_area: Rect,
+    pub wrap_width: usize,
+    pub composer_visible_rows: usize,
 }
 
 fn base(plain: bool) -> Style {
@@ -117,25 +127,104 @@ fn session_row(session: &SessionSummary, plain: bool) -> Line<'static> {
     Line::from(Span::styled(text, state_style(session.state.word(), plain)))
 }
 
+fn accent_bar(plain: bool) -> &'static str {
+    if plain { "|" } else { "┃" }
+}
+
+fn composer_surface(plain: bool) -> Style {
+    if plain {
+        Style::default()
+    } else {
+        Style::default().bg(Color::Indexed(236)).fg(Color::White)
+    }
+}
+
+fn composer_selection_style(plain: bool) -> Style {
+    if plain {
+        Style::default().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::default().bg(Color::Cyan).fg(Color::Black)
+    }
+}
+
+fn render_composer_line(
+    line: &VisualLine,
+    selection: Option<(usize, usize)>,
+    surface: Style,
+    sel_style: Style,
+    bar: &'static str,
+    bar_style: Style,
+) -> Line<'static> {
+    let mut spans = vec![Span::styled(format!("{bar} "), bar_style)];
+    let Some((sel_start, sel_end)) = selection else {
+        spans.push(Span::styled(line.text.clone(), surface));
+        return Line::from(spans);
+    };
+    let overlap_start = sel_start.max(line.start);
+    let overlap_end = sel_end.min(line.end);
+    if overlap_start >= overlap_end {
+        spans.push(Span::styled(line.text.clone(), surface));
+        return Line::from(spans);
+    }
+
+    let chars: Vec<char> = line.text.chars().collect();
+    let rel_start = overlap_start - line.start;
+    let rel_end = (overlap_end - line.start).min(chars.len());
+    if rel_start > 0 {
+        let before: String = chars[..rel_start].iter().collect();
+        spans.push(Span::styled(before, surface));
+    }
+    if rel_start < rel_end {
+        let selected: String = chars[rel_start..rel_end].iter().collect();
+        spans.push(Span::styled(selected, sel_style));
+    }
+    if rel_end < chars.len() {
+        let after: String = chars[rel_end..].iter().collect();
+        spans.push(Span::styled(after, surface));
+    }
+    Line::from(spans)
+}
+
 fn timeline_lines(active: &ActiveView, plain: bool, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    let bar = accent_bar(plain);
+    let content_width = width.saturating_sub(2).max(1);
     for message in &active.timeline {
-        let author_style = if message.is_human {
-            accent(plain, Color::Cyan)
+        if message.is_human {
+            let bar_style = accent(plain, Color::Cyan);
+            lines.push(Line::from(vec![
+                Span::styled(format!("{bar} "), bar_style),
+                Span::styled(
+                    message.author.to_lowercase(),
+                    bar_style.add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" · {}", message.time), muted(plain)),
+            ]));
+            for part in &message.parts {
+                for line in &part.lines {
+                    for wrapped in wrap(line, content_width) {
+                        lines.push(Line::from(vec![
+                            Span::styled(format!("{bar} "), bar_style),
+                            Span::styled(wrapped, part_style(part.style, plain)),
+                        ]));
+                    }
+                }
+            }
         } else {
-            accent(plain, Color::Green)
-        };
-        lines.push(Line::from(vec![
-            Span::styled(message.author.clone(), author_style),
-            Span::styled(format!(" · {}", message.time), muted(plain)),
-        ]));
-        for part in &message.parts {
-            for line in &part.lines {
-                for wrapped in wrap(line, width.saturating_sub(2)) {
-                    lines.push(Line::from(Span::styled(
-                        format!("  {wrapped}"),
-                        part_style(part.style, plain),
-                    )));
+            let author_style = accent(plain, Color::Green).add_modifier(Modifier::BOLD);
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(message.author.to_lowercase(), author_style),
+                Span::styled(format!(" · {}", message.time), muted(plain)),
+            ]));
+            for part in &message.parts {
+                for line in &part.lines {
+                    for wrapped in wrap(line, content_width) {
+                        lines.push(Line::from(Span::styled(
+                            format!("  {wrapped}"),
+                            part_style(part.style, plain),
+                        )));
+                    }
                 }
             }
         }
@@ -236,9 +325,10 @@ fn draw_help(frame: &mut Frame, area: Rect, plain: bool) {
     frame.render_widget(Clear, rect);
     let lines = vec![
         Line::from("enter send · ctrl+enter queue · shift+enter newline"),
+        Line::from("ctrl+a select all · ctrl+v paste · ctrl+c clear / quit"),
         Line::from("esc esc cancel turn · ctrl+p palette · ctrl+b sidebar"),
         Line::from("a approve once · t this turn · f this flock · d deny"),
-        Line::from("y copy last reply · ctrl+[ ctrl+] sessions · ctrl+q quit"),
+        Line::from("y copy last reply · drag selects & copies · ctrl+q quit"),
         Line::from(""),
         Line::from(Span::styled(
             "gate decisions require the exact command to be visible",
@@ -299,29 +389,6 @@ fn draw_diag(frame: &mut Frame, area: Rect, ui: &UiState) {
     );
 }
 
-fn cursor_position(area: Rect, text: &str, cursor: usize, visible_lines: usize) -> Position {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut remaining = cursor;
-    let mut line_index = 0;
-    let mut column = 0;
-    for (index, line) in lines.iter().enumerate() {
-        let length = line.chars().count();
-        if remaining <= length {
-            line_index = index;
-            column = remaining;
-            break;
-        }
-        remaining -= length + 1;
-        line_index = index;
-        column = length;
-    }
-    let offset = line_index.saturating_sub(visible_lines.saturating_sub(1));
-    Position::new(
-        area.x + column as u16,
-        area.y + (line_index - offset) as u16,
-    )
-}
-
 /// Draws the chat and returns the proof of the gate whose complete command was
 /// visible on screen.
 pub fn draw(
@@ -329,6 +396,16 @@ pub fn draw(
     ui: &UiState,
     frame: &mut Frame,
 ) -> Option<sheeps_chat_proof::CommandEvidence> {
+    draw_with_layout(snapshot, ui, frame).0
+}
+
+/// Draws the chat and returns both the gate proof (if fully visible) and the
+/// screen layout used for mouse hit-testing.
+pub fn draw_with_layout(
+    snapshot: &ChatSnapshot,
+    ui: &UiState,
+    frame: &mut Frame,
+) -> (Option<sheeps_chat_proof::CommandEvidence>, ChatLayout) {
     let area = frame.area();
     frame.render_widget(Block::default().style(base(ui.plain)), area);
     let wide = ui.sidebar && area.width >= 100;
@@ -388,13 +465,16 @@ pub fn draw(
         .gate
         .as_ref()
         .map_or(0, sheeps_chat_proof::gate_height);
+    let composer_wrap_width = main_area.width.saturating_sub(3).max(1) as usize;
+    let composer_visible_rows = ui
+        .composer
+        .desired_height(composer_wrap_width, DEFAULT_MAX_VISIBLE_ROWS);
     let composer_height = if gate_height > 0 {
         8
     } else if snapshot.active.auto_continue_prompt.is_some() {
         4
     } else {
-        let lines = ui.composer_text.lines().count().clamp(1, 6) as u16;
-        (lines + 2).max(3)
+        (composer_visible_rows as u16 + 2).max(3)
     };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -409,6 +489,14 @@ pub fn draw(
     let timeline_area = chunks[1];
     let input_area = chunks[2];
     let hint_area = chunks[3];
+
+    let mut layout = ChatLayout {
+        timeline_area,
+        composer_box_area: Rect::default(),
+        composer_text_area: Rect::default(),
+        wrap_width: composer_wrap_width,
+        composer_visible_rows,
+    };
 
     frame.render_widget(
         Paragraph::new(header_line(&snapshot.active, ui.plain, compact)),
@@ -466,29 +554,94 @@ pub fn draw(
             input_area,
         );
     } else {
-        let inner_height = input_area.height.saturating_sub(2).max(1) as usize;
-        let lines: Vec<&str> = ui.composer_text.split('\n').collect();
-        let visible_start = lines.len().saturating_sub(inner_height);
-        let text: Vec<Line> = lines[visible_start..]
-            .iter()
-            .map(|line| Line::from((*line).to_owned()))
-            .collect();
-        frame.render_widget(
-            Paragraph::new(text).block(Block::bordered().title(" compose ")),
-            input_area,
-        );
-        let cursor = cursor_position(
-            Rect {
-                x: input_area.x + 1,
-                y: input_area.y + 1,
-                width: input_area.width.saturating_sub(2),
-                height: input_area.height.saturating_sub(2),
-            },
-            &ui.composer_text,
-            ui.composer_cursor,
-            inner_height,
-        );
-        frame.set_cursor_position(cursor);
+        let surface = composer_surface(ui.plain);
+        let sel_style = composer_selection_style(ui.plain);
+        let bar = accent_bar(ui.plain);
+        let bar_bg = if ui.plain {
+            Style::default()
+        } else {
+            Style::default().bg(Color::Indexed(236))
+        };
+        let bar_style = accent(ui.plain, Color::Cyan).patch(bar_bg);
+        let muted_on_surface = muted(ui.plain).patch(bar_bg);
+
+        let inner_rows = input_area.height.saturating_sub(2).max(1) as usize;
+        let wrap_width = input_area.width.saturating_sub(3).max(1) as usize;
+        let visual_lines = ui.composer.visual_lines(wrap_width);
+        let total_lines = visual_lines.len();
+        let max_scroll = total_lines.saturating_sub(inner_rows);
+        let scroll = ui.composer.scroll_offset().min(max_scroll);
+        let selection = ui.composer.selected_range();
+
+        let header_label = if total_lines > inner_rows {
+            let first = scroll + 1;
+            let last = (scroll + inner_rows).min(total_lines);
+            format!("compose · {first}-{last}/{total_lines}")
+        } else {
+            "compose".to_owned()
+        };
+
+        let mut rendered_lines = Vec::with_capacity(input_area.height as usize);
+        rendered_lines.push(Line::from(vec![
+            Span::styled(format!("{bar} "), bar_style),
+            Span::styled(header_label, muted_on_surface),
+        ]));
+
+        for row_idx in 0..inner_rows {
+            if ui.composer.is_empty() && row_idx == 0 {
+                rendered_lines.push(Line::from(vec![
+                    Span::styled(format!("{bar} "), bar_style),
+                    Span::styled("type a message...", muted_on_surface),
+                ]));
+            } else if let Some(vline) = visual_lines.get(scroll + row_idx) {
+                rendered_lines.push(render_composer_line(
+                    vline, selection, surface, sel_style, bar, bar_style,
+                ));
+            } else {
+                rendered_lines.push(Line::from(Span::styled(format!("{bar} "), bar_style)));
+            }
+        }
+
+        if input_area.height >= 3 {
+            let footer_text = if total_lines > inner_rows {
+                "scroll wheel · shift+enter newline"
+            } else {
+                ""
+            };
+            rendered_lines.push(Line::from(vec![
+                Span::styled(format!("{bar} "), bar_style),
+                Span::styled(footer_text, muted_on_surface),
+            ]));
+        }
+
+        frame.render_widget(Block::default().style(surface), input_area);
+        frame.render_widget(Paragraph::new(rendered_lines).style(surface), input_area);
+
+        let composer_text_area = Rect {
+            x: input_area.x.saturating_add(2),
+            y: input_area.y.saturating_add(1),
+            width: wrap_width as u16,
+            height: inner_rows as u16,
+        };
+        layout.composer_box_area = input_area;
+        layout.composer_text_area = composer_text_area;
+        layout.wrap_width = wrap_width;
+        layout.composer_visible_rows = inner_rows;
+
+        if ui.mode == Mode::Composer {
+            let (cursor_row, cursor_col) = ui.composer.cursor_visual_pos(wrap_width);
+            if cursor_row >= scroll && cursor_row < scroll + inner_rows {
+                let cursor_x = composer_text_area
+                    .x
+                    .saturating_add(cursor_col as u16)
+                    .min(input_area.right().saturating_sub(1));
+                let cursor_y = composer_text_area
+                    .y
+                    .saturating_add((cursor_row - scroll) as u16)
+                    .min(input_area.bottom().saturating_sub(1));
+                frame.set_cursor_position(Position::new(cursor_x, cursor_y));
+            }
+        }
     }
 
     let hint = match ui.mode {
@@ -521,7 +674,7 @@ pub fn draw(
         Mode::Diag => draw_diag(frame, area, ui),
         Mode::Composer | Mode::Gate | Mode::AutoContinuePrompt | Mode::PolicyReview => {}
     }
-    visible_gate
+    (visible_gate, layout)
 }
 
 #[cfg(test)]
@@ -589,8 +742,7 @@ mod tests {
 
     fn ui(mode: Mode) -> UiState {
         UiState {
-            composer_text: String::new(),
-            composer_cursor: 0,
+            composer: TextEditor::new(),
             mode,
             sidebar: true,
             scroll_from_bottom: 0,
@@ -796,5 +948,77 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("1 this time · 2 always · 3 / esc keep manual"));
+    }
+
+    #[test]
+    fn composer_auto_grows_one_to_five_and_scrolls() {
+        let snap = snapshot();
+        let mut state = ui(Mode::Composer);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+        let mut layout = ChatLayout::default();
+        terminal
+            .draw(|frame| layout = draw_with_layout(&snap, &state, frame).1)
+            .unwrap();
+        assert_eq!(layout.composer_visible_rows, 1);
+
+        state.composer.set_text("l1\nl2\nl3");
+        terminal
+            .draw(|frame| layout = draw_with_layout(&snap, &state, frame).1)
+            .unwrap();
+        assert_eq!(layout.composer_visible_rows, 3);
+
+        state.composer.set_text("l1\nl2\nl3\nl4\nl5\nl6\nl7");
+        state
+            .composer
+            .ensure_cursor_visible(layout.wrap_width, DEFAULT_MAX_VISIBLE_ROWS);
+        terminal
+            .draw(|frame| layout = draw_with_layout(&snap, &state, frame).1)
+            .unwrap();
+        assert_eq!(layout.composer_visible_rows, 5);
+        assert_eq!(state.composer.scroll_offset(), 2);
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(rendered.contains("l7"));
+        assert!(rendered.contains("3-7/7"));
+    }
+
+    #[test]
+    fn composer_click_to_cursor_and_accent_bar_render() {
+        let snap = snapshot();
+        let mut state = ui(Mode::Composer);
+        state.plain = false;
+        state.composer.set_text("first line\nsecond line");
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut layout = ChatLayout::default();
+        terminal
+            .draw(|frame| layout = draw_with_layout(&snap, &state, frame).1)
+            .unwrap();
+
+        state.composer.click_at(1, 3, layout.wrap_width);
+        assert_eq!(state.composer.cursor_char_index(), 14); // 'o' in "second"
+
+        state.composer.drag_to(1, 6, layout.wrap_width);
+        assert_eq!(state.composer.selected_text().as_deref(), Some("ond"));
+
+        terminal
+            .draw(|frame| layout = draw_with_layout(&snap, &state, frame).1)
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let rendered: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("┃"));
+
+        let sel_y = layout.composer_text_area.y + 1;
+        let sel_x = layout.composer_text_area.x + 3;
+        assert_eq!(buf[(sel_x, sel_y)].bg, Color::Cyan);
+        assert_eq!(buf[(sel_x, sel_y)].fg, Color::Black);
     }
 }

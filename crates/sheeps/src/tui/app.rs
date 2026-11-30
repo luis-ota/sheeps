@@ -137,6 +137,8 @@ pub struct App {
     pub bindings: std::collections::HashMap<BotId, TerminalBinding>,
     pub terminals: std::collections::HashMap<BotId, TerminalSession>,
     pub canvas: super::canvas::CanvasState,
+    pub(crate) screen_selection: crate::clipboard::ScreenSelection,
+    pub(crate) last_buffer: Option<ratatui::buffer::Buffer>,
 }
 
 impl App {
@@ -218,6 +220,8 @@ impl App {
             bindings: std::collections::HashMap::new(),
             terminals: std::collections::HashMap::new(),
             canvas: super::canvas::CanvasState::new(Instant::now()),
+            screen_selection: crate::clipboard::ScreenSelection::new(),
+            last_buffer: None,
         }
     }
 
@@ -566,6 +570,14 @@ impl App {
     }
 
     pub fn handle_event(&mut self, event: InputEvent, now: Instant) {
+        if matches!(
+            event,
+            InputEvent::Key(_) | InputEvent::Resize | InputEvent::FocusLost
+        ) && self.screen_selection.is_active()
+        {
+            self.screen_selection.clear();
+            self.needs_redraw = true;
+        }
         if let InputEvent::Mouse(mouse) = &event {
             let position = ratatui::layout::Position::new(mouse.column, mouse.row);
             let is_right_click = matches!(
@@ -585,6 +597,7 @@ impl App {
                         input::mouse_mode_allows(session.screen().mouse_protocol_mode(), mouse.kind)
                     });
                     if allowed {
+                        self.screen_selection.clear();
                         let bytes =
                             input::mouse_to_bytes(*mouse, self.terminal_inner.as_position());
                         let _ = self.runtime.send_mouse(bot_id, bytes);
@@ -593,6 +606,48 @@ impl App {
                         }
                         return;
                     }
+                }
+            }
+            if !mouse.modifiers.contains(KeyModifiers::CONTROL) {
+                match mouse.kind {
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                        let on_divider =
+                            self.hits.target_at(position) == Some(&HitTarget::SidebarDivider);
+                        if on_divider {
+                            self.screen_selection.clear();
+                        } else {
+                            self.screen_selection.start(mouse.column, mouse.row);
+                        }
+                    }
+                    crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
+                        if !self.sidebar_resizing && self.screen_selection.is_active() {
+                            self.screen_selection.update(mouse.column, mouse.row);
+                            self.needs_redraw = true;
+                            return;
+                        }
+                    }
+                    crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
+                        if self.screen_selection.is_active() {
+                            let had_drag = self.screen_selection.has_drag();
+                            let copied = self
+                                .last_buffer
+                                .as_ref()
+                                .and_then(|buf| self.screen_selection.finish(buf));
+                            if let Some(text) = copied {
+                                let _ = crate::clipboard::copy(&text);
+                                let mut stdout = std::io::stdout();
+                                let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
+                                self.toast = Some("copied to clipboard".to_owned());
+                                self.needs_redraw = true;
+                            } else {
+                                self.screen_selection.clear();
+                                if had_drag {
+                                    self.needs_redraw = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1980,5 +2035,109 @@ mod tests {
             Instant::now(),
         );
         assert!(app.needs_redraw);
+    }
+
+    #[test]
+    fn drag_selection_highlights_and_auto_copies_on_release() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let mut app = app();
+        app.select_first();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                ui::draw(&mut app, frame);
+            })
+            .unwrap();
+        assert!(app.last_buffer.is_some());
+
+        let now = Instant::now();
+        // Drag across the top bar (" ♥ sheeps ") on row 0.
+        app.handle_event(
+            InputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 1,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            }),
+            now,
+        );
+        app.handle_event(
+            InputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: 9,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            }),
+            now,
+        );
+        assert!(app.screen_selection.has_drag());
+
+        terminal
+            .draw(|frame| {
+                ui::draw(&mut app, frame);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(3, 0)].bg, ratatui::style::Color::White);
+        assert_eq!(buf[(3, 0)].fg, ratatui::style::Color::Black);
+
+        app.handle_event(
+            InputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: 9,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            }),
+            now,
+        );
+        assert!(!app.screen_selection.is_active());
+        assert_eq!(app.toast.as_deref(), Some("copied to clipboard"));
+    }
+
+    #[test]
+    fn simple_click_without_drag_preserves_normal_click_without_copy_toast() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let mut app = app();
+        app.select_first();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| {
+                ui::draw(&mut app, frame);
+            })
+            .unwrap();
+
+        let menu_hit = app
+            .hits
+            .areas()
+            .iter()
+            .find(|area| area.target == HitTarget::AppMenu)
+            .expect("app menu hit area")
+            .rect;
+        let now = Instant::now();
+        app.handle_event(
+            InputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: menu_hit.x,
+                row: menu_hit.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            now,
+        );
+        app.handle_event(
+            InputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: menu_hit.x,
+                row: menu_hit.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            now,
+        );
+        assert_eq!(app.overlay, Overlay::AppMenu);
+        assert_ne!(app.toast.as_deref(), Some("copied to clipboard"));
+        assert!(!app.screen_selection.is_active());
     }
 }

@@ -1,25 +1,30 @@
 //! Chat TUI: flock sidebar, timeline, composer/gate, overlays and palette.
 
-use std::io::{self, Write};
+use std::io;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Position;
+use ratatui::style::Color;
 use sheeps_chat_proof::{CommandEvidence, PolicyEvidence, PolicyReview};
 use sheeps_core::chat::{DecisionKey, SessionId};
 
 use super::coordinator::{ChatCoordinator, SubmitResult};
-use super::keys::{ComposerAction, Mode, UiAction, edit_composer, map_key};
-use super::render::{UiState, draw};
+use super::keys::{ComposerAction, Mode, UiAction, edit_editor, handle_ctrl_c, map_key};
+use super::render::{ChatLayout, UiState, draw_with_layout};
+use crate::clipboard::ScreenSelection;
+use crate::text_editor::{DEFAULT_MAX_VISIBLE_ROWS, TextEditor};
 use crate::tui::TerminalGuard;
 
 pub struct App {
     coordinator: ChatCoordinator,
     pub snapshot: Option<super::view::ChatSnapshot>,
-    pub composer_text: String,
-    pub composer_cursor: usize,
+    pub composer: TextEditor,
     pub mode: Mode,
     pub sidebar: bool,
     pub scroll_from_bottom: usize,
@@ -30,6 +35,10 @@ pub struct App {
     pub plain: bool,
     pub quit: bool,
     pub diag: String,
+    pub screen_selection: ScreenSelection,
+    pub last_buffer: Option<Buffer>,
+    pub layout: ChatLayout,
+    composer_dragging: bool,
     esc_armed: Option<Instant>,
     draft_dirty: bool,
     last_tick: Instant,
@@ -42,17 +51,19 @@ pub struct App {
 impl App {
     pub fn new(mut coordinator: ChatCoordinator, plain: bool) -> Self {
         let policy_review = coordinator.begin_action_policy_review().ok().flatten();
-        let mut composer_text = String::new();
-        let mut composer_cursor = 0;
+        let mut composer = TextEditor::new();
         if let Ok(Some(draft)) = coordinator.draft() {
-            composer_cursor = draft.cursor.min(draft.body.chars().count());
-            composer_text = draft.body;
+            composer.set_text(&draft.body);
+            let len = composer.text().chars().count();
+            let target = draft.cursor.min(len);
+            for _ in target..len {
+                composer.move_left(false);
+            }
         }
         let mut app = Self {
             coordinator,
             snapshot: None,
-            composer_text,
-            composer_cursor,
+            composer,
             mode: Mode::Composer,
             sidebar: true,
             scroll_from_bottom: 0,
@@ -63,6 +74,10 @@ impl App {
             plain,
             quit: false,
             diag: String::new(),
+            screen_selection: ScreenSelection::new(),
+            last_buffer: None,
+            layout: ChatLayout::default(),
+            composer_dragging: false,
             esc_armed: None,
             draft_dirty: false,
             last_tick: Instant::now(),
@@ -125,24 +140,34 @@ impl App {
         }
     }
 
+    fn composer_wrap_width(&self) -> usize {
+        self.layout.wrap_width.max(1)
+    }
+
+    fn ensure_composer_visible(&mut self) {
+        let wrap_width = self.composer_wrap_width();
+        let visible = self
+            .composer
+            .desired_height(wrap_width, DEFAULT_MAX_VISIBLE_ROWS);
+        self.composer.ensure_cursor_visible(wrap_width, visible);
+    }
+
     fn save_draft(&mut self) {
         self.coordinator
-            .save_draft(&self.composer_text, self.composer_cursor);
+            .save_draft(self.composer.text(), self.composer.cursor_char_index());
         self.draft_dirty = false;
         self.last_draft = Instant::now();
     }
 
     fn submit(&mut self, force_queue: bool) {
-        let text = self.composer_text.clone();
+        let text = self.composer.text().to_owned();
         match self.coordinator.submit(&text, force_queue) {
             Ok(SubmitResult::Dispatched) => {
-                self.composer_text.clear();
-                self.composer_cursor = 0;
+                self.composer.clear();
                 self.set_notice("sent");
             }
             Ok(SubmitResult::Queued) => {
-                self.composer_text.clear();
-                self.composer_cursor = 0;
+                self.composer.clear();
                 self.set_notice("queued");
             }
             Ok(SubmitResult::Blocked(reason)) => self.set_notice(reason),
@@ -229,11 +254,121 @@ impl App {
             self.set_notice("nothing to copy");
             return;
         }
-        let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let _ = crate::clipboard::copy(&text);
         let mut stdout = io::stdout();
-        let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
-        let _ = stdout.flush();
+        let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
         self.set_notice(format!("copied {} bytes", text.len()));
+    }
+
+    fn paste_from_clipboard(&mut self) {
+        match crate::clipboard::paste() {
+            Ok(text) => {
+                self.composer.insert_str(&text);
+                self.ensure_composer_visible();
+                self.draft_dirty = true;
+            }
+            Err(error) => self.set_notice(error),
+        }
+    }
+
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.mode == Mode::Composer {
+            self.composer.insert_str(text);
+            self.ensure_composer_visible();
+            self.draft_dirty = true;
+        }
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<String> {
+        let pos = Position::new(mouse.column, mouse.row);
+        let in_composer =
+            self.mode == Mode::Composer && self.layout.composer_box_area.contains(pos);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if in_composer {
+                    self.screen_selection.clear();
+                    self.composer_dragging = true;
+                    let rel_row = mouse.row.saturating_sub(self.layout.composer_text_area.y);
+                    let rel_col = mouse
+                        .column
+                        .saturating_sub(self.layout.composer_text_area.x);
+                    let wrap_width = self.composer_wrap_width();
+                    self.composer
+                        .click_at(rel_row as usize, rel_col as usize, wrap_width);
+                    self.ensure_composer_visible();
+                } else {
+                    self.composer_dragging = false;
+                    self.screen_selection.start(mouse.column, mouse.row);
+                }
+                None
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if self.composer_dragging {
+                    let max_row = self.layout.composer_text_area.height.saturating_sub(1);
+                    let rel_row = mouse
+                        .row
+                        .saturating_sub(self.layout.composer_text_area.y)
+                        .min(max_row);
+                    let rel_col = mouse
+                        .column
+                        .saturating_sub(self.layout.composer_text_area.x)
+                        .min(self.layout.composer_text_area.width);
+                    let wrap_width = self.composer_wrap_width();
+                    self.composer
+                        .drag_to(rel_row as usize, rel_col as usize, wrap_width);
+                    self.ensure_composer_visible();
+                } else {
+                    self.screen_selection.update(mouse.column, mouse.row);
+                }
+                None
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.composer_dragging {
+                    self.composer_dragging = false;
+                    return None;
+                }
+                let copied = self
+                    .last_buffer
+                    .as_ref()
+                    .and_then(|buf| self.screen_selection.finish(buf));
+                if let Some(text) = copied {
+                    let _ = crate::clipboard::copy(&text);
+                    let mut stdout = io::stdout();
+                    let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
+                    self.set_notice("copied to clipboard");
+                    Some(text)
+                } else {
+                    self.screen_selection.clear();
+                    None
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if in_composer {
+                    self.composer.scroll_up(1);
+                } else {
+                    self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(3);
+                    self.follow = false;
+                }
+                None
+            }
+            MouseEventKind::ScrollDown => {
+                if in_composer {
+                    let wrap_width = self.composer_wrap_width();
+                    let visible = self
+                        .layout
+                        .composer_visible_rows
+                        .clamp(1, DEFAULT_MAX_VISIBLE_ROWS);
+                    self.composer.scroll_down(1, wrap_width, visible);
+                } else {
+                    self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(3);
+                    if self.scroll_from_bottom == 0 {
+                        self.follow = true;
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn build_diag(&mut self) {
@@ -337,10 +472,21 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
+        self.screen_selection.clear();
+        self.composer_dragging = false;
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('q') => {
                     self.quit = true;
+                    return;
+                }
+                KeyCode::Char('c') => {
+                    if self.mode == Mode::Composer && handle_ctrl_c(&mut self.composer) {
+                        self.draft_dirty = true;
+                        self.set_notice("cleared");
+                    } else {
+                        self.quit = true;
+                    }
                     return;
                 }
                 KeyCode::Char('[') => {
@@ -421,12 +567,23 @@ impl App {
             }
             Mode::Composer => {}
         }
+        let wrap_width = self.composer_wrap_width();
         match map_key(Mode::Composer, key) {
             UiAction::Send => self.submit(false),
             UiAction::Queue => self.submit(true),
             UiAction::Newline => {
-                edit_composer(key, &mut self.composer_text, &mut self.composer_cursor);
+                edit_editor(key, &mut self.composer, wrap_width);
+                self.ensure_composer_visible();
                 self.draft_dirty = true;
+            }
+            UiAction::Paste => self.paste_from_clipboard(),
+            UiAction::Interrupt => {
+                if handle_ctrl_c(&mut self.composer) {
+                    self.draft_dirty = true;
+                    self.set_notice("cleared");
+                } else {
+                    self.quit = true;
+                }
             }
             UiAction::Cancel => {
                 let now = Instant::now();
@@ -466,12 +623,17 @@ impl App {
                         | KeyCode::Delete
                         | KeyCode::Left
                         | KeyCode::Right
+                        | KeyCode::Up
+                        | KeyCode::Down
                         | KeyCode::Home
                         | KeyCode::End
                 );
                 if editing {
-                    edit_composer(key, &mut self.composer_text, &mut self.composer_cursor);
-                    self.draft_dirty = true;
+                    let changed = edit_editor(key, &mut self.composer, wrap_width);
+                    self.ensure_composer_visible();
+                    if changed {
+                        self.draft_dirty = true;
+                    }
                 }
             }
         }
@@ -479,8 +641,7 @@ impl App {
 
     fn ui_state(&self) -> UiState {
         UiState {
-            composer_text: self.composer_text.clone(),
-            composer_cursor: self.composer_cursor,
+            composer: self.composer.clone(),
             mode: self.mode,
             sidebar: self.sidebar,
             scroll_from_bottom: self.scroll_from_bottom,
@@ -527,17 +688,16 @@ pub fn run(coordinator: ChatCoordinator, plain: bool) -> Result<(), String> {
         match event::poll(wait) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) => app.handle_key(key),
+                Ok(Event::Mouse(mouse)) => {
+                    app.handle_mouse(mouse);
+                }
                 Ok(Event::Resize(_, _)) => {
                     app.visible_gate = None;
                     app.policy_evidence = None;
+                    app.screen_selection.clear();
+                    app.composer_dragging = false;
                 }
-                Ok(Event::Paste(text)) => {
-                    if app.mode == Mode::Composer {
-                        app.composer_text.push_str(&text);
-                        app.composer_cursor = app.composer_text.chars().count();
-                        app.draft_dirty = true;
-                    }
-                }
+                Ok(Event::Paste(text)) => app.handle_paste(&text),
                 Ok(_) => {}
                 Err(error) => break Err(format!("event: {error}")),
             },
@@ -571,7 +731,18 @@ fn draw_frame<B: ratatui::backend::Backend>(
                 policy_capability =
                     sheeps_chat_proof::render_policy_review(frame, frame.area(), review, app.plain);
             } else if let Some(snapshot) = &app.snapshot {
-                visible_gate = draw(snapshot, &ui, frame);
+                let (gate, layout) = draw_with_layout(snapshot, &ui, frame);
+                visible_gate = gate;
+                app.layout = layout;
+            }
+            app.last_buffer = Some(frame.buffer_mut().clone());
+            if app.screen_selection.has_drag() {
+                let (bg, fg) = if app.plain {
+                    (Color::White, Color::Black)
+                } else {
+                    (Color::Cyan, Color::Black)
+                };
+                app.screen_selection.highlight(frame.buffer_mut(), bg, fg);
             }
         })
         .map_err(|error| format!("draw: {error}"))?;

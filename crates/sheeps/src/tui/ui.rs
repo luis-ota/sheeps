@@ -186,6 +186,16 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) -> Rendered {
     let terminal = draw_main(app, main, frame.buffer_mut(), &mut hits);
     draw_overlay(app, area, frame.buffer_mut(), &mut hits);
     app.hits.publish(hits);
+    app.last_buffer = Some(frame.buffer_mut().clone());
+    if app.screen_selection.has_drag() {
+        let (bg, fg) =
+            if app.options.plain || app.options.color_level == super::theme::ColorLevel::NoColor {
+                (ratatui::style::Color::White, ratatui::style::Color::Black)
+            } else {
+                (app.palette.mint, app.palette.pasture)
+            };
+        app.screen_selection.highlight(frame.buffer_mut(), bg, fg);
+    }
     terminal
 }
 
