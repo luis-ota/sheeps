@@ -54,6 +54,12 @@ mod tests {
     #[test]
     fn loads_existing_config_toml_when_present() {
         let dir = tempfile::tempdir().expect("tempdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("chmod tempdir");
+        }
         let config_path = dir.path().join("config.toml");
         let state_path = dir.path().join("state.sqlite3");
 
