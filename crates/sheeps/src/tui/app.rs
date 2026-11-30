@@ -619,31 +619,31 @@ impl App {
                             self.screen_selection.start(mouse.column, mouse.row);
                         }
                     }
-                    crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
-                        if !self.sidebar_resizing && self.screen_selection.is_active() {
-                            self.screen_selection.update(mouse.column, mouse.row);
-                            self.needs_redraw = true;
-                            return;
-                        }
+                    crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left)
+                        if !self.sidebar_resizing && self.screen_selection.is_active() =>
+                    {
+                        self.screen_selection.update(mouse.column, mouse.row);
+                        self.needs_redraw = true;
+                        return;
                     }
-                    crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
-                        if self.screen_selection.is_active() {
-                            let had_drag = self.screen_selection.has_drag();
-                            let copied = self
-                                .last_buffer
-                                .as_ref()
-                                .and_then(|buf| self.screen_selection.finish(buf));
-                            if let Some(text) = copied {
-                                let _ = crate::clipboard::copy(&text);
-                                let mut stdout = std::io::stdout();
-                                let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
-                                self.toast = Some("copied to clipboard".to_owned());
+                    crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)
+                        if self.screen_selection.is_active() =>
+                    {
+                        let had_drag = self.screen_selection.has_drag();
+                        let copied = self
+                            .last_buffer
+                            .as_ref()
+                            .and_then(|buf| self.screen_selection.finish(buf));
+                        if let Some(text) = copied {
+                            let _ = crate::clipboard::copy(&text);
+                            let mut stdout = std::io::stdout();
+                            let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
+                            self.toast = Some("copied to clipboard".to_owned());
+                            self.needs_redraw = true;
+                        } else {
+                            self.screen_selection.clear();
+                            if had_drag {
                                 self.needs_redraw = true;
-                            } else {
-                                self.screen_selection.clear();
-                                if had_drag {
-                                    self.needs_redraw = true;
-                                }
                             }
                         }
                     }
