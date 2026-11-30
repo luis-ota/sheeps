@@ -25,15 +25,24 @@ use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrPort};
 
 use crate::service::AppContext;
 
-/// Sheep argv for `sheeps chat` when none is given after `--`. Only the `agy`
-/// adapter changes it: `["agy"]`. Every other adapter keeps `["opencode"]`, as
-/// before. The argv is exactly the binary name; no permission or mode flag is
-/// added, and an explicit command always wins.
+/// Sheep argv for `sheeps chat` when none is given after `--`. Known adapter
+/// ids resolve to their real CLI binary via [`sheeps_core::onboarding::engine_spec`];
+/// any other non-empty adapter id passes through as its own binary name so an
+/// unknown engine fails honestly instead of silently launching `opencode`.
+/// No permission or mode flag is added, and an explicit command always wins.
 pub fn default_command(adapter: &str, command: Vec<String>) -> Vec<String> {
     if !command.is_empty() {
         return command;
     }
-    let binary = if adapter == "agy" { "agy" } else { "opencode" };
+    let binary = sheeps_core::onboarding::engine_spec(adapter)
+        .map(|spec| spec.binary)
+        .unwrap_or_else(|| {
+            if adapter.is_empty() {
+                "opencode"
+            } else {
+                adapter
+            }
+        });
     vec![binary.to_owned()]
 }
 
@@ -78,22 +87,30 @@ mod tests {
     }
 
     #[test]
-    fn other_adapters_keep_the_previous_opencode_default() {
-        for adapter in [
-            "opencode",
-            "claude",
-            "codex",
-            "gemini",
-            "aider",
-            "fake",
-            "unknown-engine",
+    fn known_adapters_map_to_their_real_cli_binaries() {
+        for (adapter, expected) in [
+            ("agy", "agy"),
+            ("aider", "aider"),
+            ("claude", "claude"),
+            ("codex", "codex"),
+            ("gemini", "gemini"),
+            ("opencode", "opencode"),
         ] {
             assert_eq!(
                 default_command(adapter, Vec::new()),
-                vec!["opencode".to_owned()],
+                vec![expected.to_owned()],
                 "adapter {adapter}"
             );
         }
+    }
+
+    #[test]
+    fn unknown_adapter_passes_through_its_own_name_instead_of_opencode() {
+        assert_eq!(
+            default_command("unknown-engine", Vec::new()),
+            vec!["unknown-engine".to_owned()]
+        );
+        assert_eq!(default_command("", Vec::new()), vec!["opencode".to_owned()]);
     }
 
     #[test]

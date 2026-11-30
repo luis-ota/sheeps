@@ -100,7 +100,7 @@ fn index_of(id: CommandId) -> usize {
 #[test]
 fn the_top_menu_lists_integrations_and_canvas_with_the_real_count() {
     assert_eq!(commands::APP_MENU_COMMANDS.len(), 8);
-    assert_eq!(commands::COMMANDS.len(), 37);
+    assert_eq!(commands::COMMANDS.len(), 36);
     assert!(commands::APP_MENU_COMMANDS.contains(&CommandId::Integrations));
     assert!(commands::APP_MENU_COMMANDS.contains(&CommandId::Canvas));
 }

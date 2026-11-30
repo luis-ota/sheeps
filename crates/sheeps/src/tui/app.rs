@@ -484,7 +484,6 @@ impl App {
                 CommandId::Attach,
                 CommandId::Observe,
                 CommandId::MarkSeen,
-                CommandId::CopySelection,
                 CommandId::Search,
                 CommandId::Palette,
                 CommandId::Help,
@@ -513,7 +512,6 @@ impl App {
                 CommandId::PageDown,
                 CommandId::Top,
                 CommandId::Bottom,
-                CommandId::CopySelection,
                 CommandId::Palette,
                 CommandId::Search,
                 CommandId::Help,
@@ -1331,9 +1329,6 @@ impl App {
                 self.terminal_follow = true;
                 self.terminal_scroll = 0;
             }
-            CommandId::CopySelection => {
-                self.toast = Some("selection copy not implemented yet".into())
-            }
             CommandId::Approve => self.decide_approval(true),
             CommandId::Reject => self.decide_approval(false),
             CommandId::CloseOverlay => self.close_overlay(),
@@ -1757,7 +1752,6 @@ mod tests {
             CommandId::Attach,
             CommandId::Observe,
             CommandId::MarkSeen,
-            CommandId::CopySelection,
             CommandId::Search,
             CommandId::Palette,
             CommandId::Help,
@@ -1771,7 +1765,6 @@ mod tests {
             CommandId::PageDown,
             CommandId::Top,
             CommandId::Bottom,
-            CommandId::CopySelection,
             CommandId::Palette,
             CommandId::Search,
             CommandId::Help,

@@ -33,7 +33,6 @@ pub enum CommandId {
     PageDown,
     Top,
     Bottom,
-    CopySelection,
     Approve,
     Reject,
     CloseOverlay,
@@ -61,7 +60,7 @@ pub struct Command {
     pub context: CommandContext,
 }
 
-pub const COMMANDS: [Command; 37] = [
+pub const COMMANDS: [Command; 36] = [
     Command {
         id: CommandId::NavigateDown,
         category: "navigation",
@@ -263,13 +262,6 @@ pub const COMMANDS: [Command; 37] = [
         category: "terminal",
         label: "go to bottom",
         shortcut: "end",
-        context: CommandContext::Observe,
-    },
-    Command {
-        id: CommandId::CopySelection,
-        category: "terminal",
-        label: "copy selection",
-        shortcut: "y",
         context: CommandContext::Observe,
     },
     Command {
