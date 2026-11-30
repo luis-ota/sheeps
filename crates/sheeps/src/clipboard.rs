@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 
@@ -375,7 +375,7 @@ impl ScreenSelection {
             let mut line = String::new();
             for col in col_lo..=col_hi {
                 if let Some(cell) = buf.cell((col, row))
-                    && !cell.skip
+                    && cell.diff_option != CellDiffOption::Skip
                 {
                     line.push_str(cell.symbol());
                 }
@@ -457,8 +457,9 @@ mod tests {
     fn screen_selection_skips_wide_char_continuation_cells() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
         buf.set_string(0, 0, "🐑hi", ratatui::style::Style::default());
-        assert!(
-            buf[(1, 0)].skip,
+        assert_eq!(
+            buf[(1, 0)].diff_option,
+            CellDiffOption::Skip,
             "wide glyph continuation cell must be skipped"
         );
 
