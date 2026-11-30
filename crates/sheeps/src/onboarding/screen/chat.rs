@@ -16,17 +16,6 @@ pub(crate) enum Speaker {
     System,
 }
 
-impl Speaker {
-    /// Prefix used in the timeline.
-    pub fn prefix(self) -> &'static str {
-        match self {
-            Self::Bento => "bento: ",
-            Self::Human => "> ",
-            Self::System => "! ",
-        }
-    }
-}
-
 /// One timeline message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Message {
@@ -54,11 +43,6 @@ impl Message {
             speaker: Speaker::System,
             text: text.into(),
         }
-    }
-
-    /// Prefix used when rendering the first line.
-    pub fn prefix(&self) -> &'static str {
-        self.speaker.prefix()
     }
 }
 

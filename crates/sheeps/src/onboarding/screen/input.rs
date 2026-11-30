@@ -3,13 +3,15 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect};
 use sheeps_core::models::ModelTier;
 
 use super::chat::Message;
 use super::model::{
-    Action, CLI_VISIBLE, PICKER_VISIBLE, Picker, PickerKind, Screen, SheepPhase, Stage,
+    Action, CLI_VISIBLE, MouseDragMode, PICKER_VISIBLE, Picker, PickerKind, Screen, SheepPhase,
+    Stage,
 };
+use crate::text_editor::DEFAULT_MAX_VISIBLE_ROWS;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -21,6 +23,15 @@ impl Screen {
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
+            if self.detail.is_none()
+                && self.picker.is_none()
+                && self.stage.has_composer()
+                && !self.input.is_empty()
+            {
+                self.input.clear();
+                self.needs_redraw = true;
+                return;
+            }
             self.quit = true;
             return;
         }
@@ -150,23 +161,91 @@ impl Screen {
     }
 
     fn handle_composer_key(&mut self, key: KeyEvent, ctrl: bool) {
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let wrap_width = self.composer_wrap_width();
         if ctrl {
+            match key.code {
+                KeyCode::Char('a') | KeyCode::Char('A') => self.input.select_all(),
+                KeyCode::Char('v') | KeyCode::Char('V') => {
+                    if let Ok(pasted) = crate::clipboard::paste() {
+                        self.paste_into_composer(&pasted);
+                    }
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') | KeyCode::Backspace => {
+                    self.input.delete_word_backward();
+                    self.ensure_composer_cursor_visible();
+                }
+                KeyCode::Left => {
+                    self.input.move_home(shift);
+                    self.ensure_composer_cursor_visible();
+                }
+                KeyCode::Right => {
+                    self.input.move_end(shift);
+                    self.ensure_composer_cursor_visible();
+                }
+                _ => {}
+            }
             return;
         }
         match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => self.input.newline(),
+            KeyCode::Enter if shift || alt => {
+                self.input.insert_newline();
+                self.ensure_composer_cursor_visible();
+            }
             KeyCode::Enter => self.send_composer(),
-            KeyCode::Char(ch) => self.input.insert(ch),
-            KeyCode::Backspace => self.input.backspace(),
-            KeyCode::Delete => self.input.delete(),
-            KeyCode::Left => self.input.left(),
-            KeyCode::Right => self.input.right(),
-            KeyCode::Home => self.input.home(),
-            KeyCode::End => self.input.end(),
+            KeyCode::Char(ch) => {
+                self.input.insert_char(ch);
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Backspace => {
+                self.input.backspace();
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Delete => {
+                self.input.delete();
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Left => {
+                self.input.move_left(shift);
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Right => {
+                self.input.move_right(shift);
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Up => {
+                self.input.move_up(wrap_width, shift);
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Down => {
+                self.input.move_down(wrap_width, shift);
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::Home => {
+                self.input.move_home(shift);
+                self.ensure_composer_cursor_visible();
+            }
+            KeyCode::End => {
+                self.input.move_end(shift);
+                self.ensure_composer_cursor_visible();
+            }
             KeyCode::PageUp => self.scroll_timeline(5),
             KeyCode::PageDown => self.scroll_timeline(-5),
             KeyCode::Esc => self.defer(),
             _ => {}
+        }
+    }
+
+    fn paste_into_composer(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let clean: String = normalized
+            .chars()
+            .filter(|&ch| ch == '\n' || ch == '\t' || !ch.is_control())
+            .collect();
+        if !clean.is_empty() {
+            self.input.insert_str(&clean);
+            self.ensure_composer_cursor_visible();
         }
     }
 
@@ -431,14 +510,8 @@ impl Screen {
 
     /// Handles bracketed paste in the composer.
     pub fn handle_paste(&mut self, text: String) {
-        if self.stage.has_composer() && self.picker.is_none() {
-            for ch in text.chars() {
-                if ch == '\n' {
-                    self.input.newline();
-                } else if !ch.is_control() {
-                    self.input.insert(ch);
-                }
-            }
+        if self.stage.has_composer() && self.picker.is_none() && self.detail.is_none() {
+            self.paste_into_composer(&text);
             self.needs_redraw = true;
         }
     }
@@ -452,19 +525,67 @@ impl Screen {
                 self.needs_redraw = true;
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                let action = self.action_at(position).cloned();
-                let Some(action) = action else {
+                if self.stage.has_composer()
+                    && self.detail.is_none()
+                    && self.picker.is_none()
+                    && let Some(rect) = self.composer_text_rect
+                    && (rect.contains(position)
+                        || self
+                            .composer_rect
+                            .is_some_and(|outer| outer.contains(position)))
+                {
+                    self.screen_selection.clear();
+                    self.mouse_drag = MouseDragMode::Composer;
+                    let (rel_row, rel_col, wrap_width) =
+                        composer_relative_pos(rect, mouse.column, mouse.row);
+                    self.input.click_at(rel_row, rel_col, wrap_width);
+                    self.needs_redraw = true;
                     return;
-                };
-                let double = self.last_click.as_ref().is_some_and(|(last, at)| {
-                    last == &action && now.saturating_duration_since(*at) <= DOUBLE_CLICK
-                });
-                self.last_click = if double {
-                    None
-                } else {
-                    Some((action.clone(), now))
-                };
-                self.activate_action(action, double);
+                }
+                self.mouse_drag = MouseDragMode::Screen;
+                self.screen_selection.start(mouse.column, mouse.row);
+                let action = self.action_at(position).cloned();
+                if let Some(action) = action
+                    && action != Action::Composer
+                {
+                    let double = self.last_click.as_ref().is_some_and(|(last, at)| {
+                        last == &action && now.saturating_duration_since(*at) <= DOUBLE_CLICK
+                    });
+                    self.last_click = if double {
+                        None
+                    } else {
+                        Some((action.clone(), now))
+                    };
+                    self.activate_action(action, double);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => match self.mouse_drag {
+                MouseDragMode::Composer => {
+                    if let Some(rect) = self.composer_text_rect {
+                        let (rel_row, rel_col, wrap_width) =
+                            composer_relative_pos(rect, mouse.column, mouse.row);
+                        self.input.drag_to(rel_row, rel_col, wrap_width);
+                    }
+                }
+                MouseDragMode::Screen => {
+                    self.screen_selection.update(mouse.column, mouse.row);
+                }
+                MouseDragMode::None => {}
+            },
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.mouse_drag == MouseDragMode::Screen {
+                    let copied = self
+                        .last_buffer
+                        .as_ref()
+                        .and_then(|buf| self.screen_selection.finish(buf));
+                    if let Some(text) = copied {
+                        self.pending_copy = Some(text);
+                        self.set_toast("copied to clipboard", now);
+                    } else {
+                        self.screen_selection.clear();
+                    }
+                }
+                self.mouse_drag = MouseDragMode::None;
             }
             MouseEventKind::ScrollUp => self.scroll_at(position, -3),
             MouseEventKind::ScrollDown => self.scroll_at(position, 3),
@@ -474,6 +595,29 @@ impl Screen {
     }
 
     fn scroll_at(&mut self, position: Position, delta: isize) {
+        if self.stage.has_composer()
+            && self.detail.is_none()
+            && self.picker.is_none()
+            && self
+                .composer_rect
+                .is_some_and(|rect| rect.contains(position))
+        {
+            let wrap_width = self.composer_wrap_width();
+            let visible_rows = self
+                .composer_text_rect
+                .map_or(DEFAULT_MAX_VISIBLE_ROWS, |rect| {
+                    usize::from(rect.height).max(1)
+                });
+            let total_lines = self.input.visual_lines(wrap_width).len();
+            if total_lines > visible_rows {
+                if delta < 0 {
+                    self.input.scroll_up(1);
+                } else {
+                    self.input.scroll_down(1, wrap_width, visible_rows);
+                }
+                return;
+            }
+        }
         match self.action_at(position).cloned() {
             Some(Action::PickerRow(_)) | Some(Action::Tier(_)) | Some(Action::FallbackRow) => {
                 self.move_picker(delta.signum());
@@ -490,4 +634,12 @@ impl Screen {
             _ => self.scroll_timeline(-delta),
         }
     }
+}
+
+fn composer_relative_pos(rect: Rect, col: u16, row: u16) -> (usize, usize, usize) {
+    let wrap_width = usize::from(rect.width).max(1);
+    let max_row = usize::from(rect.height.saturating_sub(1));
+    let rel_row = usize::from(row.saturating_sub(rect.y)).min(max_row);
+    let rel_col = usize::from(col.saturating_sub(rect.x)).min(wrap_width);
+    (rel_row, rel_col, wrap_width)
 }

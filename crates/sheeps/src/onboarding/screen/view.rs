@@ -14,14 +14,15 @@ use super::cards::{
     CardMetrics, bots_options, composer, confirm_card, overlay_detail, overlay_picker,
     proposal_card, sheep_options,
 };
-use super::chat::Message;
-use super::model::{Action, HitArea, Screen, Stage};
+use super::chat::{Message, Speaker};
+use super::model::{Action, FrameLayout, HitArea, Screen, Stage};
 use super::paint::{
     Canvas, accent, accent_bold, muted, panel_accent, panel_accent_bold, panel_bold, panel_border,
     panel_error, panel_ink, panel_muted, panel_warn, panel_warn_bold, row_selected_accent,
-    row_selected_bg, row_selected_muted, row_selected_warn, tag_bold, text, text_bold, warn,
-    warn_bold,
+    row_selected_bg, row_selected_muted, row_selected_warn, selection_colors, text, text_bold,
+    warn, warn_bold,
 };
+use crate::text_editor::DEFAULT_MAX_VISIBLE_ROWS;
 use crate::tui::animation::Pose;
 use crate::tui::sheep::SheepFace;
 use crate::tui::state::Accessory;
@@ -43,9 +44,11 @@ fn shell_rect(area: Rect) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-/// Renders the screen and publishes the hit map.
-pub(crate) fn draw(screen: &Screen, area: Rect, buf: &mut Buffer) -> Vec<HitArea> {
+/// Renders the screen and publishes hit areas plus composer geometry.
+pub(crate) fn draw_layout(screen: &Screen, area: Rect, buf: &mut Buffer) -> FrameLayout {
     let mut hits = Vec::new();
+    let mut composer_rect = None;
+    let mut composer_text_rect = None;
     let palette = screen.palette;
     let unicode = screen.unicode;
     let shell = shell_rect(area);
@@ -86,18 +89,35 @@ pub(crate) fn draw(screen: &Screen, area: Rect, buf: &mut Buffer) -> Vec<HitArea
         Stage::Activating => activation(&mut canvas, screen, body),
         Stage::Done => done_screen(&mut canvas, screen, body, &mut hits),
         Stage::Failed => failed_screen(&mut canvas, screen, body, &mut hits),
-        _ => chat(&mut canvas, screen, body, &mut hits),
+        _ => {
+            let (outer, inner) = chat(&mut canvas, screen, body, &mut hits);
+            composer_rect = outer;
+            composer_text_rect = inner;
+        }
     }
     footer(&mut canvas, screen, shell, &mut hits);
     if let Some(detail) = &screen.detail {
         hits.clear();
+        composer_rect = None;
+        composer_text_rect = None;
         overlay_detail(&mut canvas, screen, detail, &mut hits);
     }
     if let Some(picker) = &screen.picker {
         hits.clear();
+        composer_rect = None;
+        composer_text_rect = None;
         overlay_picker(&mut canvas, screen, picker.kind.clone(), &mut hits);
     }
-    hits
+    drop(canvas);
+    if screen.screen_selection.has_drag() {
+        let (bg, fg) = selection_colors(palette);
+        screen.screen_selection.highlight(buf, bg, fg);
+    }
+    FrameLayout {
+        hits,
+        composer_rect,
+        composer_text_rect,
+    }
 }
 
 fn active_step_index(stage: Stage) -> usize {
@@ -226,6 +246,19 @@ fn footer(canvas: &mut Canvas<'_>, screen: &Screen, shell: Rect, hits: &mut Vec<
             });
         }
         x = x.saturating_add(label_w);
+    }
+    if let Some(toast) = &screen.toast {
+        let toast_w = toast.chars().count() as u16;
+        if right_limit > x.saturating_add(3)
+            && right_limit.saturating_sub(x.saturating_add(3)) >= toast_w
+        {
+            canvas.put(
+                right_limit.saturating_sub(toast_w),
+                y,
+                toast,
+                accent_bold(palette),
+            );
+        }
     }
 }
 
@@ -1202,17 +1235,31 @@ fn chat_phase_copy(screen: &Screen) -> (&'static str, &'static str, &'static str
     }
 }
 
-fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<HitArea>) {
+fn chat(
+    canvas: &mut Canvas<'_>,
+    screen: &Screen,
+    body: Rect,
+    hits: &mut Vec<HitArea>,
+) -> (Option<Rect>, Option<Rect>) {
     let palette = canvas.palette;
     let width = body.width.saturating_sub(4).max(20) as usize;
-    let metrics = CardMetrics::for_screen(screen);
+    let max_composer_rows = body
+        .height
+        .saturating_sub(2)
+        .clamp(1, DEFAULT_MAX_VISIBLE_ROWS as u16) as usize;
+    let metrics = CardMetrics::for_screen(screen, width, max_composer_rows);
     let bottom = body.bottom();
-    let interaction_top = bottom.saturating_sub(metrics.total() + 1);
-    let timeline_bottom = interaction_top.saturating_sub(1);
+    let (interaction_top, timeline_bottom) = if screen.stage.has_composer() {
+        let composer_top = bottom.saturating_sub(metrics.composer);
+        (composer_top, composer_top.saturating_sub(1))
+    } else {
+        let top = bottom.saturating_sub(metrics.total() + 1);
+        (top, top.saturating_sub(1))
+    };
 
-    // Show the live animated bento companion banner above the timeline whenever
-    // there is enough room for at least 2 timeline rows.
-    let top = if timeline_bottom.saturating_sub(body.y) >= 9 && body.width >= 40 {
+    // Show the live animated bento companion banner above the timeline when
+    // there is generous vertical room; keep 80x24 chat open and breathable.
+    let top = if timeline_bottom.saturating_sub(body.y) >= 13 && body.width >= 48 {
         let (phase, speech, subtext) = chat_phase_copy(screen);
         bento_companion(canvas, screen, body, phase, speech, subtext)
     } else {
@@ -1220,52 +1267,58 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
     };
 
     let height = timeline_bottom.saturating_sub(top) as usize;
-    let lines = message_lines(&screen.messages, width.saturating_sub(1));
-    let skip = lines
+    let stream_w = width.saturating_sub(1).max(16);
+    let rows = stream_rows(&screen.messages, stream_w);
+    let skip = rows
         .len()
-        .saturating_sub(height.saturating_add(screen.timeline_scroll.min(lines.len())));
-    let visible = lines.iter().skip(skip).take(height);
-    for (y, (line, speaker)) in (top..).zip(visible) {
-        match *speaker {
-            SpeakerStyle::Bento => {
-                if let Some(rest) = line.strip_prefix("bento: ") {
-                    canvas.put(body.x + 2, y, "bento: ", accent_bold(palette));
-                    canvas.put_clipped(
-                        body.x + 9,
-                        y,
-                        (width as u16).saturating_sub(7),
-                        rest,
-                        text(palette),
-                    );
-                } else {
-                    canvas.put_clipped(body.x + 2, y, width as u16, line, text(palette));
-                }
+        .saturating_sub(height.saturating_add(screen.timeline_scroll.min(rows.len())));
+    let visible = rows.iter().skip(skip).take(height);
+    for (y, row) in (top..).zip(visible) {
+        match row {
+            StreamRow::Spacer => {}
+            StreamRow::BentoHeader => {
+                canvas.put(body.x + 2, y, "●", accent_bold(palette));
+                canvas.put(body.x + 4, y, "bento", text_bold(palette));
             }
-            SpeakerStyle::Human => {
-                if let Some(rest) = line.strip_prefix("> ") {
-                    canvas.put(body.x + 2, y, "> ", tag_bold(palette));
-                    canvas.put_clipped(
-                        body.x + 4,
-                        y,
-                        (width as u16).saturating_sub(2),
-                        rest,
-                        muted(palette),
-                    );
-                } else {
-                    canvas.put_clipped(body.x + 2, y, width as u16, line, muted(palette));
-                }
+            StreamRow::BentoLine(line) => {
+                canvas.put_clipped(
+                    body.x + 4,
+                    y,
+                    (stream_w as u16).saturating_sub(2),
+                    line,
+                    text(palette),
+                );
             }
-            SpeakerStyle::System => {
-                canvas.put_clipped(body.x + 2, y, width as u16, line, warn(palette));
+            StreamRow::HumanLine(line) => {
+                let block_w = (stream_w as u16).min(body.right().saturating_sub(body.x + 2));
+                canvas.fill_rect(Rect::new(body.x + 2, y, block_w, 1), panel_ink(palette));
+                canvas.put(body.x + 2, y, "┃ ", panel_accent_bold(palette));
+                canvas.put_clipped(
+                    body.x + 4,
+                    y,
+                    block_w.saturating_sub(3),
+                    line,
+                    panel_ink(palette),
+                );
+            }
+            StreamRow::SystemLine(line) => {
+                canvas.put(body.x + 2, y, "┃ ", warn_bold(palette));
+                canvas.put_clipped(
+                    body.x + 4,
+                    y,
+                    (stream_w as u16).saturating_sub(2),
+                    line,
+                    warn(palette),
+                );
             }
         }
     }
 
     // Subtle scrollbar track on the right edge when the timeline overflows.
-    if lines.len() > height && height >= 2 {
+    if rows.len() > height && height >= 2 {
         let track_x = body.right().saturating_sub(2);
-        let thumb_h = ((height * height) / lines.len()).max(1).min(height);
-        let max_skip = lines.len().saturating_sub(height).max(1);
+        let thumb_h = ((height * height) / rows.len()).max(1).min(height);
+        let max_skip = rows.len().saturating_sub(height).max(1);
         let thumb_top = (skip * height.saturating_sub(thumb_h)) / max_skip;
         for row_idx in 0..height {
             let y = top + row_idx as u16;
@@ -1310,15 +1363,24 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
     }
 
     if screen.stage.has_composer() {
-        composer(
+        if timeline_bottom >= top && timeline_bottom < interaction_top {
+            canvas.hline(body.x + 2, timeline_bottom, width as u16, muted(palette));
+        }
+        let (outer, inner) = composer(
             canvas,
             screen,
             body.x + 2,
-            bottom.saturating_sub(2),
+            interaction_top,
             width,
+            max_composer_rows,
             hits,
         );
-    } else if screen.stage == Stage::Confirming {
+        return (
+            (!outer.is_empty()).then_some(outer),
+            (!inner.is_empty()).then_some(inner),
+        );
+    }
+    if screen.stage == Stage::Confirming {
         canvas.put_clipped(
             body.x + 2,
             bottom.saturating_sub(1),
@@ -1327,40 +1389,52 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
             muted(palette),
         );
     }
+    (None, None)
 }
 
-#[derive(Clone, Copy)]
-enum SpeakerStyle {
-    Bento,
-    Human,
-    System,
+enum StreamRow {
+    Spacer,
+    BentoHeader,
+    BentoLine(String),
+    HumanLine(String),
+    SystemLine(String),
 }
 
-fn message_lines(messages: &[Message], width: usize) -> Vec<(String, SpeakerStyle)> {
+fn stream_rows(messages: &[Message], width: usize) -> Vec<StreamRow> {
     let mut out = Vec::new();
+    let mut prev_speaker: Option<Speaker> = None;
+    let body_width = width.saturating_sub(3).max(12);
     for message in messages {
-        let prefix = message.prefix();
-        let style = match message.speaker {
-            super::chat::Speaker::Bento => SpeakerStyle::Bento,
-            super::chat::Speaker::Human => SpeakerStyle::Human,
-            super::chat::Speaker::System => SpeakerStyle::System,
-        };
-        let indent = " ".repeat(prefix.chars().count());
-        let mut first = true;
-        for raw in message.text.split('\n') {
-            for (index, line) in wrap(raw, width.saturating_sub(prefix.chars().count()))
-                .iter()
-                .enumerate()
-            {
-                let text = if first && index == 0 {
-                    format!("{prefix}{line}")
-                } else {
-                    format!("{indent}{line}")
-                };
-                out.push((text, style));
-            }
-            first = false;
+        if !out.is_empty() && prev_speaker != Some(message.speaker) {
+            out.push(StreamRow::Spacer);
         }
+        match message.speaker {
+            Speaker::Bento => {
+                if prev_speaker != Some(Speaker::Bento) {
+                    out.push(StreamRow::BentoHeader);
+                }
+                for raw in message.text.split('\n') {
+                    for line in wrap(raw, body_width) {
+                        out.push(StreamRow::BentoLine(line));
+                    }
+                }
+            }
+            Speaker::Human => {
+                for raw in message.text.split('\n') {
+                    for line in wrap(raw, body_width.saturating_sub(1)) {
+                        out.push(StreamRow::HumanLine(line));
+                    }
+                }
+            }
+            Speaker::System => {
+                for raw in message.text.split('\n') {
+                    for line in wrap(raw, body_width) {
+                        out.push(StreamRow::SystemLine(line));
+                    }
+                }
+            }
+        }
+        prev_speaker = Some(message.speaker);
     }
     out
 }

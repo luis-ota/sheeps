@@ -1,23 +1,23 @@
 //! Rendering and interaction tests for the onboarding screen.
 
-use super::super::model::{Stage, test_screen};
+use super::super::model::{FrameLayout, Stage, test_screen};
 use super::*;
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-fn render_size(screen: &Screen, width: u16, height: u16) -> (String, Vec<HitArea>) {
+fn render_layout(screen: &Screen, width: u16, height: u16) -> (String, FrameLayout, Buffer) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("test terminal");
-    let mut hits = Vec::new();
+    let mut layout = FrameLayout::default();
     terminal
         .draw(|frame| {
             let area = frame.area();
-            hits = draw(screen, area, frame.buffer_mut());
+            layout = draw_layout(screen, area, frame.buffer_mut());
         })
         .expect("draw");
-    let buffer = terminal.backend().buffer();
+    let buffer = terminal.backend().buffer().clone();
     let mut text = String::new();
     for y in 0..buffer.area.height {
         for x in 0..buffer.area.width {
@@ -25,7 +25,12 @@ fn render_size(screen: &Screen, width: u16, height: u16) -> (String, Vec<HitArea
         }
         text.push('\n');
     }
-    (text, hits)
+    (text, layout, buffer)
+}
+
+fn render_size(screen: &Screen, width: u16, height: u16) -> (String, Vec<HitArea>) {
+    let (text, layout, _) = render_layout(screen, width, height);
+    (text, layout.hits)
 }
 
 fn render(screen: &Screen) -> (String, Vec<HitArea>) {
@@ -410,4 +415,199 @@ fn overlays_have_side_borders_and_block_background_hits() {
             .all(|hit| matches!(hit.action, Action::PickerRow(_) | Action::PickerClose)),
         "picker overlay leaked background hits: {hits:?}"
     );
+}
+
+#[test]
+fn composer_click_to_cursor_and_drag_select_delete() {
+    let mut screen = test_screen(Stage::TeamChat);
+    screen.input.set_text("alpha beta gamma");
+    let (_, layout, buf) = render_layout(&screen, 80, 24);
+    let text_rect = layout.composer_text_rect.expect("composer text rect");
+    screen.publish_layout(layout, buf);
+
+    let now = Instant::now();
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: text_rect.x + 6,
+            row: text_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    assert_eq!(screen.input.cursor_char_index(), 6);
+
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: text_rect.x + 10,
+            row: text_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    assert_eq!(screen.input.selected_text().as_deref(), Some("beta"));
+
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: text_rect.x + 10,
+            row: text_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    screen.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(screen.input.text(), "alpha  gamma");
+}
+
+#[test]
+fn composer_soft_wrap_grows_up_to_five_lines_and_scrolls_beyond_five() {
+    let mut screen = test_screen(Stage::TeamChat);
+
+    let (_, layout1, _) = render_layout(&screen, 80, 24);
+    assert_eq!(layout1.composer_text_rect.expect("rect").height, 1);
+
+    screen.input.set_text("line one\nline two\nline three");
+    let (_, layout3, _) = render_layout(&screen, 80, 24);
+    assert_eq!(layout3.composer_text_rect.expect("rect").height, 3);
+
+    screen.input.set_text("r0\nr1\nr2\nr3\nr4\nr5\nr6");
+    let (_, layout7, buf7) = render_layout(&screen, 80, 24);
+    let text_rect = layout7.composer_text_rect.expect("rect");
+    assert_eq!(text_rect.height, 5);
+    screen.publish_layout(layout7, buf7);
+    screen.ensure_composer_cursor_visible();
+    assert_eq!(screen.input.scroll_offset(), 2);
+
+    let (rendered, layout_scrolled, buf_scrolled) = render_layout(&screen, 80, 24);
+    assert!(
+        rendered.contains('↑'),
+        "missing scroll-up indicator:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("line 7/7"),
+        "missing line counter:\n{rendered}"
+    );
+    let composer_rect = layout_scrolled.composer_rect.expect("composer rect");
+    screen.publish_layout(layout_scrolled, buf_scrolled);
+
+    // Mouse wheel up over composer scrolls composer, not timeline.
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: composer_rect.x + 3,
+            row: composer_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        Instant::now(),
+    );
+    assert_eq!(screen.input.scroll_offset(), 1);
+    assert_eq!(screen.timeline_scroll, 0);
+
+    let (after_wheel, _, _) = render_layout(&screen, 80, 24);
+    assert!(
+        after_wheel.contains('↓'),
+        "missing scroll-down indicator:\n{after_wheel}"
+    );
+}
+
+#[test]
+fn screen_drag_selection_copies_outside_composer_and_shows_brief_toast() {
+    let mut screen = test_screen(Stage::TeamChat);
+    let (rendered, layout, buf) = render_layout(&screen, 80, 24);
+    screen.publish_layout(layout, buf);
+
+    let target_row = rendered
+        .lines()
+        .position(|line| line.contains("let's configure your team"))
+        .expect("bento intro line") as u16;
+    let start_col = rendered
+        .lines()
+        .nth(usize::from(target_row))
+        .unwrap()
+        .find("configure")
+        .expect("configure column") as u16;
+    let end_col = start_col + 8;
+
+    let now = Instant::now();
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: start_col,
+            row: target_row,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: end_col,
+            row: target_row,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    assert!(screen.screen_selection.has_drag());
+
+    screen.handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: end_col,
+            row: target_row,
+            modifiers: KeyModifiers::NONE,
+        },
+        now,
+    );
+    assert_eq!(screen.take_pending_copy().as_deref(), Some("configure"));
+    assert_eq!(screen.toast.as_deref(), Some("copied to clipboard"));
+
+    let (with_toast, _, _) = render_layout(&screen, 80, 24);
+    assert!(
+        with_toast.contains("copied to clipboard"),
+        "toast missing:\n{with_toast}"
+    );
+
+    screen.tick(now + Duration::from_secs(3));
+    assert!(screen.toast.is_none(), "toast should expire automatically");
+}
+
+#[test]
+fn opencode_chat_and_scrolled_composer_plain_mode_is_pure_ascii() {
+    let mut screen = test_screen(Stage::TeamChat);
+    screen.unicode = false;
+    screen.messages.push(super::super::chat::Message::human(
+        "build a small rust flock",
+    ));
+    screen
+        .messages
+        .push(super::super::chat::Message::system("draft saved"));
+    screen.input.set_text("l0\nl1\nl2\nl3\nl4\nl5\nl6");
+    screen.ensure_composer_cursor_visible();
+
+    let (text, _, _) = render_layout(&screen, 80, 24);
+    assert!(
+        text.is_ascii(),
+        "plain chat rendered non-ascii: {:?}",
+        text.chars().find(|ch| !ch.is_ascii())
+    );
+    assert!(
+        text.contains("* bento"),
+        "plain bento header missing:\n{text}"
+    );
+    assert!(
+        text.contains("| build a small rust flock"),
+        "plain human accent bar missing:\n{text}"
+    );
+    assert!(
+        text.contains("enter send | shift+enter newline | ctrl+v paste | ctrl+c clear"),
+        "plain shortcut bar missing:\n{text}"
+    );
+    for line in text.lines() {
+        assert!(
+            !line.chars().any(char::is_uppercase),
+            "plain chat rendered uppercase: {line:?}"
+        );
+    }
 }
