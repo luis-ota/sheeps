@@ -186,10 +186,29 @@ pub fn run_with_runtime(
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
 ) -> Result<ExitAction, String> {
+    run_with_runtime_intro(runtime, options, true)
+}
+
+/// Runs the TUI without replaying the splash intro animation (used when
+/// transitioning directly from the first-run onboarding screen).
+pub fn run_with_runtime_without_intro(
+    runtime: Box<dyn RuntimePort>,
+    options: TuiOptions,
+) -> Result<ExitAction, String> {
+    run_with_runtime_intro(runtime, options, false)
+}
+
+fn run_with_runtime_intro(
+    runtime: Box<dyn RuntimePort>,
+    options: TuiOptions,
+    allow_intro: bool,
+) -> Result<ExitAction, String> {
     let guard = TerminalGuard::enter()?;
     let backend = EmbeddedBackend::new(io::stdout());
     let terminal = Terminal::new(backend).map_err(|error| format!("ratatui terminal: {error}"))?;
-    let result = panic::catch_unwind(AssertUnwindSafe(|| run_loop(terminal, runtime, options)));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        run_loop(terminal, runtime, options, allow_intro)
+    }));
     drop(guard);
     result.map_err(|_| "the tui panicked; the terminal was restored".to_owned())?
 }
@@ -198,8 +217,9 @@ fn run_loop<B: Backend>(
     mut terminal: Terminal<B>,
     runtime: Box<dyn RuntimePort>,
     options: TuiOptions,
+    allow_intro: bool,
 ) -> Result<ExitAction, String> {
-    let intro_event = if options.animation && intro_enabled() {
+    let intro_event = if allow_intro && options.animation && intro_enabled() {
         play_intro(
             &mut terminal,
             theme::Palette::new(options.color_level),

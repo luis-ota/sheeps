@@ -16,8 +16,10 @@ use sheeps_core::proposal::SetupProposal;
 use super::super::catalog::{self, EngineModels};
 use super::chat::{self, Message};
 use super::persist::Context;
+use crate::tui::animation::{Fx, Pose};
 
 const ACTIVATION_HOLD: Duration = Duration::from_millis(800);
+const HOP_BURST: Duration = Duration::from_millis(320);
 const WALK_FRAME: u64 = 120;
 const HOP_FRAME: u64 = 180;
 const TYPE_FRAME: u64 = 25;
@@ -406,8 +408,15 @@ pub(crate) struct Screen {
     pub problem: Option<String>,
     pub toast: Option<String>,
     pub deferred_once: bool,
+    pub motion: bool,
+    pub anim_start: Instant,
+    pub anim_now: Instant,
+    pub anim_frame: u64,
+    pub last_anim_step: Instant,
+    pub hop_until: Option<Instant>,
     pub arrival: Arrival,
     pub activating_at: Option<Instant>,
+    pub activation_status: Option<String>,
     pub hits: Vec<HitArea>,
     pub hover: Option<Action>,
     pub needs_redraw: bool,
@@ -515,6 +524,7 @@ impl Screen {
                 Stage::TeamChat
             };
         }
+        let now = Instant::now();
         let mut screen = Self {
             ctx,
             palette: crate::tui::theme::Palette::new(crate::tui::theme::ColorLevel::NoColor),
@@ -542,8 +552,15 @@ impl Screen {
             problem: None,
             toast: None,
             deferred_once: false,
-            arrival: Arrival::new(Instant::now(), !motion),
+            motion,
+            anim_start: now,
+            anim_now: now,
+            anim_frame: 0,
+            last_anim_step: now,
+            hop_until: None,
+            arrival: Arrival::new(now, !motion),
             activating_at: None,
+            activation_status: None,
             hits: Vec::new(),
             hover: None,
             needs_redraw: true,
@@ -572,8 +589,28 @@ impl Screen {
             .map(|area| &area.action)
     }
 
+    /// Triggers a brief celebratory hop on interactive transitions.
+    pub fn trigger_hop(&mut self) {
+        if self.motion {
+            self.hop_until = Some(self.anim_now + HOP_BURST);
+        }
+    }
+
+    fn anim_interval(&self) -> Duration {
+        match self.stage {
+            Stage::Activating | Stage::Creating => Duration::from_millis(100),
+            Stage::Done => Duration::from_millis(260),
+            Stage::Blocked | Stage::WaitingInput | Stage::Failed => Duration::from_millis(450),
+            _ if self.hop_until.is_some_and(|until| self.anim_now < until) => {
+                Duration::from_millis(120)
+            }
+            _ => Duration::from_millis(220),
+        }
+    }
+
     /// Advances timers and returns `true` when the screen must be redrawn.
     pub fn tick(&mut self, now: Instant) -> bool {
+        self.anim_now = now;
         let mut redraw = self.stage == Stage::Arriving;
         if self.stage == Stage::Arriving && self.arrival.typing_done(now, chat::WELCOME) {
             self.stage = Stage::Welcome;
@@ -591,6 +628,16 @@ impl Screen {
                 redraw = true;
             }
         }
+        if self.hop_until.is_some_and(|until| now >= until) {
+            self.hop_until = None;
+            redraw = true;
+        }
+        if self.motion && now.saturating_duration_since(self.last_anim_step) >= self.anim_interval()
+        {
+            self.anim_frame = self.anim_frame.wrapping_add(1);
+            self.last_anim_step = now;
+            redraw = true;
+        }
         if redraw {
             self.needs_redraw = true;
         }
@@ -598,16 +645,114 @@ impl Screen {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        match self.stage {
-            Stage::Arriving => self.arrival.next_deadline(Instant::now(), chat::WELCOME),
+        let stage_deadline = match self.stage {
+            Stage::Arriving => self.arrival.next_deadline(self.anim_now, chat::WELCOME),
             Stage::Activating => self.activating_at.map(|started| started + ACTIVATION_HOLD),
             _ => None,
+        };
+        let anim_deadline = self
+            .motion
+            .then(|| self.last_anim_step + self.anim_interval());
+        match (stage_deadline, anim_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
         }
     }
 
     /// Content area used by the arrival animation.
     pub fn arrival_frame(&self) -> ArrivalFrame {
-        self.arrival.frame(Instant::now(), chat::WELCOME)
+        self.arrival.frame(self.anim_now, chat::WELCOME)
+    }
+
+    /// Current animated pose for bento. Frozen at resting pose when motion is off.
+    pub fn bento_pose(&self) -> Pose {
+        if !self.motion {
+            return Pose::default();
+        }
+        let elapsed_ms = self
+            .anim_now
+            .saturating_duration_since(self.anim_start)
+            .as_millis() as u64;
+        let natural_blink = (elapsed_ms % 3_600) >= 3_380;
+        let idle_hop = (elapsed_ms % 4_400) < 220;
+        let reactive_hop = self.hop_until.is_some_and(|until| self.anim_now < until);
+        match self.stage {
+            Stage::Arriving => Pose {
+                hop: self.arrival_frame().hop as u8,
+                blink: false,
+                fx: if self.arrival.motion_done(self.anim_now) {
+                    Fx::Sparkle(((elapsed_ms / 280) % 4) as u8)
+                } else {
+                    Fx::None
+                },
+            },
+            Stage::Welcome => Pose {
+                hop: u8::from(idle_hop || reactive_hop),
+                blink: natural_blink,
+                fx: Fx::Sparkle(((elapsed_ms / 420) % 4) as u8),
+            },
+            Stage::Activating | Stage::Creating => Pose {
+                hop: u8::from((elapsed_ms / 220) % 3 == 1),
+                blink: false,
+                fx: Fx::Working(((elapsed_ms / 140) % 4) as u8),
+            },
+            Stage::Done => Pose {
+                hop: u8::from((elapsed_ms / 440) % 3 == 0 || reactive_hop),
+                blink: natural_blink,
+                fx: Fx::Sparkle(((elapsed_ms / 260) % 4) as u8),
+            },
+            Stage::Blocked | Stage::WaitingInput | Stage::Failed => Pose {
+                hop: 0,
+                blink: false,
+                fx: Fx::Alert(((elapsed_ms / 450) % 2) as u8),
+            },
+            Stage::Proposal | Stage::Confirming => Pose {
+                hop: u8::from(idle_hop || reactive_hop),
+                blink: natural_blink,
+                fx: Fx::Sparkle(((elapsed_ms / 520) % 4) as u8),
+            },
+            _ => Pose {
+                hop: u8::from(idle_hop || reactive_hop),
+                blink: natural_blink,
+                fx: Fx::Working(((elapsed_ms / 440) % 4) as u8),
+            },
+        }
+    }
+
+    /// Spinner glyph for active progress stages, honoring plain and no-motion modes.
+    pub fn spinner_glyph(&self) -> &'static str {
+        const UNICODE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        const ASCII: [&str; 4] = ["|", "/", "-", "\\"];
+        if !self.motion {
+            return if self.unicode { UNICODE[0] } else { "-" };
+        }
+        let step = (self
+            .anim_now
+            .saturating_duration_since(self.anim_start)
+            .as_millis()
+            / 100) as usize;
+        if self.unicode {
+            UNICODE[step % UNICODE.len()]
+        } else {
+            ASCII[step % ASCII.len()]
+        }
+    }
+
+    /// Normalized progress `[0.0, 1.0]` during activation.
+    pub fn activation_progress(&self) -> f32 {
+        if !self.motion {
+            return 0.65;
+        }
+        let Some(started) = self.activating_at else {
+            return 0.15;
+        };
+        let elapsed = self
+            .anim_now
+            .saturating_duration_since(started)
+            .as_secs_f32();
+        (elapsed / ACTIVATION_HOLD.as_secs_f32()).clamp(0.08, 1.0)
     }
 
     /// Engine row ids, in detection rank order.

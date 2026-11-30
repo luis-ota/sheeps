@@ -33,6 +33,7 @@ impl Screen {
         self.sync_selection();
         self.setup_problem();
         self.save_draft();
+        self.trigger_hop();
         self.needs_redraw = true;
     }
 
@@ -126,6 +127,7 @@ impl Screen {
         self.stage = Stage::Brain;
         self.setup_problem();
         self.save_draft();
+        self.trigger_hop();
         self.needs_redraw = true;
     }
 
@@ -152,10 +154,16 @@ impl Screen {
             &self.report,
             source,
         ) {
-            Ok(()) => {
+            Ok(check) => {
                 self.stage = Stage::Activating;
                 self.activating_at = Some(Instant::now());
+                self.activation_status = Some(if check.hc_available {
+                    format!("{engine} verified on path · hc ready")
+                } else {
+                    format!("{engine} verified on path · hc not found")
+                });
                 self.problem = None;
+                self.trigger_hop();
             }
             Err(error) => self.fail(error),
         }
@@ -658,6 +666,7 @@ impl Screen {
                 self.stage = Stage::Done;
                 self.push(chat::done_message(&proposal));
                 self.problem = None;
+                self.trigger_hop();
             }
             Err(error) => self.fail(error),
         }

@@ -48,10 +48,15 @@ async fn main() -> ExitCode {
                     ExitCode::from(3)
                 } else {
                     let options = onboarding::screen::ScreenOptions::from_flags(false, false, None);
-                    run_onboarding(options).await
+                    let exit = run_onboarding(options).await;
+                    if exit == ExitCode::SUCCESS && !onboarding::screen::is_pending() {
+                        run_tui(tui::TuiOptions::from_plain(false), false).await
+                    } else {
+                        exit
+                    }
                 }
             } else {
-                run_tui(tui::TuiOptions::from_plain(false)).await
+                run_tui(tui::TuiOptions::from_plain(false), true).await
             }
         }
         Some(Command::Onboarding {
@@ -262,7 +267,7 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain)).await,
+        Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain), true).await,
     }
 }
 
@@ -283,7 +288,7 @@ async fn run_onboarding(options: onboarding::screen::ScreenOptions) -> ExitCode 
 }
 
 /// Opens the real TUI panel (the screen that exists after onboarding is `done`).
-async fn run_tui(options: tui::TuiOptions) -> ExitCode {
+async fn run_tui(options: tui::TuiOptions, allow_intro: bool) -> ExitCode {
     let runtime = match open_tui_runtime().await {
         Ok(runtime) => runtime,
         Err(message) => {
@@ -291,9 +296,14 @@ async fn run_tui(options: tui::TuiOptions) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let run =
-        tokio::task::spawn_blocking(move || tui::run_with_runtime(Box::new(runtime), options))
-            .await;
+    let run = tokio::task::spawn_blocking(move || {
+        if allow_intro {
+            tui::run_with_runtime(Box::new(runtime), options)
+        } else {
+            tui::run_with_runtime_without_intro(Box::new(runtime), options)
+        }
+    })
+    .await;
     match run {
         Ok(Ok(tui::ExitAction::Detach)) => {
             println!("detached from the tui; the runtime and agents keep running.");

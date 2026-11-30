@@ -234,11 +234,11 @@ fn confirm_card_bottom_border_is_not_overwritten_by_disclaimer() {
 
         let top_row = lines
             .iter()
-            .position(|line| line.contains("┌ create"))
+            .position(|line| line.contains("╭ create"))
             .expect("confirm top border");
         let bottom_row = lines
             .iter()
-            .position(|line| line.contains('└') && line.contains('┘'))
+            .position(|line| line.contains('╰') && line.contains('╯'))
             .expect("confirm bottom border");
         let note_row = lines
             .iter()
@@ -275,18 +275,111 @@ fn brain_footer_fits_at_80_columns_and_renders_toast() {
 
 #[test]
 fn plain_mode_renders_pure_ascii_on_every_stage() {
-    const ORNAMENTAL: [char; 11] = ['·', '▸', '↑', '↓', '┌', '─', '┐', '│', '└', '┘', '…'];
     for stage in STAGES {
         let mut screen = test_screen(stage);
         screen.unicode = false;
         let (text, _) = render_size(&screen, 80, 24);
-        for ch in ORNAMENTAL {
-            assert!(
-                !text.contains(ch),
-                "{stage:?} in plain mode rendered ornamental unicode {ch:?}"
-            );
-        }
+        assert!(
+            text.chars().all(|ch| ch.is_ascii()),
+            "{stage:?} in plain mode rendered non-ascii: {:?}",
+            text.chars().find(|ch| !ch.is_ascii())
+        );
     }
+}
+
+#[test]
+fn bento_animates_across_frames_when_motion_is_enabled() {
+    for stage in [
+        Stage::Welcome,
+        Stage::CliSelect,
+        Stage::Activating,
+        Stage::Done,
+    ] {
+        let mut screen = test_screen(stage);
+        screen.motion = true;
+        let start = screen.anim_start;
+        let mut frames = Vec::new();
+        for ms in [0_u64, 300, 700, 1_100, 3_450] {
+            screen.tick(start + std::time::Duration::from_millis(ms));
+            let (text, _) = render_size(&screen, 80, 24);
+            frames.push(text);
+        }
+        let distinct = frames
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        assert!(
+            distinct >= 2,
+            "{stage:?} should visibly animate across frames when motion is enabled"
+        );
+    }
+}
+
+#[test]
+fn no_motion_keeps_bento_still_and_avoids_idle_deadlines() {
+    for stage in [Stage::Welcome, Stage::CliSelect, Stage::Brain] {
+        let mut screen = test_screen(stage);
+        screen.motion = false;
+        assert!(screen.next_deadline().is_none());
+        let (first, _) = render_size(&screen, 80, 24);
+        let later = screen.anim_start + std::time::Duration::from_secs(4);
+        screen.tick(later);
+        let (second, _) = render_size(&screen, 80, 24);
+        assert_eq!(first, second, "{stage:?} changed despite --no-motion");
+    }
+}
+
+#[test]
+fn wide_terminal_centers_shell_and_renders_stepper() {
+    let screen = test_screen(Stage::CliSelect);
+    let (text, _) = render_size(&screen, 120, 36);
+    let top_line = text
+        .lines()
+        .find(|line| line.contains("sheeps · first run"))
+        .expect("header line");
+    let leading_spaces = top_line.chars().take_while(|ch| *ch == ' ').count();
+    assert!(
+        leading_spaces >= 10,
+        "expected centered shell at 120 cols, got leading_spaces={leading_spaces}: {top_line:?}"
+    );
+    for step in ["welcome", "cli", "brain", "team", "confirm"] {
+        assert!(
+            top_line.contains(step),
+            "stepper missing {step:?} on header: {top_line:?}"
+        );
+    }
+}
+
+#[test]
+fn sheep_face_never_overwrites_card_borders_or_summary_copy() {
+    let cli = test_screen(Stage::CliSelect);
+    let (cli_text, _) = render_size(&cli, 80, 24);
+    let cli_lines: Vec<&str> = cli_text.lines().collect();
+    let companion_bottom = cli_lines
+        .iter()
+        .position(|line| line.contains('╰') && line.contains('╯'))
+        .expect("companion bottom border");
+    assert!(
+        !cli_lines[companion_bottom].contains('█') && !cli_lines[companion_bottom].contains('▀'),
+        "bento overwrote companion bottom border: {:?}",
+        cli_lines[companion_bottom]
+    );
+
+    let done = test_screen(Stage::Done);
+    let (done_text, _) = render_size(&done, 80, 24);
+    let done_lines: Vec<&str> = done_text.lines().collect();
+    let chin_row = done_lines
+        .iter()
+        .position(|line| line.contains("▀██▄▄██▀"))
+        .expect("done bento chin");
+    let summary_row = done_lines
+        .iter()
+        .position(|line| line.contains("workspace sheeps"))
+        .expect("done summary");
+    assert!(
+        summary_row > chin_row,
+        "done summary (row {summary_row}) overlapped bento chin (row {chin_row})"
+    );
 }
 
 #[test]

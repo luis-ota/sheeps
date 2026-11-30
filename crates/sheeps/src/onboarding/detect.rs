@@ -195,7 +195,7 @@ fn timestamp(value: SystemTime) -> Timestamp {
     Timestamp::from_millis(millis)
 }
 
-fn find_binary(env: &LocalEnvironment, binary: &str) -> Option<PathBuf> {
+pub(crate) fn find_binary(env: &LocalEnvironment, binary: &str) -> Option<PathBuf> {
     for dir in &env.path_dirs {
         if !is_trusted_dir(dir) {
             continue;

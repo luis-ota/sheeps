@@ -29,6 +29,12 @@ use super::super::catalog::EngineModels;
 use super::super::detect::LocalEnvironment;
 use super::super::write;
 
+/// Result of verifying the local engine binary and runtime availability during activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ActivationCheck {
+    pub hc_available: bool,
+}
+
 /// Everything revalidated and frozen by the confirmation card.
 pub(crate) struct Confirmation<'a> {
     /// One-line project description.
@@ -227,7 +233,8 @@ impl Context {
             .map_err(|error| format!("could not save {}: {error}", self.draft_path.display()))
     }
 
-    /// Records activation in the local draft. No flock, workspace, pasture or
+    /// Verifies the chosen engine binary on disk, checks `hc` availability, and
+    /// records activation in the local draft. No flock, workspace, pasture or
     /// sheep exists until the human accepts the confirmation card.
     pub fn activate(
         &mut self,
@@ -236,7 +243,18 @@ impl Context {
         fallback: Option<&str>,
         _report: &DetectionReport,
         _source: DetectionSource,
-    ) -> Result<(), String> {
+    ) -> Result<ActivationCheck, String> {
+        let hc_available = if self.synthetic {
+            false
+        } else {
+            let binary = engine_spec(engine)
+                .map(|spec| spec.binary)
+                .unwrap_or(engine);
+            if super::super::detect::find_binary(&self.env, binary).is_none() {
+                return Err(format!("engine binary `{binary}` is not reachable on path"));
+            }
+            super::super::detect::find_binary(&self.env, "hc").is_some()
+        };
         let chosen = self
             .existing
             .as_ref()
@@ -257,7 +275,8 @@ impl Context {
         self.draft.models = plan.cloned();
         self.draft.fallback_cli = fallback.map(str::to_owned);
         self.draft.state = Some(OnboardingState::TeamChat);
-        self.save_draft()
+        self.save_draft()?;
+        Ok(ActivationCheck { hc_available })
     }
 
     /// Writes the confirmed team, only after the p1 card. This is the first
@@ -330,7 +349,39 @@ impl Context {
                 Err(restore) => Err(format!("{failure}; {restore}")),
             };
         }
+        self.register_confirmed_bots(proposal)?;
         self.existing = Some(config);
+        Ok(())
+    }
+
+    fn register_confirmed_bots(&self, proposal: &SetupProposal) -> Result<(), String> {
+        let state_path = if self.synthetic {
+            self.workspace_path.join("state.sqlite3")
+        } else {
+            crate::paths::state_dir()
+                .ok_or_else(|| "could not determine the state directory".to_owned())?
+                .join("state.sqlite3")
+        };
+        let mut store = sheeps_store::Store::open(&state_path)
+            .map_err(|error| format!("could not open the flock store: {error}"))?;
+        let timestamp = now();
+        let names = std::iter::once("bento").chain(proposal.sheep.iter().map(|s| s.name.as_str()));
+        for name in names {
+            match crate::bots::add(&mut store, name, timestamp) {
+                Ok(_)
+                | Err(crate::bots::BotsError::NameInUse(_))
+                | Err(crate::bots::BotsError::NameArchived(_)) => {}
+                Err(crate::bots::BotsError::InvalidName(err)) => {
+                    return Err(format!("could not register sheep `{name}`: {err}"));
+                }
+                Err(crate::bots::BotsError::NotFound(err)) => {
+                    return Err(format!("could not register sheep `{name}`: {err}"));
+                }
+                Err(crate::bots::BotsError::Store(err)) => {
+                    return Err(format!("could not register sheep `{name}`: {err}"));
+                }
+            }
+        }
         Ok(())
     }
 }
