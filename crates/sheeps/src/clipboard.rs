@@ -9,6 +9,7 @@ use base64::Engine;
 use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
+use ratatui::text::Span;
 
 const LOCAL_COPY_TIMEOUT: Duration = Duration::from_millis(500);
 const LOCAL_COPY_POLL: Duration = Duration::from_millis(10);
@@ -373,11 +374,21 @@ impl ScreenSelection {
         let mut lines = Vec::with_capacity(ranges.len());
         for (row, col_lo, col_hi) in ranges {
             let mut line = String::new();
+            let mut skip_cols = 0usize;
             for col in col_lo..=col_hi {
+                if skip_cols > 0 {
+                    skip_cols -= 1;
+                    continue;
+                }
                 if let Some(cell) = buf.cell((col, row))
                     && cell.diff_option != CellDiffOption::Skip
                 {
-                    line.push_str(cell.symbol());
+                    let sym = cell.symbol();
+                    line.push_str(sym);
+                    let width = Span::raw(sym).width();
+                    if width > 1 {
+                        skip_cols = width - 1;
+                    }
                 }
             }
             lines.push(line.trim_end_matches(' ').to_owned());
@@ -457,16 +468,17 @@ mod tests {
     fn screen_selection_skips_wide_char_continuation_cells() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
         buf.set_string(0, 0, "🐑hi", ratatui::style::Style::default());
-        assert_eq!(
-            buf[(1, 0)].diff_option,
-            CellDiffOption::Skip,
-            "wide glyph continuation cell must be skipped"
-        );
 
         let mut sel = ScreenSelection::new();
         sel.start(0, 0);
         sel.update(3, 0);
         assert_eq!(sel.finish(&buf).as_deref(), Some("🐑hi"));
+
+        let mut skipped_buf = buffer_from_lines(&["ab cd"], 5);
+        skipped_buf[(2, 0)].diff_option = CellDiffOption::Skip;
+        sel.start(0, 0);
+        sel.update(4, 0);
+        assert_eq!(sel.finish(&skipped_buf).as_deref(), Some("abcd"));
     }
 
     #[test]
