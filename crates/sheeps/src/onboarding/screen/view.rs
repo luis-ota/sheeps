@@ -664,14 +664,14 @@ fn cli_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut V
         let row_x = body.x + 4;
         let row_w = inner_w.saturating_sub(4);
         let right_edge = row_x + row_w;
-        let mut row_y = y + 1;
 
-        for (index, engine) in engines
-            .iter()
-            .enumerate()
-            .skip(screen.cli_scroll)
-            .take(max_rows)
-        {
+        for (row_y, (index, engine)) in (y + 1..).zip(
+            engines
+                .iter()
+                .enumerate()
+                .skip(screen.cli_scroll)
+                .take(max_rows),
+        ) {
             if row_y >= y + card_h - 2 {
                 break;
             }
@@ -719,7 +719,6 @@ fn cli_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut V
                 rect: Rect::new(row_x, row_y, row_w, 1),
                 action: Action::CliRow(index),
             });
-            row_y += 1;
         }
         canvas.put_clipped(
             row_x,
@@ -1143,10 +1142,9 @@ fn failed_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mu
         .problem
         .as_deref()
         .unwrap_or("something went wrong while saving the team.");
-    let mut row = card_y + 6;
     let wrap_w = card_w.saturating_sub(6).max(16) as usize;
     let max_row = card_y + card_h - 3;
-    for line in wrap(detail, wrap_w) {
+    for (row, line) in (card_y + 6..).zip(wrap(detail, wrap_w)) {
         if row >= max_row {
             break;
         }
@@ -1157,7 +1155,6 @@ fn failed_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mu
             &line,
             panel_ink(palette),
         );
-        row += 1;
     }
     let cta_y = card_y + card_h - 2;
     let hovered = screen.hover == Some(Action::Done);

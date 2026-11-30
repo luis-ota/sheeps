@@ -280,7 +280,7 @@ fn plain_mode_renders_pure_ascii_on_every_stage() {
         screen.unicode = false;
         let (text, _) = render_size(&screen, 80, 24);
         assert!(
-            text.chars().all(|ch| ch.is_ascii()),
+            text.is_ascii(),
             "{stage:?} in plain mode rendered non-ascii: {:?}",
             text.chars().find(|ch| !ch.is_ascii())
         );
