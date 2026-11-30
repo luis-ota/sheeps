@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn settings_command_toggles_config_atomically() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("cfg").join("config.toml");
 
         assert!(!config_store::auto_continue_enabled(Some(&path)).expect("default off"));
 

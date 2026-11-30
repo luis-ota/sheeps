@@ -1013,7 +1013,7 @@ fn detect_rate_limit_recognizes_5h_weekly_and_tool_limits() {
 #[test]
 fn chat_auto_continue_prompt_supports_once_always_and_manual() {
     let directory = tempfile::tempdir().unwrap();
-    let config_path = directory.path().join("config.toml");
+    let config_path = directory.path().join("cfg").join("config.toml");
     let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
     let session = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store, session, Timestamp::from_millis(1));
@@ -1067,7 +1067,7 @@ fn chat_auto_continue_prompt_supports_once_always_and_manual() {
 
     // Re-open or test [2] always: persists [limits] auto_continue = true.
     let directory2 = tempfile::tempdir().unwrap();
-    let config_path2 = directory2.path().join("config.toml");
+    let config_path2 = directory2.path().join("cfg").join("config.toml");
     let mut store2 = Store::open(directory2.path().join("state.sqlite3")).unwrap();
     let session2 = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store2, session2, Timestamp::from_millis(1));

@@ -788,7 +788,7 @@ mod tests {
             bot: "Mimosa".into(),
             limit: "5h Limit".into(),
         });
-        let text = render_at(120, 24, &ui(Mode::AutoContinuePrompt), &snap);
+        let text = render_at(140, 24, &ui(Mode::AutoContinuePrompt), &snap);
         assert!(
             text.contains(
                 "mimosa: hit 5h limit. auto-continue when it resets? [1] this time · [2] always · [3] keep manual"

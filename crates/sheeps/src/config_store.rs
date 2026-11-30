@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn missing_config_defaults_to_auto_continue_disabled() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("cfg").join("config.toml");
         assert!(!auto_continue_enabled(Some(&path)).expect("load default"));
         assert!(!path.exists());
     }

@@ -1701,7 +1701,7 @@ mod tests {
     #[test]
     fn settings_overlay_toggles_auto_continue_and_persists_to_config() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let config_path = dir.path().join("config.toml");
+        let config_path = dir.path().join("cfg").join("config.toml");
         let mut app = app();
         app.settings_config_path = Some(config_path.clone());
 
