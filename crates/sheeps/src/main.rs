@@ -8,6 +8,7 @@ mod accounts;
 mod bots;
 mod chat;
 mod cli;
+pub(crate) mod clipboard;
 mod config_store;
 mod integrations;
 mod onboarding;
@@ -15,6 +16,7 @@ mod paths;
 mod sanitize;
 mod service;
 mod settings;
+pub(crate) mod text_editor;
 mod tui;
 
 use std::process::ExitCode;
