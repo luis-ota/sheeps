@@ -52,15 +52,39 @@ impl Screen {
             .as_deref()
             .and_then(|engine| self.catalogs.get(engine))
             .is_none_or(|models| !models.has_models());
+        self.reconcile_fallback();
+    }
+
+    fn reconcile_fallback(&mut self) {
+        let candidates = self.fallback_candidates();
+        if let Some(current) = &self.fallback
+            && !candidates.contains(current)
+        {
+            self.fallback = candidates.into_iter().next();
+            self.ctx.draft.fallback_cli = self.fallback.clone();
+        }
     }
 
     /// Rescans the local environment.
     pub fn rescan(&mut self) {
+        let previous = self.selected_engine_id();
         self.refresh_environment();
-        if self.cli_selected >= self.cli_ids.len() {
-            self.cli_selected = 0;
+        if let Some(prev_id) = previous {
+            if let Some(index) = self.cli_ids.iter().position(|id| id == &prev_id) {
+                self.cli_selected = index;
+                self.clamp_cli_scroll();
+            } else {
+                if self.cli_selected >= self.cli_ids.len() {
+                    self.cli_selected = 0;
+                }
+                self.sync_selection();
+            }
+        } else {
+            if self.cli_selected >= self.cli_ids.len() {
+                self.cli_selected = 0;
+            }
+            self.sync_selection();
         }
-        self.sync_selection();
         if self.stage == Stage::Blocked || self.stage == Stage::WaitingInput {
             self.stage = if self.cli_ids.is_empty() {
                 self.stage
@@ -94,6 +118,8 @@ impl Screen {
                 .engine_models(&id)
                 .is_some_and(|models| models.has_models());
             self.fallback = self.fallback_candidates().into_iter().next();
+        } else {
+            self.reconcile_fallback();
         }
         self.ctx.draft.engine = Some(id);
         self.brain_focus = 0;
@@ -326,7 +352,11 @@ impl Screen {
         let message = chat::sheep_cli_message(&sheep.name, &sheep.cli);
         self.stage = Stage::SheepBrain;
         self.sheep_phase = SheepPhase::Brain;
-        self.sheep_focus = 0;
+        self.sheep_focus = self
+            .cli_ids
+            .iter()
+            .position(|id| id == &sheep.cli)
+            .unwrap_or(0);
         self.push(message);
     }
 
@@ -364,7 +394,15 @@ impl Screen {
         let message = chat::sheep_channel_message(&sheep.name, &sheep.channel);
         self.stage = Stage::SheepChannel;
         self.sheep_phase = SheepPhase::Channel;
-        self.sheep_focus = 0;
+        self.sheep_focus = self
+            .proposal()
+            .and_then(|proposal| {
+                proposal
+                    .channels
+                    .iter()
+                    .position(|channel| channel == &sheep.channel)
+            })
+            .unwrap_or(0);
         self.push(message);
     }
 
@@ -685,18 +723,22 @@ impl Screen {
             self.report.state.as_str()
         ));
         for engine in self.cli_engines() {
-            lines.push(format!(
-                "{} · score {} · {}",
-                engine.id(),
-                engine.score,
-                engine
-                    .signals
-                    .iter()
-                    .filter(|signal| signal.points > 0)
-                    .map(|signal| format!("{} +{}", signal.id, signal.points))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            ));
+            let signals = engine
+                .signals
+                .iter()
+                .filter(|signal| signal.points > 0)
+                .map(|signal| format!("{} +{}", signal.id, signal.points))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            if signals.is_empty() {
+                lines.push(format!("{} · score {}", engine.id(), engine.score));
+            } else {
+                lines.push(format!(
+                    "{} · score {} · {signals}",
+                    engine.id(),
+                    engine.score
+                ));
+            }
         }
         lines.extend(login_lines(&self.report));
         self.open_detail(Detail {

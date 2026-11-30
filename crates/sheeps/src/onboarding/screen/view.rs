@@ -25,11 +25,13 @@ use crate::tui::state::Accessory;
 pub(crate) fn draw(screen: &Screen, area: Rect, buf: &mut Buffer) -> Vec<HitArea> {
     let mut hits = Vec::new();
     let palette = screen.palette;
+    let unicode = screen.unicode;
     {
         let mut canvas = Canvas {
             buf: &mut *buf,
             area,
             palette,
+            unicode,
         };
         canvas.fill();
         header(&mut canvas, screen);
@@ -40,10 +42,12 @@ pub(crate) fn draw(screen: &Screen, area: Rect, buf: &mut Buffer) -> Vec<HitArea
             buf: &mut *buf,
             area,
             palette,
+            unicode,
         };
-        canvas.put(area.x + 2, y, problem, warn(palette));
+        let max_w = area.width.saturating_sub(4);
+        canvas.put_clipped(area.x + 2, y, max_w, problem, warn(palette));
         hits.push(HitArea {
-            rect: Rect::new(area.x + 2, y, area.width.saturating_sub(4), 1),
+            rect: Rect::new(area.x + 2, y, max_w, 1),
             action: Action::ExplainProblem,
         });
         y += 1;
@@ -51,13 +55,14 @@ pub(crate) fn draw(screen: &Screen, area: Rect, buf: &mut Buffer) -> Vec<HitArea
     let body = Rect {
         x: area.x,
         y,
-        width: area.width.saturating_sub(4),
+        width: area.width,
         height: area.bottom().saturating_sub(y).saturating_sub(2),
     };
     let mut canvas = Canvas {
         buf: &mut *buf,
         area,
         palette,
+        unicode,
     };
     match screen.stage {
         Stage::Arriving | Stage::Welcome => welcome(&mut canvas, screen, body, &mut hits),
@@ -70,9 +75,11 @@ pub(crate) fn draw(screen: &Screen, area: Rect, buf: &mut Buffer) -> Vec<HitArea
     }
     footer(&mut canvas, screen, &mut hits);
     if let Some(detail) = &screen.detail {
+        hits.clear();
         overlay_detail(&mut canvas, screen, detail, &mut hits);
     }
     if let Some(picker) = &screen.picker {
+        hits.clear();
         overlay_picker(&mut canvas, screen, picker.kind.clone(), &mut hits);
     }
     hits
@@ -98,25 +105,41 @@ fn header(canvas: &mut Canvas<'_>, screen: &Screen) {
 fn footer(canvas: &mut Canvas<'_>, screen: &Screen, hits: &mut Vec<HitArea>) {
     let palette = canvas.palette;
     let y = canvas.area.bottom().saturating_sub(1);
-    let hints = hints_for(screen.stage);
+    let right_limit = canvas.area.right().saturating_sub(2);
+    let hints = hints_for(screen.stage, screen.unicode);
     let mut x = canvas.area.x + 2;
     for (index, (label, action)) in hints.iter().enumerate() {
+        let label_w = label.chars().count() as u16;
+        let sep_w = if index > 0 { 3 } else { 0 };
+        if x.saturating_add(sep_w) >= right_limit {
+            break;
+        }
         if index > 0 {
             canvas.put(x, y, " · ", muted(palette));
-            x += 3;
+            x = x.saturating_add(3);
         }
-        canvas.put(x, y, label, accent(palette));
+        let max_w = right_limit.saturating_sub(x);
+        if max_w == 0 {
+            break;
+        }
+        canvas.put_clipped(x, y, max_w, label, accent(palette));
+        let visible_w = label_w.min(max_w);
         if let Some(action) = action {
             hits.push(HitArea {
-                rect: Rect::new(x, y, label.chars().count() as u16, 1),
+                rect: Rect::new(x, y, visible_w, 1),
                 action: action.clone(),
             });
         }
-        x += label.chars().count() as u16;
+        x = x.saturating_add(label_w);
     }
 }
 
-fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
+fn hints_for(stage: Stage, unicode: bool) -> Vec<(&'static str, Option<Action>)> {
+    let choose = if unicode {
+        "↑↓ choose"
+    } else {
+        "j/k choose"
+    };
     match stage {
         Stage::Arriving | Stage::Welcome => vec![
             ("enter start", Some(Action::Start)),
@@ -124,7 +147,7 @@ fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
             ("esc later", Some(Action::Defer)),
         ],
         Stage::CliSelect => vec![
-            ("↑↓ choose", None),
+            (choose, None),
             ("enter confirm", Some(Action::CliConfirm)),
             ("s skip", None),
             ("r rescan", Some(Action::CliRescan)),
@@ -138,10 +161,9 @@ fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
         ],
         Stage::Brain => vec![
             ("enter accept", Some(Action::BrainAccept)),
-            ("s skip", None),
-            ("1 2 3 pick", None),
+            ("1-3 tier", None),
             ("4 fallback", Some(Action::FallbackRow)),
-            ("0 no fallback", Some(Action::FallbackClear)),
+            ("0 clear", Some(Action::FallbackClear)),
             ("? explain", Some(Action::ExplainBrain)),
             ("esc defer", Some(Action::Defer)),
         ],
@@ -164,7 +186,7 @@ fn hints_for(stage: Stage) -> Vec<(&'static str, Option<Action>)> {
             ("esc defer", Some(Action::Defer)),
         ],
         Stage::SheepBrain | Stage::SheepModel | Stage::SheepChannel => vec![
-            ("↑↓ choose", None),
+            (choose, None),
             ("enter confirm", None),
             ("s skip", None),
             ("esc defer", Some(Action::Defer)),
@@ -189,7 +211,11 @@ fn welcome(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<
     let frame = screen.arrival_frame();
     let bubble = super::chat::WELCOME;
     let typed: String = bubble.chars().take(frame.typed).collect();
-    let base_y = body.y + 2;
+    let base_y = if body.height >= 10 {
+        body.y + 2
+    } else {
+        body.y
+    };
     let sheep_x = body.x + 2 + frame.x;
     draw_sheep(
         canvas,
@@ -198,90 +224,152 @@ fn welcome(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<
         Accessory::None,
         screen.unicode,
     );
-    canvas.put(sheep_x + 1, base_y + 3, "bento", muted(palette));
-    let bubble_x = body.x + 12;
-    canvas.put(bubble_x, base_y, &typed, accent(palette));
+    canvas.put(sheep_x + 1, base_y + 4, "bento", muted(palette));
+    // Landed sheep occupies `body.x + 7..body.x + 15`; keep a 2-column gap.
+    let bubble_x = body.x + 17;
+    let bubble_max = canvas.area.right().saturating_sub(bubble_x + 2);
+    canvas.put_clipped(bubble_x, base_y + 1, bubble_max, &typed, accent(palette));
     if typed.chars().count() == bubble.chars().count()
         && screen.arrival.motion_done(std::time::Instant::now())
     {
-        canvas.put(
+        canvas.put_clipped(
             bubble_x,
-            base_y + 1,
+            base_y + 2,
+            bubble_max,
             super::chat::welcome_subtitle(),
             muted(palette),
         );
-        let y = base_y + 3;
-        let mut x = body.x + 2;
-        for (label, action) in hints_for(Stage::Welcome) {
-            let Some(action) = action else {
-                continue;
-            };
-            if x > body.x + 2 {
-                canvas.put(x, y, " · ", muted(palette));
-                x += 3;
+        let y = base_y + 6;
+        if y < body.bottom() {
+            let mut x = body.x + 2;
+            let right_limit = canvas.area.right().saturating_sub(2);
+            for (label, action) in hints_for(Stage::Welcome, screen.unicode) {
+                let Some(action) = action else {
+                    continue;
+                };
+                if x > body.x + 2 {
+                    if x.saturating_add(3) >= right_limit {
+                        break;
+                    }
+                    canvas.put(x, y, " · ", muted(palette));
+                    x += 3;
+                }
+                if x >= right_limit {
+                    break;
+                }
+                let hovered = screen.hover.as_ref() == Some(&action);
+                let width = canvas.button(x, y, label, action, hovered, hits);
+                x += width;
             }
-            let width = canvas.button(x, y, label, action, false, hits);
-            x += width;
         }
     }
 }
 
 fn draw_sheep(canvas: &mut Canvas<'_>, rect: Rect, hop: u16, accessory: Accessory, unicode: bool) {
+    let clipped = rect.intersection(canvas.area);
+    if clipped.is_empty() {
+        return;
+    }
     let palette = canvas.palette;
     let face = SheepFace::new(palette, accessory, unicode).pose(Pose {
         hop: hop as u8,
         ..Pose::default()
     });
-    face.render(rect, canvas.buf);
+    face.render(clipped, canvas.buf);
 }
 
 fn cli_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<HitArea>) {
     let palette = canvas.palette;
+    let right_limit = canvas.area.right().saturating_sub(2);
+    let inner_w = body.width.saturating_sub(4);
     let mut y = body.y;
     match screen.stage {
         Stage::Blocked => {
-            canvas.put(body.x + 2, y, "what to install", accent(palette));
+            canvas.put_clipped(body.x + 2, y, inner_w, "what to install", accent(palette));
             y += 2;
-            for line in super::persist::missing_lines(&screen.report) {
-                canvas.put(body.x + 4, y, &line, text(palette));
-                y += 1;
+            let wrap_w = body.width.saturating_sub(6).max(16) as usize;
+            let max_y = body.bottom().saturating_sub(2);
+            for raw in super::persist::missing_lines(&screen.report) {
+                for line in wrap(&raw, wrap_w) {
+                    if y >= max_y {
+                        break;
+                    }
+                    canvas.put_clipped(
+                        body.x + 4,
+                        y,
+                        right_limit.saturating_sub(body.x + 4),
+                        &line,
+                        text(palette),
+                    );
+                    y += 1;
+                }
             }
-            y += 1;
-            canvas.put(
-                body.x + 2,
-                y,
-                "install one of these clis, then press r",
-                muted(palette),
-            );
+            if y + 1 < body.bottom() {
+                canvas.put_clipped(
+                    body.x + 2,
+                    y + 1,
+                    inner_w,
+                    "install one of these clis, then press r",
+                    muted(palette),
+                );
+            }
             return;
         }
         Stage::WaitingInput => {
-            canvas.put(body.x + 2, y, "log in to a supported cli", accent(palette));
-            y += 2;
-            for line in super::persist::login_lines(&screen.report) {
-                canvas.put(body.x + 4, y, &line, text(palette));
-                y += 1;
-            }
-            y += 1;
-            canvas.put(
+            canvas.put_clipped(
                 body.x + 2,
                 y,
-                "then press r to rescan; sheeps never starts a login for you",
-                muted(palette),
+                inner_w,
+                "log in to a supported cli",
+                accent(palette),
             );
+            y += 2;
+            let wrap_w = body.width.saturating_sub(6).max(16) as usize;
+            let max_y = body.bottom().saturating_sub(2);
+            for raw in super::persist::login_lines(&screen.report) {
+                for line in wrap(&raw, wrap_w) {
+                    if y >= max_y {
+                        break;
+                    }
+                    canvas.put_clipped(
+                        body.x + 4,
+                        y,
+                        right_limit.saturating_sub(body.x + 4),
+                        &line,
+                        text(palette),
+                    );
+                    y += 1;
+                }
+            }
+            if y + 1 < body.bottom() {
+                canvas.put_clipped(
+                    body.x + 2,
+                    y + 1,
+                    inner_w,
+                    "then press r to rescan; sheeps never starts a login for you",
+                    muted(palette),
+                );
+            }
             return;
         }
         _ => {}
     }
-    canvas.put(body.x + 2, y, super::chat::CLI_QUESTION, text(palette));
+    canvas.put_clipped(
+        body.x + 2,
+        y,
+        inner_w,
+        super::chat::CLI_QUESTION,
+        text(palette),
+    );
     y += 2;
     let engines = screen.cli_engines();
     let recommended = screen.report.recommended_id();
+    let max_rows = super::model::CLI_VISIBLE.min(body.height.saturating_sub(5).max(1) as usize);
     let visible = engines
         .iter()
         .enumerate()
         .skip(screen.cli_scroll)
-        .take(super::model::CLI_VISIBLE);
+        .take(max_rows);
     for (index, engine) in visible {
         let selected = index == screen.cli_selected;
         let marker = if selected { "▸ " } else { "  " };
@@ -294,30 +382,44 @@ fn cli_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut V
         canvas.put(body.x + 4, y, engine.id(), style);
         let evidence = screen.cli_evidence(engine, recommended == Some(engine.id()));
         let column = body.x + 4 + 12;
-        canvas.put(column, y, &evidence, muted(palette));
+        canvas.put_clipped(
+            column,
+            y,
+            right_limit.saturating_sub(column),
+            &evidence,
+            muted(palette),
+        );
         hits.push(HitArea {
-            rect: Rect::new(body.x + 2, y, body.width.saturating_sub(2), 1),
+            rect: Rect::new(body.x + 2, y, inner_w, 1),
             action: Action::CliRow(index),
         });
         y += 1;
     }
     let hint_y = body.bottom().saturating_sub(2);
-    canvas.put(
-        body.x + 2,
-        hint_y,
-        "not listed? log in to a supported cli and press r.",
-        muted(palette),
-    );
+    if hint_y > y {
+        canvas.put_clipped(
+            body.x + 2,
+            hint_y,
+            inner_w,
+            "not listed? log in to a supported cli and press r.",
+            muted(palette),
+        );
+    }
     if let Some(toast) = &screen.toast {
-        canvas.put(body.x + 2, hint_y.saturating_sub(1), toast, muted(palette));
+        let toast_y = hint_y.saturating_sub(1);
+        if toast_y > y {
+            canvas.put_clipped(body.x + 2, toast_y, inner_w, toast, muted(palette));
+        }
     }
 }
 
 fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<HitArea>) {
     let palette = canvas.palette;
+    let right_limit = canvas.area.right().saturating_sub(2);
+    let inner_w = body.width.saturating_sub(4);
     let engine = screen.engine.as_deref().unwrap_or("this cli");
     let line = format!("{engine} is my brain. pick a model for each size of task.");
-    canvas.put(body.x + 2, body.y, &line, text(palette));
+    canvas.put_clipped(body.x + 2, body.y, inner_w, &line, text(palette));
     let mut y = body.y + 2;
     for (index, tier) in TIERS.iter().enumerate() {
         let focused = index == screen.brain_focus;
@@ -335,9 +437,11 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
         );
         let value = format!(" [{}]", screen.plan.get(*tier).unwrap_or("cli default"));
         let value_x = body.x + 4 + 10;
-        canvas.put(
+        let value_max = right_limit.saturating_sub(value_x);
+        canvas.put_clipped(
             value_x,
             y,
+            value_max,
             &value,
             if focused {
                 accent(palette)
@@ -345,14 +449,18 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
                 text(palette)
             },
         );
-        canvas.put(
-            value_x + value.chars().count() as u16 + 1,
-            y,
-            tier.hint(),
-            muted(palette),
-        );
+        let hint_x = value_x.saturating_add(value.chars().count() as u16 + 1);
+        if hint_x < right_limit {
+            canvas.put_clipped(
+                hint_x,
+                y,
+                right_limit.saturating_sub(hint_x),
+                tier.hint(),
+                muted(palette),
+            );
+        }
         hits.push(HitArea {
-            rect: Rect::new(body.x + 2, y, body.width.saturating_sub(4), 1),
+            rect: Rect::new(body.x + 2, y, inner_w, 1),
             action: Action::Tier(*tier),
         });
         y += 1;
@@ -372,9 +480,11 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
     );
     let value = format!(" [{}]", screen.fallback.as_deref().unwrap_or("no fallback"));
     let value_x = body.x + 4 + 10;
-    canvas.put(
+    let value_max = right_limit.saturating_sub(value_x);
+    canvas.put_clipped(
         value_x,
         y,
+        value_max,
         &value,
         if focused {
             accent(palette)
@@ -382,32 +492,45 @@ fn brain(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hi
             text(palette)
         },
     );
-    canvas.put(
-        value_x + value.chars().count() as u16 + 1,
-        y,
-        if screen.fallback.is_some() {
-            "another authenticated cli"
-        } else {
-            "no fallback cli available"
-        },
-        muted(palette),
-    );
+    let hint_x = value_x.saturating_add(value.chars().count() as u16 + 1);
+    if hint_x < right_limit {
+        canvas.put_clipped(
+            hint_x,
+            y,
+            right_limit.saturating_sub(hint_x),
+            if screen.fallback.is_some() {
+                "another authenticated cli"
+            } else {
+                "no fallback cli available"
+            },
+            muted(palette),
+        );
+    }
     hits.push(HitArea {
-        rect: Rect::new(body.x + 2, y, body.width.saturating_sub(4), 1),
+        rect: Rect::new(body.x + 2, y, inner_w, 1),
         action: Action::FallbackRow,
     });
-    if screen.degraded_models {
-        canvas.put(
+    y += 2;
+    if screen.degraded_models && y < body.bottom() {
+        canvas.put_clipped(
             body.x + 2,
-            y + 2,
+            y,
+            inner_w,
             "using cli default for every task",
             warn(palette),
         );
+        y += 1;
+    }
+    if let Some(toast) = &screen.toast
+        && y < body.bottom()
+    {
+        canvas.put_clipped(body.x + 2, y, inner_w, toast, muted(palette));
     }
 }
 
 fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
     let palette = canvas.palette;
+    let right_limit = canvas.area.right().saturating_sub(2);
     let engine = screen.engine.as_deref().unwrap_or("cli");
     draw_sheep(
         canvas,
@@ -416,7 +539,15 @@ fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
         Accessory::Crown,
         screen.unicode,
     );
-    canvas.put(body.x + 15, body.y + 1, "bento is awake", accent(palette));
+    let text_x = body.x + 15;
+    let text_max = right_limit.saturating_sub(text_x);
+    canvas.put_clipped(
+        text_x,
+        body.y + 1,
+        text_max,
+        "bento is awake",
+        accent(palette),
+    );
     let fallback = screen.fallback.as_deref().unwrap_or("no fallback");
     let detail = format!(
         "{} · {} · fallback {}",
@@ -424,10 +555,11 @@ fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
         screen.plan.medium.as_deref().unwrap_or("cli default"),
         fallback
     );
-    canvas.put(body.x + 15, body.y + 2, &detail, muted(palette));
-    canvas.put(
+    canvas.put_clipped(text_x, body.y + 2, text_max, &detail, muted(palette));
+    canvas.put_clipped(
         body.x + 4,
         body.y + 5,
+        right_limit.saturating_sub(body.x + 4),
         "opening the team chat...",
         muted(palette),
     );
@@ -492,9 +624,10 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
             hits,
         );
     } else if screen.stage == Stage::Confirming {
-        canvas.put(
+        canvas.put_clipped(
             body.x + 2,
-            bottom.saturating_sub(2),
+            bottom.saturating_sub(1),
+            width as u16,
             "nothing is created until you accept",
             muted(palette),
         );
@@ -545,9 +678,20 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
     for word in text.split_whitespace() {
+        let word_len = word.chars().count();
+        if word_len > width {
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            let chars: Vec<char> = word.chars().collect();
+            for chunk in chars.chunks(width) {
+                lines.push(chunk.iter().collect());
+            }
+            continue;
+        }
         if current.is_empty() {
             current.push_str(word);
-        } else if current.chars().count() + 1 + word.chars().count() <= width {
+        } else if current.chars().count() + 1 + word_len <= width {
             current.push(' ');
             current.push_str(word);
         } else {
