@@ -9,7 +9,7 @@ pub mod wait;
 
 pub use quota::{NormalizedQuota, NormalizedWindow, QuotaParseIssue};
 pub use routing::{AccountCandidate, RouteDecision, RouteRequest};
-pub use wait::WaitState;
+pub use wait::{AutoContinueChoice, WaitState, should_auto_continue};
 
 use serde::{Deserialize, Serialize};
 

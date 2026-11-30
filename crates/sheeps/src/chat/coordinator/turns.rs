@@ -116,6 +116,21 @@ impl ChatCoordinator {
             TurnOutcome::Cancelled => "turn cancelled",
             TurnOutcome::Unknown => "turn outcome unknown; the adapter did not confirm completion",
         };
+        if outcome == TurnOutcome::Failed
+            && let Ok(page) = self.store.chat_timeline(self.session, 0, 20)
+            && let Some(last_text) = page
+                .messages
+                .iter()
+                .rev()
+                .flat_map(|message| message.parts.iter())
+                .find_map(|part| match &part.part {
+                    sheeps_core::chat::Part::Text { text, .. }
+                    | sheeps_core::chat::Part::System { text } => Some(text.as_str()),
+                    _ => None,
+                })
+        {
+            let _ = self.observe_limit_text(last_text, None);
+        }
         self.system_message(text, Some(turn))
     }
 }

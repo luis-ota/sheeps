@@ -8,11 +8,13 @@ mod accounts;
 mod bots;
 mod chat;
 mod cli;
+mod config_store;
 mod integrations;
 mod onboarding;
 mod paths;
 mod sanitize;
 mod service;
+mod settings;
 mod tui;
 
 use std::process::ExitCode;
@@ -237,6 +239,23 @@ async fn main() -> ExitCode {
                 Err(error) => {
                     eprintln!(
                         "🐑 pool thread failed: {}",
+                        crate::sanitize::text(&error.to_string())
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some(Command::Settings(command)) => {
+            let run = tokio::task::spawn_blocking(move || settings::run(command)).await;
+            match run {
+                Ok(Ok(())) => ExitCode::SUCCESS,
+                Ok(Err(message)) => {
+                    eprintln!("🐑 {}", crate::sanitize::text(&message));
+                    ExitCode::from(2)
+                }
+                Err(error) => {
+                    eprintln!(
+                        "🐑 settings thread failed: {}",
                         crate::sanitize::text(&error.to_string())
                     );
                     ExitCode::from(2)

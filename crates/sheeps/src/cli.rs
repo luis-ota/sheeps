@@ -11,6 +11,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use crate::accounts::{AccountsCommand, PoolsCommand};
 use crate::bots::cli::BotsCommand;
 use crate::integrations::cli::IntegrationsCommand;
+use crate::settings::SettingsCommand;
 
 /// control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
@@ -71,6 +72,8 @@ pub enum Command {
     Integrations(IntegrationsCommand),
     /// register, list and archive the sheeps a chat can pin to a canvas tile
     Bots(BotsCommand),
+    /// inspect or update persistent sheeps settings in config.toml
+    Settings(SettingsCommand),
     /// open the interactive TUI (the default when no subcommand is given)
     Tui {
         /// plain text: disables color, animation and unicode ornaments

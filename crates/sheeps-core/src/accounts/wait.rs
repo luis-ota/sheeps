@@ -77,6 +77,43 @@ pub fn timer_allowed(reason: WaitReason) -> bool {
     reason.uses_quota_timer()
 }
 
+/// User decision when a rate or quota limit is hit while auto-continue is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoContinueChoice {
+    /// Auto-continue this wait/session once without modifying `config.toml`.
+    Once,
+    /// Enable `[limits] auto_continue = true` in `config.toml` and arm continuation.
+    Always,
+    /// Keep manual resume (do not auto-continue).
+    Manual,
+}
+
+impl AutoContinueChoice {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Always => "always",
+            Self::Manual => "manual",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "once" => Some(Self::Once),
+            "always" => Some(Self::Always),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a due wait ticket may be admitted automatically without explicit
+/// human confirmation.
+pub const fn should_auto_continue(config_enabled: bool, ticket_once: bool) -> bool {
+    config_enabled || ticket_once
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +146,25 @@ mod tests {
     fn auth_repair_does_not_use_quota_timers() {
         assert!(!timer_allowed(WaitReason::Authentication));
         assert!(timer_allowed(WaitReason::Capacity));
+    }
+
+    #[test]
+    fn auto_continue_requires_global_setting_or_one_shot_ticket_opt_in() {
+        assert!(!should_auto_continue(false, false));
+        assert!(should_auto_continue(true, false));
+        assert!(should_auto_continue(false, true));
+        assert!(should_auto_continue(true, true));
+    }
+
+    #[test]
+    fn auto_continue_choice_roundtrips_wire_strings() {
+        for choice in [
+            AutoContinueChoice::Once,
+            AutoContinueChoice::Always,
+            AutoContinueChoice::Manual,
+        ] {
+            assert_eq!(AutoContinueChoice::parse(choice.as_str()), Some(choice));
+        }
+        assert_eq!(AutoContinueChoice::parse("unknown"), None);
     }
 }

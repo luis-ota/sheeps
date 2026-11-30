@@ -9,7 +9,7 @@ use super::{
 };
 use crate::account_model::{
     ChangeWaitState, ClaimTicketProbes, ProbeClaim, RescheduleWaitAfterProbeFailure,
-    WaitTicketRecord,
+    SetWaitAutoContinue, WaitTicketRecord,
 };
 use crate::error::StoreError;
 use crate::validation::{validate_text, validate_timestamp};
@@ -33,7 +33,8 @@ impl Store {
         let mut statement = self.connection().prepare(
             "SELECT ticket_id, run_id, step_id, pool_id, reason, state,
                 candidate_accounts_json, request_json, wake_at_ms, queue_priority,
-                queued_at_ms, updated_at_ms, generation, probe_count, admitted_route_id
+                queued_at_ms, updated_at_ms, generation, probe_count, admitted_route_id,
+                auto_continue_once
              FROM wait_ticket
              WHERE state = 'waiting' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ?1
              ORDER BY queue_priority DESC, queued_at_ms ASC, ticket_id ASC LIMIT ?2",
@@ -42,6 +43,59 @@ impl Store {
             .query_map(rusqlite::params![now_ms, limit], super::map_wait_ticket)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(StoreError::from_sqlite)
+    }
+
+    pub fn set_wait_auto_continue(
+        &mut self,
+        command: SetWaitAutoContinue,
+    ) -> Result<WaitTicketRecord, StoreError> {
+        validate_text(&command.actor, "actor", 256)?;
+        validate_timestamp(command.now_ms, "now_ms")?;
+        let transaction = self.transaction()?;
+        let ticket = load_wait_ticket(&transaction, &command.ticket_id)?;
+        if ticket.generation != command.expected_generation {
+            return Err(StoreError::Conflict("wait generation changed".to_owned()));
+        }
+        if ticket.state.is_terminal() {
+            return Err(StoreError::Conflict(
+                "cannot change auto-continue on a terminal wait ticket".to_owned(),
+            ));
+        }
+        let flag = i64::from(command.auto_continue_once);
+        let changed = transaction.execute(
+            "UPDATE wait_ticket
+             SET auto_continue_once = ?2,
+                 generation = generation + 1,
+                 updated_at_ms = ?3
+             WHERE ticket_id = ?1 AND generation = ?4",
+            rusqlite::params![
+                command.ticket_id,
+                flag,
+                command.now_ms,
+                sql_u64(ticket.generation)?
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::Conflict(
+                "wait ticket changed during auto-continue update".to_owned(),
+            ));
+        }
+        insert_routing_event(
+            &transaction,
+            "wait_auto_continue_changed",
+            None,
+            Some(&ticket.pool_id),
+            Some(&ticket.run_id),
+            Some(&ticket.ticket_id),
+            json!({
+                "ticket_id": ticket.ticket_id,
+                "auto_continue_once": command.auto_continue_once,
+                "actor": command.actor
+            }),
+            command.now_ms,
+        )?;
+        transaction.commit()?;
+        load_wait_ticket(self.connection(), &command.ticket_id)
     }
 
     pub fn change_wait_state(

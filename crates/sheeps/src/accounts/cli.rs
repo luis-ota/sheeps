@@ -252,6 +252,21 @@ pub enum WaitAction {
         #[arg(long)]
         json: bool,
     },
+    /// configure auto-continue behavior for one durable wait ticket
+    AutoContinue {
+        ticket_id: String,
+        /// auto-continue this wait once without changing config.toml
+        #[arg(long, conflicts_with_all = ["always", "manual"])]
+        once: bool,
+        /// persist [limits] auto_continue = true in config.toml and arm this wait
+        #[arg(long, conflicts_with_all = ["once", "manual"])]
+        always: bool,
+        /// keep manual resume (do not auto-continue this wait)
+        #[arg(long, conflicts_with_all = ["once", "always"])]
+        manual: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

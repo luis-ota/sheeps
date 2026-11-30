@@ -234,12 +234,12 @@ fn migration_13_to_14_keeps_rows_and_adds_a_null_identity() {
             .unwrap();
     }
 
-    let mut store = Store::open(&path).expect("13 upgrades to 14");
+    let mut store = Store::open(&path).expect("13 upgrades to latest");
     let version: i64 = store
         .connection()
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, sheeps_store::migrations::SCHEMA_VERSION);
     let id = SessionId::parse(&session).unwrap();
     let record = store.get_chat_session(id).unwrap();
     assert_eq!(record.bot_id, "mimosa", "existing rows keep their name");

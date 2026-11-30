@@ -85,6 +85,25 @@ pub struct RenderMessage {
 
 pub use sheeps_chat_proof::GateView;
 
+/// Inline prompt shown when a bot hits a rate or quota limit while
+/// auto-continue is disabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoContinuePromptView {
+    pub bot: String,
+    pub limit: String,
+}
+
+impl AutoContinuePromptView {
+    /// Lowercase inline prompt text shown to the user.
+    pub fn prompt_line(&self) -> String {
+        format!(
+            "{}: hit {}. auto-continue when it resets? [1] this time · [2] always · [3] keep manual",
+            self.bot.to_lowercase(),
+            self.limit.to_lowercase()
+        )
+    }
+}
+
 /// Queue row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueRow {
@@ -113,6 +132,7 @@ pub struct ActiveView {
     pub unconfirmed_note: Option<String>,
     pub timeline: Vec<RenderMessage>,
     pub gate: Option<GateView>,
+    pub auto_continue_prompt: Option<AutoContinuePromptView>,
     pub queue: Vec<QueueRow>,
     pub draft_body: String,
     pub draft_cursor: usize,
@@ -385,6 +405,7 @@ pub fn build_snapshot(
         gate: gate
             .as_ref()
             .map(|gate| gate_view(gate, 1, pending.len() as u32, now)),
+        auto_continue_prompt: None,
         queue: queue_rows(&queue, now),
         draft_body: draft
             .as_ref()

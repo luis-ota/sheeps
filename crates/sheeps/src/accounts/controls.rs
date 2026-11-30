@@ -1,12 +1,15 @@
 use std::io::IsTerminal;
 
 use serde_json::json;
-use sheeps_core::accounts::{AccountTransition, LeaseReconciliationAction, WaitState};
+use sheeps_core::accounts::{
+    AccountTransition, AutoContinueChoice, LeaseReconciliationAction, WaitState,
+};
 use sheeps_store::{
     AccountLeaseRecord, AccountRecord, ChangeWaitState, HeartbeatAccountLease,
-    ReconcileAccountLease,
+    ReconcileAccountLease, SetWaitAutoContinue,
 };
 
+use crate::config_store;
 use crate::service::AppContext;
 
 use super::AccountCliError;
@@ -110,6 +113,52 @@ pub(super) fn change_wait_state(
     emit(
         json || !std::io::stdout().is_terminal(),
         || json!({"ticket": ticket}),
+        || render_ticket(&ticket),
+    )
+}
+
+pub(super) fn set_wait_auto_continue(
+    ticket_id: &str,
+    choice: AutoContinueChoice,
+    json: bool,
+) -> Result<(), AccountCliError> {
+    let config_path = config_store::config_file();
+    let config_auto_continue = match choice {
+        AutoContinueChoice::Always => {
+            config_store::set_auto_continue(config_path.as_deref(), true)
+                .map_err(|error| AccountCliError::new(3, error))?
+                .limits
+                .auto_continue
+        }
+        AutoContinueChoice::Once | AutoContinueChoice::Manual => {
+            config_store::auto_continue_enabled(config_path.as_deref())
+                .map_err(|error| AccountCliError::new(3, error))?
+        }
+    };
+    let ticket_once = matches!(
+        choice,
+        AutoContinueChoice::Once | AutoContinueChoice::Always
+    );
+    let context = AppContext::default();
+    let current = context.open_store()?.wait_ticket(ticket_id)?;
+    let ticket = context
+        .open_store()?
+        .set_wait_auto_continue(SetWaitAutoContinue {
+            ticket_id: ticket_id.to_owned(),
+            expected_generation: current.generation,
+            auto_continue_once: ticket_once,
+            actor: actor(),
+            now_ms: now_ms(),
+        })?;
+    emit(
+        json || !std::io::stdout().is_terminal(),
+        || {
+            json!({
+                "ticket": ticket,
+                "choice": choice.as_str(),
+                "config_auto_continue": config_auto_continue,
+            })
+        },
         || render_ticket(&ticket),
     )
 }

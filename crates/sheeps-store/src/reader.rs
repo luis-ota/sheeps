@@ -199,7 +199,8 @@ impl ReaderStore {
         let mut statement = self.connection.prepare(
             "SELECT ticket_id, run_id, step_id, pool_id, reason, state,
                 candidate_accounts_json, request_json, wake_at_ms, queue_priority,
-                queued_at_ms, updated_at_ms, generation, probe_count, admitted_route_id
+                queued_at_ms, updated_at_ms, generation, probe_count, admitted_route_id,
+                auto_continue_once
              FROM wait_ticket WHERE pool_id = ?1 AND state IN ('waiting', 'paused')
              ORDER BY queue_priority DESC, queued_at_ms, ticket_id",
         )?;
@@ -219,7 +220,8 @@ impl ReaderStore {
             .query_row(
                 "SELECT ticket_id, run_id, step_id, pool_id, reason, state,
                     candidate_accounts_json, request_json, wake_at_ms, queue_priority,
-                    queued_at_ms, updated_at_ms, generation, probe_count, admitted_route_id
+                    queued_at_ms, updated_at_ms, generation, probe_count, admitted_route_id,
+                    auto_continue_once
                  FROM wait_ticket WHERE ticket_id = ?1",
                 [ticket_id],
                 map_wait_ticket,

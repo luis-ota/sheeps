@@ -254,6 +254,23 @@ impl SetupConfig {
     }
 }
 
+/// Rate and quota limit handling preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Automatically continue runs when a 5h, weekly, or tool rate/quota limit
+    /// resets. Disabled by default (`false`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_continue: bool,
+}
+
+impl LimitsConfig {
+    /// Whether every field holds its default value.
+    pub fn is_default(&self) -> bool {
+        !self.auto_continue
+    }
+}
+
 /// Root configuration of Sheeps (placeholder — the `[herdr]`,
 /// `[coordinator]`, `[secrets]` and `[updates]` blocks will land later).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -286,6 +303,9 @@ pub struct SheepsConfig {
     /// Owner grants for third-party integrations. Never holds credentials.
     #[serde(default, skip_serializing_if = "IntegrationsConfig::is_default")]
     pub integrations: IntegrationsConfig,
+    /// Rate and quota limit handling preferences.
+    #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
+    pub limits: LimitsConfig,
 }
 
 impl Default for SheepsConfig {
@@ -300,6 +320,7 @@ impl Default for SheepsConfig {
             bento: None,
             setup: None,
             integrations: IntegrationsConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -535,5 +556,32 @@ mod tests {
         .expect("old config parses");
         assert!(cfg.setup.is_none());
         assert!(cfg.bento.unwrap().models.is_none());
+        assert!(!cfg.limits.auto_continue);
+    }
+
+    #[test]
+    fn limits_auto_continue_defaults_to_false_and_omits_default_section() {
+        let cfg = SheepsConfig::default();
+        assert!(!cfg.limits.auto_continue);
+        assert!(cfg.limits.is_default());
+        let encoded = toml::to_string_pretty(&cfg).expect("config serializes");
+        assert!(!encoded.contains("[limits]"), "{encoded}");
+        let decoded = SheepsConfig::parse_toml(&encoded).expect("config parses");
+        assert!(!decoded.limits.auto_continue);
+    }
+
+    #[test]
+    fn limits_auto_continue_roundtrips_and_rejects_unknown_fields() {
+        let mut cfg = SheepsConfig::default();
+        cfg.limits.auto_continue = true;
+        let encoded = toml::to_string_pretty(&cfg).expect("config serializes");
+        assert!(encoded.contains("[limits]"), "{encoded}");
+        assert!(encoded.contains("auto_continue = true"), "{encoded}");
+        let decoded = SheepsConfig::parse_toml(&encoded).expect("config parses");
+        assert_eq!(decoded, cfg);
+        assert!(decoded.limits.auto_continue);
+
+        let unknown = "schema_version = 1\n[limits]\nauto_continue = true\nextra = 1\n";
+        assert!(SheepsConfig::parse_toml(unknown).is_err());
     }
 }

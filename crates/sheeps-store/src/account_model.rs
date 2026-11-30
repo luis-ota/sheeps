@@ -199,6 +199,7 @@ pub struct WaitTicketRecord {
     pub generation: u64,
     pub probe_count: u32,
     pub admitted_route_id: Option<String>,
+    pub auto_continue_once: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +207,15 @@ pub struct ChangeWaitState {
     pub ticket_id: String,
     pub expected_generation: u64,
     pub state: WaitState,
+    pub actor: String,
+    pub now_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetWaitAutoContinue {
+    pub ticket_id: String,
+    pub expected_generation: u64,
+    pub auto_continue_once: bool,
     pub actor: String,
     pub now_ms: TimestampMs,
 }

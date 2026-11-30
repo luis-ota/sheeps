@@ -12,19 +12,20 @@ mod turns;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use sheeps_core::accounts::{AutoContinueChoice, should_auto_continue};
 use sheeps_core::chat::{
     ChatApproval, ChatApprovalId, Fence, FencePolicy, GateState, Manifest, MessageId, Origin, Part,
     PartId, QueueState, SessionId, SessionState, TrustedExecutables, TurnId,
 };
 use sheeps_core::ports::{Clock, IdGenerator, UlidIdGenerator};
 use sheeps_core::time::Timestamp;
-use sheeps_store::Store;
 use sheeps_store::chat_model::{
     ChatConnection, ChatSessionRecord, ChatTimelinePage, NewChatMessage, NewChatPart,
     NewChatSession, NewQueueItem, SubmitChatMessage,
 };
+use sheeps_store::{SetWaitAutoContinue, Store};
 
-use super::view::{ChatSnapshot, ViewContext, build_snapshot};
+use super::view::{AutoContinuePromptView, ChatSnapshot, ViewContext, build_snapshot};
 use actions::ActiveActionPolicy;
 
 #[allow(unused_imports)]
@@ -90,6 +91,43 @@ fn real_actor() -> Result<String, &'static str> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingAutoContinuePrompt {
+    session: SessionId,
+    bot: String,
+    limit: String,
+    ticket_id: Option<String>,
+}
+
+/// Detects a 5h, weekly, or tool/engine rate/quota limit in adapter or tool output.
+pub fn detect_rate_limit_label(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    let mentions_limit = lower.contains("limit")
+        || lower.contains("quota")
+        || lower.contains("rate")
+        || lower.contains("reset")
+        || lower.contains("exceeded");
+    if (lower.contains("5h") || lower.contains("5-hour") || lower.contains("5 hour"))
+        && mentions_limit
+    {
+        return Some("5h limit");
+    }
+    if lower.contains("weekly") && mentions_limit {
+        return Some("weekly limit");
+    }
+    if lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+        || lower.contains("429")
+        || lower.contains("quota exceeded")
+        || lower.contains("quota limit")
+        || lower.contains("usage limit")
+    {
+        return Some("rate limit");
+    }
+    None
+}
+
 /// The live coordinator of one chat session.
 pub struct ChatCoordinator {
     store: Store,
@@ -116,6 +154,9 @@ pub struct ChatCoordinator {
     waiting_notified: HashSet<TurnId>,
     metrics_manifest: Manifest,
     last_sweep: Option<Timestamp>,
+    config_path: Option<PathBuf>,
+    auto_continue_once_sessions: HashSet<SessionId>,
+    pending_auto_continue: Option<PendingAutoContinuePrompt>,
 }
 
 impl ChatCoordinator {
@@ -244,6 +285,9 @@ impl ChatCoordinator {
             waiting_notified: HashSet::new(),
             metrics_manifest: Manifest::minimal("stub"),
             last_sweep: None,
+            config_path: crate::config_store::config_file(),
+            auto_continue_once_sessions: HashSet::new(),
+            pending_auto_continue: None,
         };
         coordinator.metrics_manifest = coordinator.adapter.manifest().clone();
         coordinator.refresh_health();
@@ -568,7 +612,124 @@ impl ChatCoordinator {
                 .ok_or_else(|| "gate has no display nonce".to_owned())?;
             gate.nonce = issued;
         }
+        snapshot.active.auto_continue_prompt = self
+            .pending_auto_continue
+            .as_ref()
+            .filter(|prompt| prompt.session == self.session)
+            .map(|prompt| AutoContinuePromptView {
+                bot: prompt.bot.clone(),
+                limit: prompt.limit.clone(),
+            });
         Ok(snapshot)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_config_path(&mut self, path: PathBuf) {
+        self.config_path = Some(path);
+    }
+
+    /// Whether auto-continue is armed for the active session (either globally in
+    /// `config.toml` or one-shot for this session).
+    pub fn auto_continue_armed(&self) -> bool {
+        let config_enabled =
+            crate::config_store::auto_continue_enabled(self.config_path.as_deref())
+                .unwrap_or(false);
+        should_auto_continue(
+            config_enabled,
+            self.auto_continue_once_sessions.contains(&self.session),
+        )
+    }
+
+    /// Records a rate/quota limit hit for the active bot.
+    ///
+    /// Returns `Ok(true)` when an interactive prompt was opened (because
+    /// auto-continue is off), or `Ok(false)` when auto-continue is already armed.
+    pub fn notify_rate_limit(
+        &mut self,
+        limit: impl Into<String>,
+        ticket_id: Option<String>,
+    ) -> Result<bool, String> {
+        let limit = limit.into().to_lowercase();
+        let bot = self.bot.to_lowercase();
+        if self.auto_continue_armed() {
+            self.notice = Some(format!("{bot}: hit {limit}; auto-continue armed"));
+            return Ok(false);
+        }
+        self.pending_auto_continue = Some(PendingAutoContinuePrompt {
+            session: self.session,
+            bot,
+            limit,
+            ticket_id,
+        });
+        Ok(true)
+    }
+
+    /// Inspects adapter/tool text for a rate or quota limit and opens the prompt
+    /// when auto-continue is disabled.
+    pub fn observe_limit_text(
+        &mut self,
+        text: &str,
+        ticket_id: Option<String>,
+    ) -> Result<bool, String> {
+        match detect_rate_limit_label(text) {
+            Some(label) => self.notify_rate_limit(label, ticket_id),
+            None => Ok(false),
+        }
+    }
+
+    /// Applies the user's answer (`[1]` once, `[2]` always, `[3]`/`esc` manual)
+    /// to a pending rate-limit auto-continue prompt.
+    pub fn decide_auto_continue(&mut self, choice: AutoContinueChoice) -> Result<(), String> {
+        let prompt = self
+            .pending_auto_continue
+            .take()
+            .ok_or_else(|| "no auto-continue prompt is pending".to_owned())?;
+        let ticket_once = match choice {
+            AutoContinueChoice::Once => {
+                self.auto_continue_once_sessions.insert(prompt.session);
+                self.notice = Some("auto-continue armed for this time".to_owned());
+                self.system_message(
+                    "auto-continue armed for this time (config.toml unchanged)",
+                    None,
+                )?;
+                true
+            }
+            AutoContinueChoice::Always => {
+                crate::config_store::set_auto_continue(self.config_path.as_deref(), true)?;
+                self.auto_continue_once_sessions.insert(prompt.session);
+                self.notice = Some("auto-continue enabled always in config.toml".to_owned());
+                self.system_message("auto-continue enabled always in config.toml", None)?;
+                true
+            }
+            AutoContinueChoice::Manual => {
+                self.auto_continue_once_sessions.remove(&prompt.session);
+                self.notice = Some("keeping manual resume".to_owned());
+                self.system_message("keeping manual resume", None)?;
+                false
+            }
+        };
+        if let Some(ticket_id) = prompt.ticket_id {
+            let current = self
+                .store
+                .wait_ticket(&ticket_id)
+                .map_err(|error| format!("wait ticket: {error}"))?;
+            let actor = self
+                .actor
+                .as_deref()
+                .map(str::to_owned)
+                .unwrap_or_else(|_| "chat".to_owned());
+            let now_ms = i64::try_from(self.now().as_millis()).unwrap_or(0);
+            self.store
+                .set_wait_auto_continue(SetWaitAutoContinue {
+                    ticket_id,
+                    expected_generation: current.generation,
+                    auto_continue_once: ticket_once,
+                    actor,
+                    now_ms,
+                })
+                .map_err(|error| format!("wait auto-continue: {error}"))?;
+        }
+        Ok(())
     }
 
     /// Latest timeline page, to load older messages.

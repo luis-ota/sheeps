@@ -86,9 +86,18 @@ impl App {
         match self.coordinator.snapshot() {
             Ok(snapshot) => {
                 let gate_pending = snapshot.active.gate.is_some();
-                if gate_pending && self.mode == Mode::Composer {
+                let limit_pending = snapshot.active.auto_continue_prompt.is_some();
+                if gate_pending && matches!(self.mode, Mode::Composer | Mode::AutoContinuePrompt) {
                     self.mode = Mode::Gate;
                 } else if !gate_pending && self.mode == Mode::Gate {
+                    self.mode = if limit_pending {
+                        Mode::AutoContinuePrompt
+                    } else {
+                        Mode::Composer
+                    };
+                } else if !gate_pending && limit_pending && self.mode == Mode::Composer {
+                    self.mode = Mode::AutoContinuePrompt;
+                } else if !limit_pending && self.mode == Mode::AutoContinuePrompt {
                     self.mode = Mode::Composer;
                 }
                 if self.palette_selected >= snapshot.active.palette.len() {
@@ -386,6 +395,30 @@ impl App {
                 }
                 return;
             }
+            Mode::AutoContinuePrompt => {
+                let choice = match map_key(Mode::AutoContinuePrompt, key) {
+                    UiAction::AutoContinueOnce => {
+                        Some(sheeps_core::accounts::AutoContinueChoice::Once)
+                    }
+                    UiAction::AutoContinueAlways => {
+                        Some(sheeps_core::accounts::AutoContinueChoice::Always)
+                    }
+                    UiAction::AutoContinueManual => {
+                        Some(sheeps_core::accounts::AutoContinueChoice::Manual)
+                    }
+                    _ => None,
+                };
+                if let Some(choice) = choice {
+                    match self.coordinator.decide_auto_continue(choice) {
+                        Ok(()) => {
+                            self.mode = Mode::Composer;
+                            self.refresh();
+                        }
+                        Err(error) => self.set_notice(error),
+                    }
+                }
+                return;
+            }
             Mode::Composer => {}
         }
         match map_key(Mode::Composer, key) {
@@ -421,7 +454,10 @@ impl App {
             UiAction::ApproveOnce
             | UiAction::ApproveTurn
             | UiAction::ApproveFlock
-            | UiAction::Deny => {}
+            | UiAction::Deny
+            | UiAction::AutoContinueOnce
+            | UiAction::AutoContinueAlways
+            | UiAction::AutoContinueManual => {}
             UiAction::CloseOverlay | UiAction::Ignore => {
                 let editing = matches!(
                     key.code,

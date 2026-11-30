@@ -390,6 +390,8 @@ pub fn draw(
         .map_or(0, sheeps_chat_proof::gate_height);
     let composer_height = if gate_height > 0 {
         8
+    } else if snapshot.active.auto_continue_prompt.is_some() {
+        4
     } else {
         let lines = ui.composer_text.lines().count().clamp(1, 6) as u16;
         (lines + 2).max(3)
@@ -453,6 +455,16 @@ pub fn draw(
             };
             frame.render_widget(Paragraph::new(notice.clone()), notice_area);
         }
+    } else if let Some(prompt) = &snapshot.active.auto_continue_prompt {
+        let inner_width = input_area.width.saturating_sub(2) as usize;
+        let prompt_lines: Vec<Line> = wrap(&prompt.prompt_line(), inner_width)
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, accent(ui.plain, Color::Yellow))))
+            .collect();
+        frame.render_widget(
+            Paragraph::new(prompt_lines).block(Block::bordered().title(" limit ")),
+            input_area,
+        );
     } else {
         let inner_height = input_area.height.saturating_sub(2).max(1) as usize;
         let lines: Vec<&str> = ui.composer_text.split('\n').collect();
@@ -481,6 +493,7 @@ pub fn draw(
 
     let hint = match ui.mode {
         Mode::Gate => "a approve once · t this turn · f this flock · d deny · esc focus",
+        Mode::AutoContinuePrompt => "1 this time · 2 always · 3 / esc keep manual",
         Mode::Palette => "type to filter · enter run · esc close",
         Mode::Help | Mode::Queue | Mode::Diag | Mode::PolicyReview => "esc closes",
         Mode::Composer => {
@@ -506,7 +519,7 @@ pub fn draw(
         Mode::Help => draw_help(frame, area, ui.plain),
         Mode::Queue => draw_queue(frame, area, &snapshot.active, ui.plain),
         Mode::Diag => draw_diag(frame, area, ui),
-        Mode::Composer | Mode::Gate | Mode::PolicyReview => {}
+        Mode::Composer | Mode::Gate | Mode::AutoContinuePrompt | Mode::PolicyReview => {}
     }
     visible_gate
 }
@@ -544,6 +557,7 @@ mod tests {
                 is_human: true,
             }],
             gate: None,
+            auto_continue_prompt: None,
             queue: Vec::new(),
             draft_body: String::new(),
             draft_cursor: 0,
@@ -765,5 +779,22 @@ mod tests {
         let text = render_at(80, 24, &ui(Mode::Queue), &snap);
         assert!(text.contains("queue"));
         assert!(text.contains("run the tests"));
+    }
+
+    #[test]
+    fn auto_continue_prompt_renders_inline_lowercase() {
+        let mut snap = snapshot();
+        snap.active.auto_continue_prompt = Some(crate::chat::view::AutoContinuePromptView {
+            bot: "Mimosa".into(),
+            limit: "5h Limit".into(),
+        });
+        let text = render_at(120, 24, &ui(Mode::AutoContinuePrompt), &snap);
+        assert!(
+            text.contains(
+                "mimosa: hit 5h limit. auto-continue when it resets? [1] this time · [2] always · [3] keep manual"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("1 this time · 2 always · 3 / esc keep manual"));
     }
 }

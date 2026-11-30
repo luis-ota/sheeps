@@ -1067,7 +1067,8 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
                 Overlay::Help => 20.min(area.height.saturating_sub(2)),
                 Overlay::Approval => 14.min(area.height.saturating_sub(2)),
                 Overlay::Quit => 10.min(area.height.saturating_sub(2)),
-                Overlay::Settings | Overlay::About => 11.min(area.height.saturating_sub(2)),
+                Overlay::Settings => 13.min(area.height.saturating_sub(2)),
+                Overlay::About => 11.min(area.height.saturating_sub(2)),
                 Overlay::Integrations => 22.min(area.height.saturating_sub(2)),
                 _ => 18.min(area.height.saturating_sub(2)),
             };
@@ -1465,13 +1466,51 @@ fn draw_close_hint(area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>, style:
     });
 }
 
-fn draw_settings(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
+fn draw_settings(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) {
     let p = app.palette;
-    let config = crate::paths::config_dir()
-        .map(|dir| dir.join("config.toml").display().to_string())
+    let config = app
+        .settings_config_path
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .or_else(|| {
+            crate::paths::config_dir().map(|dir| dir.join("config.toml").display().to_string())
+        })
         .unwrap_or_else(|| "config directory unavailable".to_owned())
         .to_lowercase();
+    let toggle_value = if app.auto_continue_on_limits {
+        "on"
+    } else {
+        "off"
+    };
+    let toggle_color = if app.auto_continue_on_limits {
+        p.mint
+    } else {
+        p.muted
+    };
+    let toggle_rect = Rect::new(area.x, area.y, area.width, 1);
+    let target = HitTarget::OverlayEntry { index: 0 };
+    app.overlay_hit_targets.push(target.clone());
+    hits.push(HitArea {
+        rect: toggle_rect,
+        target,
+        layer: HitLayer::Overlay,
+    });
+    let feedback = app.settings_feedback.clone().unwrap_or_else(|| {
+        "enter or space toggles auto-continue and saves immediately.".to_owned()
+    });
     let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "▸ auto-continue on limits: ",
+                Style::new().fg(p.ink).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                toggle_value,
+                Style::new().fg(toggle_color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  [enter/space]", p.muted()),
+        ]),
+        Line::from(""),
         Line::from(vec![
             Span::styled("leader:      ", p.muted()),
             Span::styled(
@@ -1492,7 +1531,7 @@ fn draw_settings(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "settings are read at startup; restart the tui after editing.",
+            truncate(&feedback, area.width as usize),
             p.muted(),
         )),
     ];

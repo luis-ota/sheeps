@@ -10,6 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum Mode {
     Composer,
     Gate,
+    AutoContinuePrompt,
     Palette,
     Help,
     Queue,
@@ -28,6 +29,9 @@ pub enum UiAction {
     ApproveTurn,
     ApproveFlock,
     Deny,
+    AutoContinueOnce,
+    AutoContinueAlways,
+    AutoContinueManual,
     ToggleSidebar,
     Palette,
     CloseOverlay,
@@ -82,6 +86,12 @@ pub fn map_key(mode: Mode, key: KeyEvent) -> UiAction {
                 'd' => UiAction::Deny,
                 _ => UiAction::Ignore,
             },
+            _ => UiAction::Ignore,
+        },
+        Mode::AutoContinuePrompt => match key.code {
+            KeyCode::Char('1') => UiAction::AutoContinueOnce,
+            KeyCode::Char('2') => UiAction::AutoContinueAlways,
+            KeyCode::Char('3') | KeyCode::Esc => UiAction::AutoContinueManual,
             _ => UiAction::Ignore,
         },
         Mode::Composer => match key.code {
@@ -223,6 +233,45 @@ mod tests {
         assert_eq!(
             map_key(Mode::Gate, key(KeyCode::Char('d'), KeyModifiers::NONE)),
             UiAction::Deny
+        );
+    }
+
+    #[test]
+    fn auto_continue_prompt_maps_one_two_three_and_esc() {
+        assert_eq!(
+            map_key(
+                Mode::AutoContinuePrompt,
+                key(KeyCode::Char('1'), KeyModifiers::NONE)
+            ),
+            UiAction::AutoContinueOnce
+        );
+        assert_eq!(
+            map_key(
+                Mode::AutoContinuePrompt,
+                key(KeyCode::Char('2'), KeyModifiers::NONE)
+            ),
+            UiAction::AutoContinueAlways
+        );
+        assert_eq!(
+            map_key(
+                Mode::AutoContinuePrompt,
+                key(KeyCode::Char('3'), KeyModifiers::NONE)
+            ),
+            UiAction::AutoContinueManual
+        );
+        assert_eq!(
+            map_key(
+                Mode::AutoContinuePrompt,
+                key(KeyCode::Esc, KeyModifiers::NONE)
+            ),
+            UiAction::AutoContinueManual
+        );
+        assert_eq!(
+            map_key(
+                Mode::AutoContinuePrompt,
+                key(KeyCode::Enter, KeyModifiers::NONE)
+            ),
+            UiAction::Ignore
         );
     }
 

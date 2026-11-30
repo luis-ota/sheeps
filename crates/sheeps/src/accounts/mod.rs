@@ -20,7 +20,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use sheeps_core::accounts::{
-    AccountState, AccountTransition, ENGINE_CODEX, PROVIDER_OPENAI, RouteRequest, WaitState,
+    AccountState, AccountTransition, AutoContinueChoice, ENGINE_CODEX, PROVIDER_OPENAI,
+    RouteRequest, WaitState,
 };
 use sheeps_store::{AdmitRoute, ReleaseAccountLease};
 
@@ -28,6 +29,7 @@ use crate::service::AppContext;
 
 use self::controls::{
     change_account_state, change_wait_state, heartbeat_lease, inspect_lease, reconcile_lease,
+    set_wait_auto_continue,
 };
 use self::coordinator::run_coordinator;
 use self::enrollment::{AddAccountOptions, add_account, login_account};
@@ -321,6 +323,26 @@ pub fn run(command: AccountsCommand) -> Result<(), AccountCliError> {
             }
             WaitAction::Cancel { ticket_id, json } => {
                 change_wait_state(&ticket_id, WaitState::Cancelled, json)
+            }
+            WaitAction::AutoContinue {
+                ticket_id,
+                once,
+                always,
+                manual,
+                json,
+            } => {
+                let choice = match (once, always, manual) {
+                    (true, false, false) => AutoContinueChoice::Once,
+                    (false, true, false) => AutoContinueChoice::Always,
+                    (false, false, true) => AutoContinueChoice::Manual,
+                    _ => {
+                        return Err(AccountCliError::new(
+                            2,
+                            "choose exactly one of --once, --always, or --manual",
+                        ));
+                    }
+                };
+                set_wait_auto_continue(&ticket_id, choice, json)
             }
         },
         AccountAction::Coordinator {

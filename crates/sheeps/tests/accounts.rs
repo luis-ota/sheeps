@@ -434,6 +434,28 @@ fn exhausted_pool_waits_durably_and_coordinator_recovers_after_resume() {
 
     let resume = fixture.run(&["accounts", "wait", "resume", ticket_id, "--json"]);
     assert_success(&resume);
+    // Auto-continue is disabled by default: coordinator holds the due ticket
+    // until the user opts in once or enables global auto-continue.
+    let held = fixture.run(&["accounts", "coordinator", "--once", "--json"]);
+    assert_success(&held);
+    assert_eq!(json(&held)["processed"], 0);
+    let still_waiting = fixture.run(&["accounts", "wait", "inspect", ticket_id, "--json"]);
+    assert_success(&still_waiting);
+    assert_eq!(json(&still_waiting)["ticket"]["state"], "waiting");
+
+    let opt_in = fixture.run(&[
+        "accounts",
+        "wait",
+        "auto-continue",
+        ticket_id,
+        "--once",
+        "--json",
+    ]);
+    assert_success(&opt_in);
+    assert_eq!(json(&opt_in)["choice"], "once");
+    assert_eq!(json(&opt_in)["config_auto_continue"], false);
+    assert_eq!(json(&opt_in)["ticket"]["auto_continue_once"], true);
+
     let recovered = fixture.run(&["accounts", "coordinator", "--once", "--json"]);
     assert_success(&recovered);
     assert_eq!(json(&recovered)["processed"], 1);
@@ -530,6 +552,10 @@ fn expired_lease_requires_cli_reconcile_before_capacity_is_reused() {
         "reconciled"
     );
 
+    let enable = fixture.run(&["settings", "auto-continue", "on", "--json"]);
+    assert_success(&enable);
+    assert_eq!(json(&enable)["limits"]["auto_continue"], true);
+
     let tick = fixture.run(&["accounts", "coordinator", "--once", "--json"]);
     assert_success(&tick);
     assert_eq!(json(&tick)["processed"], 1);
@@ -539,6 +565,13 @@ fn expired_lease_requires_cli_reconcile_before_capacity_is_reused() {
     let reused = fixture.run(&["accounts", "inspect", account_id, "--json"]);
     assert_success(&reused);
     assert_eq!(json(&reused)["account"]["active_leases"], 1);
+
+    let disable = fixture.run(&["settings", "auto-continue", "off", "--json"]);
+    assert_success(&disable);
+    assert_eq!(json(&disable)["limits"]["auto_continue"], false);
+    let shown = fixture.run(&["settings", "show", "--json"]);
+    assert_success(&shown);
+    assert_eq!(json(&shown)["limits"]["auto_continue"], false);
 }
 
 #[test]

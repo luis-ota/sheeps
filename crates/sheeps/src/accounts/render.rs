@@ -139,6 +139,14 @@ pub(super) fn render_ticket(ticket: &WaitTicketRecord) {
     } else {
         println!("  next check: none");
     }
+    println!(
+        "  auto-continue once: {}",
+        if ticket.auto_continue_once {
+            "on"
+        } else {
+            "off"
+        }
+    );
 }
 
 pub(super) fn render_lease(lease: &AccountLeaseRecord) {

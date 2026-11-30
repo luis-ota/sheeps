@@ -2,9 +2,10 @@ use std::io::IsTerminal;
 use std::time::Duration;
 
 use serde_json::json;
-use sheeps_core::accounts::WaitState;
+use sheeps_core::accounts::{WaitState, should_auto_continue};
 use sheeps_store::{AdmitOutcome, AdmitRoute, ClaimTicketProbes, RescheduleWaitAfterProbeFailure};
 
+use crate::config_store;
 use crate::service::AppContext;
 
 use super::AccountCliError;
@@ -37,6 +38,9 @@ pub(super) fn run_coordinator(
 }
 
 fn coordinator_tick() -> Result<usize, AccountCliError> {
+    let config_auto_continue =
+        config_store::auto_continue_enabled(config_store::config_file().as_deref())
+            .map_err(|error| AccountCliError::new(3, error))?;
     let context = AppContext::default();
     let due = context.open_store()?.due_wait_tickets(now_ms(), 16)?;
     let mut processed = 0;
@@ -76,6 +80,9 @@ fn coordinator_tick() -> Result<usize, AccountCliError> {
         }
         let current = context.open_store()?.wait_ticket(&ticket.ticket_id)?;
         if current.state != WaitState::Waiting {
+            continue;
+        }
+        if !should_auto_continue(config_auto_continue, current.auto_continue_once) {
             continue;
         }
         let outcome = context.open_store()?.admit_route(AdmitRoute {

@@ -228,3 +228,60 @@ fn authentication_repair_wakes_a_ticket_without_a_quota_timer() {
         Some(3_000)
     );
 }
+
+#[test]
+fn wait_auto_continue_once_is_generation_fenced_and_audited() {
+    let fixture = Fixture::new("wait-auto-continue");
+    let mut store = fixture.open();
+    let account = create_account(&mut store, "a", vec!["account:a".to_owned()]);
+    observe(&mut store, &account, 100.0, Some(50_000), "account:a");
+    let AdmitOutcome::Waiting { ticket_id, .. } =
+        admit(&mut store, request("run-1", &account.pool_id), 5_000)
+    else {
+        panic!("expected waiting outcome");
+    };
+    let initial = store.wait_ticket(&ticket_id).unwrap();
+    assert!(!initial.auto_continue_once);
+
+    let armed = store
+        .set_wait_auto_continue(crate::account_model::SetWaitAutoContinue {
+            ticket_id: ticket_id.clone(),
+            expected_generation: initial.generation,
+            auto_continue_once: true,
+            actor: "uid:test".to_owned(),
+            now_ms: 6_000,
+        })
+        .unwrap();
+    assert!(armed.auto_continue_once);
+    assert_eq!(armed.generation, initial.generation + 1);
+
+    let stale = store.set_wait_auto_continue(crate::account_model::SetWaitAutoContinue {
+        ticket_id: ticket_id.clone(),
+        expected_generation: initial.generation,
+        auto_continue_once: false,
+        actor: "uid:test".to_owned(),
+        now_ms: 7_000,
+    });
+    assert!(matches!(stale, Err(crate::StoreError::Conflict(_))));
+
+    let cleared = store
+        .set_wait_auto_continue(crate::account_model::SetWaitAutoContinue {
+            ticket_id: ticket_id.clone(),
+            expected_generation: armed.generation,
+            auto_continue_once: false,
+            actor: "uid:test".to_owned(),
+            now_ms: 8_000,
+        })
+        .unwrap();
+    assert!(!cleared.auto_continue_once);
+
+    let reader = crate::ReaderStore::open(&fixture.path).unwrap();
+    let events = reader
+        .routing_audit(None, Some(&account.pool_id), 20)
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == "wait_auto_continue_changed")
+    );
+}

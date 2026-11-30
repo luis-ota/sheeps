@@ -114,6 +114,9 @@ pub struct App {
     pub menu_anchor: Option<Position>,
     pub leader: Leader,
     pub prefix: bool,
+    pub settings_config_path: Option<std::path::PathBuf>,
+    pub auto_continue_on_limits: bool,
+    pub settings_feedback: Option<String>,
     pub toast: Option<String>,
     /// Set when the loop must end. `Detach` leaves the runtime running;
     /// `Quit` is only set after an explicit shutdown.
@@ -151,6 +154,10 @@ impl App {
         let selected_bot_id = snapshot.bots.first().map(|bot| bot.id);
         let palette = Palette::new(options.color_level);
         let animation = Animation::new(options.animation, Instant::now());
+        let settings_config_path = crate::config_store::config_file();
+        let auto_continue_on_limits =
+            crate::config_store::auto_continue_enabled(settings_config_path.as_deref())
+                .unwrap_or(false);
         Self {
             runtime,
             events,
@@ -195,6 +202,9 @@ impl App {
             menu_anchor: None,
             leader: Leader::from_env_or_config(),
             prefix: false,
+            settings_config_path,
+            auto_continue_on_limits,
+            settings_feedback: None,
             toast: None,
             exit: None,
             connection_banner,
@@ -374,6 +384,12 @@ impl App {
         if overlay == Overlay::Integrations {
             self.integrations.open();
         }
+        if overlay == Overlay::Settings {
+            self.auto_continue_on_limits =
+                crate::config_store::auto_continue_enabled(self.settings_config_path.as_deref())
+                    .unwrap_or(false);
+            self.settings_feedback = None;
+        }
         self.overlay = overlay;
         self.overlay_selected = 0;
         self.overlay_scroll = 0;
@@ -381,6 +397,7 @@ impl App {
             Overlay::AppMenu => commands::APP_MENU_COMMANDS.len(),
             Overlay::Menu => self.menu_commands.len(),
             Overlay::Integrations => self.integrations.entry_count(),
+            Overlay::Settings => 1,
             _ => 0,
         };
         self.overlay_hit_targets.clear();
@@ -969,12 +986,35 @@ impl App {
                 _ => {}
             },
             Overlay::Canvas => self.canvas_key(key),
-            Overlay::Help
-            | Overlay::Settings
-            | Overlay::About
-            | Overlay::Integrations
-            | Overlay::None => {}
+            Overlay::Settings => match key.code {
+                KeyCode::Enter | KeyCode::Char(' ') => self.toggle_auto_continue_setting(),
+                _ => {}
+            },
+            Overlay::Help | Overlay::About | Overlay::Integrations | Overlay::None => {}
         }
+    }
+
+    /// Toggles `[limits] auto_continue` and persists it atomically to `config.toml`.
+    pub fn toggle_auto_continue_setting(&mut self) {
+        let next = !self.auto_continue_on_limits;
+        match crate::config_store::set_auto_continue(self.settings_config_path.as_deref(), next) {
+            Ok(config) => {
+                self.auto_continue_on_limits = config.limits.auto_continue;
+                let label = if self.auto_continue_on_limits {
+                    "on"
+                } else {
+                    "off"
+                };
+                self.settings_feedback = Some(format!("saved: auto-continue on limits {label}"));
+                self.toast = Some(format!("auto-continue on limits: {label}"));
+            }
+            Err(error) => {
+                let message = format!("failed to save setting: {}", error.to_lowercase());
+                self.settings_feedback = Some(message.clone());
+                self.toast = Some(message);
+            }
+        }
+        self.needs_redraw = true;
     }
 
     fn insert_overlay_text(&mut self, text: &str) {
@@ -1081,6 +1121,12 @@ impl App {
                     // The second press of a double click must not run the row again.
                     if !double {
                         self.activate_integrations();
+                    }
+                    return;
+                }
+                if self.overlay == Overlay::Settings {
+                    if !double {
+                        self.toggle_auto_continue_setting();
                     }
                     return;
                 }
@@ -1649,6 +1695,40 @@ mod tests {
             app.toast
                 .as_deref()
                 .is_some_and(|toast| toast.to_lowercase().contains("reload"))
+        );
+    }
+
+    #[test]
+    fn settings_overlay_toggles_auto_continue_and_persists_to_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        let mut app = app();
+        app.settings_config_path = Some(config_path.clone());
+
+        app.execute(CommandId::Settings);
+        assert_eq!(app.overlay, Overlay::Settings);
+        assert!(!app.auto_continue_on_limits);
+
+        // Enter turns auto-continue on and persists atomically.
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.auto_continue_on_limits);
+        assert!(
+            crate::config_store::auto_continue_enabled(Some(&config_path)).expect("persisted on")
+        );
+        assert_eq!(
+            app.settings_feedback.as_deref(),
+            Some("saved: auto-continue on limits on")
+        );
+
+        // Space turns it back off and persists atomically.
+        app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(!app.auto_continue_on_limits);
+        assert!(
+            !crate::config_store::auto_continue_enabled(Some(&config_path)).expect("persisted off")
+        );
+        assert_eq!(
+            app.settings_feedback.as_deref(),
+            Some("saved: auto-continue on limits off")
         );
     }
 

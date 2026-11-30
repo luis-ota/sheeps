@@ -992,3 +992,98 @@ fn boot_reconcile_resets_a_disconnected_connection() {
         "unknown still holds the queue until health confirms the adapter"
     );
 }
+
+#[test]
+fn detect_rate_limit_recognizes_5h_weekly_and_tool_limits() {
+    assert_eq!(
+        super::detect_rate_limit_label("Hit 5h usage limit; resets at 18:00"),
+        Some("5h limit")
+    );
+    assert_eq!(
+        super::detect_rate_limit_label("weekly quota exceeded for this account"),
+        Some("weekly limit")
+    );
+    assert_eq!(
+        super::detect_rate_limit_label("HTTP 429 Too Many Requests"),
+        Some("rate limit")
+    );
+    assert_eq!(super::detect_rate_limit_label("all tests passed"), None);
+}
+
+#[test]
+fn chat_auto_continue_prompt_supports_once_always_and_manual() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.toml");
+    let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
+    let session = SessionId::from_ulid(Ulid::new());
+    seed_queued(&mut store, session, Timestamp::from_millis(1));
+    let state = Arc::new(Mutex::new(FakeState {
+        ready: true,
+        ..FakeState::default()
+    }));
+    let mut coordinator = open_mediating(directory.path(), session, state, None, store);
+    coordinator.set_config_path(config_path.clone());
+
+    // Initially off: hitting a limit opens the prompt.
+    assert!(
+        coordinator
+            .observe_limit_text("5h limit reached", None)
+            .unwrap()
+    );
+    let snap = coordinator.snapshot().unwrap();
+    let prompt = snap
+        .active
+        .auto_continue_prompt
+        .expect("prompt is exposed in snapshot");
+    assert_eq!(
+        prompt.prompt_line(),
+        "mimosa: hit 5h limit. auto-continue when it resets? [1] this time · [2] always · [3] keep manual"
+    );
+
+    // [3] keep manual leaves config untouched and auto-continue disarmed.
+    coordinator
+        .decide_auto_continue(sheeps_core::accounts::AutoContinueChoice::Manual)
+        .unwrap();
+    assert!(!coordinator.auto_continue_armed());
+    assert!(!config_path.exists());
+    assert!(
+        coordinator
+            .snapshot()
+            .unwrap()
+            .active
+            .auto_continue_prompt
+            .is_none()
+    );
+
+    // [1] this time arms one-shot without writing config.toml.
+    assert!(coordinator.notify_rate_limit("weekly limit", None).unwrap());
+    coordinator
+        .decide_auto_continue(sheeps_core::accounts::AutoContinueChoice::Once)
+        .unwrap();
+    assert!(coordinator.auto_continue_armed());
+    assert!(!config_path.exists());
+    // Subsequent limit hit in the same armed session does not re-prompt.
+    assert!(!coordinator.notify_rate_limit("5h limit", None).unwrap());
+
+    // Re-open or test [2] always: persists [limits] auto_continue = true.
+    let directory2 = tempfile::tempdir().unwrap();
+    let config_path2 = directory2.path().join("config.toml");
+    let mut store2 = Store::open(directory2.path().join("state.sqlite3")).unwrap();
+    let session2 = SessionId::from_ulid(Ulid::new());
+    seed_queued(&mut store2, session2, Timestamp::from_millis(1));
+    let state2 = Arc::new(Mutex::new(FakeState {
+        ready: true,
+        ..FakeState::default()
+    }));
+    let mut coordinator2 = open_mediating(directory2.path(), session2, state2, None, store2);
+    coordinator2.set_config_path(config_path2.clone());
+    assert!(coordinator2.notify_rate_limit("5h limit", None).unwrap());
+    coordinator2
+        .decide_auto_continue(sheeps_core::accounts::AutoContinueChoice::Always)
+        .unwrap();
+    assert!(coordinator2.auto_continue_armed());
+    assert!(
+        crate::config_store::auto_continue_enabled(Some(&config_path2)).unwrap(),
+        "always persists [limits] auto_continue = true"
+    );
+}
