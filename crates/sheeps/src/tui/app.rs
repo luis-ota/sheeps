@@ -633,18 +633,25 @@ impl App {
                         let copied = self
                             .last_buffer
                             .as_ref()
-                            .and_then(|buf| self.screen_selection.finish(buf));
-                        if let Some(text) = copied {
-                            let _ = crate::clipboard::copy(&text);
-                            let mut stdout = std::io::stdout();
-                            let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
-                            self.toast = Some("copied to clipboard".to_owned());
-                            self.needs_redraw = true;
-                        } else {
-                            self.screen_selection.clear();
-                            if had_drag {
+                            .and_then(|buf| self.screen_selection.finish_and_copy(buf));
+                        match copied {
+                            Some(Ok(_)) => {
+                                self.toast = Some("copied to clipboard".to_owned());
                                 self.needs_redraw = true;
                             }
+                            Some(Err(error)) => {
+                                self.toast = Some(error);
+                                self.needs_redraw = true;
+                            }
+                            None => {
+                                self.screen_selection.clear();
+                                if had_drag {
+                                    self.needs_redraw = true;
+                                }
+                            }
+                        }
+                        if had_drag {
+                            return;
                         }
                     }
                     _ => {}
@@ -2093,7 +2100,20 @@ mod tests {
             now,
         );
         assert!(!app.screen_selection.is_active());
-        assert_eq!(app.toast.as_deref(), Some("copied to clipboard"));
+        assert_eq!(
+            app.overlay,
+            Overlay::None,
+            "drag release must not fall through and activate a click target"
+        );
+        assert!(
+            app.toast.as_deref() == Some("copied to clipboard")
+                || app
+                    .toast
+                    .as_deref()
+                    .is_some_and(|msg| msg.starts_with("clipboard copy failed:")),
+            "unexpected toast: {:?}",
+            app.toast
+        );
     }
 
     #[test]

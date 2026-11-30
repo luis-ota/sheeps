@@ -1,10 +1,18 @@
 //! Reusable multi-line text editor with UTF-8 char indexing, soft wrapping,
 //! vertical scrolling, mouse click/drag selection, and keyboard editing.
 
-#![allow(dead_code)]
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Default maximum visible rows for an auto-growing chat composer before scrolling.
 pub(crate) const DEFAULT_MAX_VISIBLE_ROWS: usize = 5;
+
+/// Outcome of handling a key event in [`TextEditor::handle_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditOutcome {
+    Changed,
+    Moved,
+    Ignored,
+}
 
 /// A single wrapped visual line with char offsets `start..end` into [`TextEditor::text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,9 +94,9 @@ impl TextEditor {
     /// Adjusts `scroll_offset` so the cursor's visual row stays within the visible viewport.
     pub(crate) fn ensure_cursor_visible(&mut self, wrap_width: usize, visible_rows: usize) {
         let visible = visible_rows.max(1);
-        let total = self.visual_lines(wrap_width).len();
-        let max_scroll = total.saturating_sub(visible);
-        let (cursor_row, _) = self.cursor_visual_pos(wrap_width);
+        let lines = self.visual_lines(wrap_width);
+        let max_scroll = lines.len().saturating_sub(visible);
+        let (cursor_row, _) = cursor_visual_pos_in(&lines, self.cursor);
 
         if cursor_row < self.scroll_offset {
             self.scroll_offset = cursor_row;
@@ -114,45 +122,13 @@ impl TextEditor {
     /// Returns the cursor's absolute visual `(row, col)` coordinates for `wrap_width`.
     pub(crate) fn cursor_visual_pos(&self, wrap_width: usize) -> (usize, usize) {
         let lines = self.visual_lines(wrap_width);
-        for (row, line) in lines.iter().enumerate() {
-            let has_soft_next = lines
-                .get(row + 1)
-                .is_some_and(|next| next.start == line.end);
-
-            let matches = if has_soft_next {
-                self.cursor >= line.start && self.cursor < line.end
-            } else {
-                self.cursor >= line.start && self.cursor <= line.end
-            };
-            if matches {
-                return (row, self.cursor - line.start);
-            }
-        }
-
-        let last_row = lines.len().saturating_sub(1);
-        let last_col = lines.last().map_or(0, |line| line.end - line.start);
-        (last_row, last_col)
+        cursor_visual_pos_in(&lines, self.cursor)
     }
 
     /// Maps an absolute visual `(row, col)` position to the corresponding char index.
     pub(crate) fn offset_for_visual_pos(&self, row: usize, col: usize, wrap_width: usize) -> usize {
         let lines = self.visual_lines(wrap_width);
-        if lines.is_empty() {
-            return 0;
-        }
-        let target_row = row.min(lines.len() - 1);
-        let line = &lines[target_row];
-        let line_len = line.end - line.start;
-        let has_soft_next = lines
-            .get(target_row + 1)
-            .is_some_and(|next| next.start == line.end);
-
-        let max_col = if has_soft_next && line_len > 0 {
-            line_len - 1
-        } else {
-            line_len
-        };
-        line.start + col.min(max_col)
+        offset_for_visual_pos_in(&lines, row, col)
     }
 
     /// Places the cursor at a visible `(visible_row, visible_col)` inside the scrolled viewport.
@@ -187,11 +163,6 @@ impl TextEditor {
         }
     }
 
-    /// Clears the active selection without moving the cursor.
-    pub(crate) fn clear_selection(&mut self) {
-        self.anchor = None;
-    }
-
     /// Returns the normalized `(start, end)` char index range of the active selection.
     pub(crate) fn selected_range(&self) -> Option<(usize, usize)> {
         let anchor = self.anchor?;
@@ -203,6 +174,7 @@ impl TextEditor {
     }
 
     /// Returns the currently selected text, if any.
+    #[cfg(test)]
     pub(crate) fn selected_text(&self) -> Option<String> {
         let (start, end) = self.selected_range()?;
         let start_byte = byte_index_for_char(&self.text, start);
@@ -235,16 +207,17 @@ impl TextEditor {
         self.anchor = None;
     }
 
-    /// Inserts a string at the cursor, replacing any active selection and normalizing CRLF to LF.
+    /// Inserts a string at the cursor, replacing any active selection, normalizing CRLF to LF,
+    /// and stripping control characters other than `\n` and `\t`.
     pub(crate) fn insert_str(&mut self, s: &str) {
-        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
-        self.delete_selection();
-        if normalized.is_empty() {
+        let sanitized = sanitize_inserted_text(s);
+        if sanitized.is_empty() {
             return;
         }
+        self.delete_selection();
         let byte_idx = byte_index_for_char(&self.text, self.cursor);
-        self.text.insert_str(byte_idx, &normalized);
-        self.cursor += normalized.chars().count();
+        self.text.insert_str(byte_idx, &sanitized);
+        self.cursor += sanitized.chars().count();
         self.anchor = None;
     }
 
@@ -324,6 +297,12 @@ impl TextEditor {
         self.scroll_offset = 0;
     }
 
+    /// Places the cursor at `char_idx` (clamped to buffer length) and clears any selection.
+    pub(crate) fn set_cursor(&mut self, char_idx: usize) {
+        self.cursor = char_idx.min(self.char_len());
+        self.anchor = None;
+    }
+
     fn move_cursor_to(&mut self, target: usize, extend: bool) {
         let clamped = target.min(self.char_len());
         if extend {
@@ -383,11 +362,12 @@ impl TextEditor {
 
     /// Moves the cursor up one visual row for `wrap_width`, optionally extending the selection.
     pub(crate) fn move_up(&mut self, wrap_width: usize, extend: bool) {
-        let (row, col) = self.cursor_visual_pos(wrap_width);
+        let lines = self.visual_lines(wrap_width);
+        let (row, col) = cursor_visual_pos_in(&lines, self.cursor);
         if row == 0 {
             self.move_cursor_to(0, extend);
         } else {
-            let target = self.offset_for_visual_pos(row - 1, col, wrap_width);
+            let target = offset_for_visual_pos_in(&lines, row - 1, col);
             self.move_cursor_to(target, extend);
         }
     }
@@ -395,14 +375,160 @@ impl TextEditor {
     /// Moves the cursor down one visual row for `wrap_width`, optionally extending the selection.
     pub(crate) fn move_down(&mut self, wrap_width: usize, extend: bool) {
         let lines = self.visual_lines(wrap_width);
-        let (row, col) = self.cursor_visual_pos(wrap_width);
+        let (row, col) = cursor_visual_pos_in(&lines, self.cursor);
         if row + 1 >= lines.len() {
             self.move_cursor_to(self.char_len(), extend);
         } else {
-            let target = self.offset_for_visual_pos(row + 1, col, wrap_width);
+            let target = offset_for_visual_pos_in(&lines, row + 1, col);
             self.move_cursor_to(target, extend);
         }
     }
+
+    /// Applies a keyboard edit or navigation key to the editor.
+    pub(crate) fn handle_key(&mut self, key: KeyEvent, wrap_width: usize) -> EditOutcome {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if ctrl {
+            return match key.code {
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    self.select_all();
+                    EditOutcome::Moved
+                }
+                KeyCode::Char('u') | KeyCode::Char('U') => {
+                    if self.is_empty() {
+                        EditOutcome::Ignored
+                    } else {
+                        self.clear();
+                        EditOutcome::Changed
+                    }
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') | KeyCode::Backspace => {
+                    let before = self.text.len();
+                    self.delete_word_backward();
+                    if self.text.len() != before {
+                        EditOutcome::Changed
+                    } else {
+                        EditOutcome::Ignored
+                    }
+                }
+                KeyCode::Char('j') | KeyCode::Char('J') => {
+                    self.insert_newline();
+                    EditOutcome::Changed
+                }
+                KeyCode::Left => {
+                    self.move_home(shift);
+                    EditOutcome::Moved
+                }
+                KeyCode::Right => {
+                    self.move_end(shift);
+                    EditOutcome::Moved
+                }
+                _ => EditOutcome::Ignored,
+            };
+        }
+        match key.code {
+            KeyCode::Char(character) if !alt => {
+                self.insert_char(character);
+                EditOutcome::Changed
+            }
+            KeyCode::Enter => {
+                self.insert_newline();
+                EditOutcome::Changed
+            }
+            KeyCode::Backspace => {
+                let before = self.text.len();
+                self.backspace();
+                if self.text.len() != before {
+                    EditOutcome::Changed
+                } else {
+                    EditOutcome::Ignored
+                }
+            }
+            KeyCode::Delete => {
+                let before = self.text.len();
+                self.delete();
+                if self.text.len() != before {
+                    EditOutcome::Changed
+                } else {
+                    EditOutcome::Ignored
+                }
+            }
+            KeyCode::Left => {
+                self.move_left(shift);
+                EditOutcome::Moved
+            }
+            KeyCode::Right => {
+                self.move_right(shift);
+                EditOutcome::Moved
+            }
+            KeyCode::Up => {
+                self.move_up(wrap_width, shift);
+                EditOutcome::Moved
+            }
+            KeyCode::Down => {
+                self.move_down(wrap_width, shift);
+                EditOutcome::Moved
+            }
+            KeyCode::Home => {
+                self.move_home(shift);
+                EditOutcome::Moved
+            }
+            KeyCode::End => {
+                self.move_end(shift);
+                EditOutcome::Moved
+            }
+            _ => EditOutcome::Ignored,
+        }
+    }
+}
+
+fn sanitize_inserted_text(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&ch| ch == '\n' || ch == '\t' || !ch.is_control())
+        .collect()
+}
+
+fn cursor_visual_pos_in(lines: &[VisualLine], cursor: usize) -> (usize, usize) {
+    for (row, line) in lines.iter().enumerate() {
+        let has_soft_next = lines
+            .get(row + 1)
+            .is_some_and(|next| next.start == line.end);
+
+        let matches = if has_soft_next {
+            cursor >= line.start && cursor < line.end
+        } else {
+            cursor >= line.start && cursor <= line.end
+        };
+        if matches {
+            return (row, cursor - line.start);
+        }
+    }
+
+    let last_row = lines.len().saturating_sub(1);
+    let last_col = lines.last().map_or(0, |line| line.end - line.start);
+    (last_row, last_col)
+}
+
+fn offset_for_visual_pos_in(lines: &[VisualLine], row: usize, col: usize) -> usize {
+    if lines.is_empty() {
+        return 0;
+    }
+    let target_row = row.min(lines.len() - 1);
+    let line = &lines[target_row];
+    let line_len = line.end - line.start;
+    let has_soft_next = lines
+        .get(target_row + 1)
+        .is_some_and(|next| next.start == line.end);
+
+    let max_col = if has_soft_next && line_len > 0 {
+        line_len - 1
+    } else {
+        line_len
+    };
+    line.start + col.min(max_col)
 }
 
 fn push_wrapped_paragraph(
@@ -635,5 +761,54 @@ mod tests {
         assert_eq!(editor.text(), "hello ");
         editor.delete_word_backward();
         assert_eq!(editor.text(), "");
+    }
+
+    #[test]
+    fn insert_str_sanitizes_control_chars_while_keeping_newlines_and_tabs() {
+        let mut editor = TextEditor::new();
+        editor.insert_str("hi\x1b[31m\x00\x07\tthere\r\nnext\x7f!");
+        assert_eq!(editor.text(), "hi[31m\tthere\nnext!");
+    }
+
+    #[test]
+    fn set_cursor_clamps_and_clears_selection() {
+        let mut editor = TextEditor::new();
+        editor.set_text("ação");
+        editor.select_all();
+        assert!(editor.selected_range().is_some());
+
+        editor.set_cursor(2);
+        assert_eq!(editor.cursor_char_index(), 2);
+        assert_eq!(editor.selected_range(), None);
+
+        editor.set_cursor(99);
+        assert_eq!(editor.cursor_char_index(), 4);
+    }
+
+    #[test]
+    fn handle_key_covers_editing_and_navigation() {
+        let mut editor = TextEditor::new();
+        assert_eq!(
+            editor.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE), 20),
+            EditOutcome::Changed
+        );
+        assert_eq!(
+            editor.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE), 20),
+            EditOutcome::Changed
+        );
+        assert_eq!(
+            editor.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL), 20),
+            EditOutcome::Moved
+        );
+        assert_eq!(editor.cursor_char_index(), 0);
+        assert_eq!(
+            editor.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL), 20),
+            EditOutcome::Changed
+        );
+        assert!(editor.is_empty());
+        assert_eq!(
+            editor.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL), 20),
+            EditOutcome::Ignored
+        );
     }
 }
