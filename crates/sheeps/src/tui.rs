@@ -459,6 +459,78 @@ mod intro_runtime_tests {
             assert!(face.y >= area.y && face.bottom() <= area.bottom());
         }
     }
+
+    #[test]
+    fn intro_offscreen_sheep_clip_cleanly_without_sticking_to_edges() {
+        let palette = theme::Palette::new(theme::ColorLevel::NoColor);
+        let area = Rect::new(0, 0, 80, 24);
+
+        // At t = 0, all 4 sheep start outside the viewport, so the frame is blank.
+        let mut t0 = ratatui::buffer::Buffer::empty(area);
+        draw_intro_frame(&mut t0, area, Duration::ZERO, palette, false);
+        for y in 0..area.height {
+            for x in 0..area.width {
+                assert_eq!(t0[(x, y)].symbol(), " ", "unexpected glyph at ({x}, {y})");
+            }
+        }
+
+        // Completely off-screen rects return empty and stay bounded in `area`.
+        let left_off = intro_rect(area, -12, 8, 9, 6);
+        assert!(left_off.is_empty());
+        let right_off = intro_rect(area, 82, 8, 9, 6);
+        assert!(right_off.is_empty());
+
+        // Partial left-edge entry (x = -4) draws the right half of `[oooooo]` at x = 0..4.
+        let mut clipped_left = ratatui::buffer::Buffer::empty(area);
+        let face = sheep::SheepFace::new(palette, state::Accessory::None, false);
+        draw_intro_sheep(&mut clipped_left, area, -4, 8, 6, face);
+        let row: String = (0..5)
+            .map(|x| clipped_left[(x, 9)].symbol().to_owned())
+            .collect();
+        assert_eq!(row, "ooo] ");
+
+        // Partial right-edge entry (x = 76) draws the left half of `[oooooo]` at x = 76..80.
+        let mut clipped_right = ratatui::buffer::Buffer::empty(area);
+        let face = sheep::SheepFace::new(palette, state::Accessory::None, false);
+        draw_intro_sheep(&mut clipped_right, area, 76, 8, 6, face);
+        let row: String = (75..80)
+            .map(|x| clipped_right[(x, 9)].symbol().to_owned())
+            .collect();
+        assert_eq!(row, " [ooo");
+
+        // Tiny widths and heights 1..=5 never panic across the full timeline.
+        for width in 1..=5 {
+            for height in 1..=5 {
+                let tiny = Rect::new(0, 0, width, height);
+                for ms in [0, 500, 1_600, 2_750, 3_600] {
+                    let mut buf = ratatui::buffer::Buffer::empty(tiny);
+                    draw_intro_frame(&mut buf, tiny, Duration::from_millis(ms), palette, true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intro_title_stays_anchored_while_typing_and_vertically_centered() {
+        let palette = theme::Palette::new(theme::ColorLevel::NoColor);
+        for (width, height) in [(80_u16, 24_u16), (120, 36)] {
+            let area = Rect::new(0, 0, width, height);
+            let baseline = intro_baseline(area);
+            assert_eq!(baseline, (height - 8) / 2);
+            let title_y = baseline + 5;
+            let expected_x = width / 2 - 3;
+
+            for ms in [2_750_u64, 2_950, 3_150, 3_350, 3_600] {
+                let mut buf = ratatui::buffer::Buffer::empty(area);
+                draw_intro_frame(&mut buf, area, Duration::from_millis(ms), palette, true);
+                assert_eq!(
+                    buf[(expected_x, title_y)].symbol(),
+                    "s",
+                    "title shifted at {ms}ms for {width}x{height}"
+                );
+            }
+        }
+    }
 }
 
 pub(crate) fn play_intro<B: Backend>(
@@ -501,8 +573,7 @@ fn intro_baseline(area: ratatui::layout::Rect) -> u16 {
         return area.y;
     }
     area.y
-        .saturating_add(area.height / 2)
-        .saturating_sub(3)
+        .saturating_add(area.height.saturating_sub(8) / 2)
         .clamp(area.y, area.bottom().saturating_sub(1))
 }
 
@@ -513,16 +584,48 @@ fn intro_rect(
     width: u16,
     height: u16,
 ) -> ratatui::layout::Rect {
-    if area.is_empty() || width == 0 || height == 0 {
-        return ratatui::layout::Rect::default();
+    if area.is_empty() || width == 0 || height == 0 || y < area.y || y >= area.bottom() {
+        return ratatui::layout::Rect::new(area.x, area.y, 0, 0);
     }
-    let width = width.min(area.width);
-    let x_max = area.right().saturating_sub(width);
-    let x = (x.max(area.x as i32) as u16).min(x_max);
-    if y < area.y || y >= area.bottom() {
-        return ratatui::layout::Rect::default();
+    let vis_left = x.max(area.x as i32);
+    let vis_right = x.saturating_add(i32::from(width)).min(area.right() as i32);
+    if vis_right <= vis_left {
+        return ratatui::layout::Rect::new(area.x, area.y, 0, 0);
     }
-    ratatui::layout::Rect::new(x, y, width, height.min(area.bottom() - y))
+    ratatui::layout::Rect::new(
+        vis_left as u16,
+        y,
+        (vis_right - vis_left) as u16,
+        height.min(area.bottom() - y),
+    )
+}
+
+fn draw_intro_sheep(
+    buf: &mut ratatui::buffer::Buffer,
+    area: ratatui::layout::Rect,
+    x: i32,
+    y: u16,
+    height: u16,
+    face: sheep::SheepFace,
+) {
+    use ratatui::widgets::Widget;
+    let visible = intro_rect(area, x, y, 9, height);
+    if visible.is_empty() {
+        return;
+    }
+    let mut scratch =
+        ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 9, visible.height));
+    face.render(scratch.area, &mut scratch);
+    let col_offset = (visible.x as i32 - x) as u16;
+    let empty = ratatui::buffer::Cell::default();
+    for dy in 0..visible.height {
+        for dx in 0..visible.width {
+            let cell = &scratch[(col_offset + dx, dy)];
+            if cell != &empty {
+                buf[(visible.x + dx, visible.y + dy)] = cell.clone();
+            }
+        }
+    }
 }
 
 fn draw_intro_text(
@@ -549,7 +652,6 @@ fn draw_intro_frame(
     palette: theme::Palette,
     unicode: bool,
 ) {
-    use ratatui::widgets::Widget;
     if area.is_empty() {
         return;
     }
@@ -569,11 +671,18 @@ fn draw_intro_frame(
     ];
     for (i, accessory) in accessories.iter().enumerate() {
         if t < 2.9 {
-            let x = animation::intro_position(t, i, area.x as f32, area.right() as f32) as i32;
-            let face_area = intro_rect(area, x, baseline.saturating_sub(1).max(area.y), 9, 6);
-            sheep::SheepFace::new(palette, *accessory, unicode)
-                .pose(animation::intro_pose(t, i))
-                .render(face_area, buf);
+            let x =
+                animation::intro_position(t, i, area.x as f32, area.right() as f32).round() as i32;
+            let face = sheep::SheepFace::new(palette, *accessory, unicode)
+                .pose(animation::intro_pose(t, i));
+            draw_intro_sheep(
+                buf,
+                area,
+                x,
+                baseline.saturating_sub(1).max(area.y),
+                6,
+                face,
+            );
         }
     }
     if t >= 2.6 {
@@ -582,7 +691,7 @@ fn draw_intro_frame(
         let shown = reveal.min(title.len());
         let cursor = shown == title.len() && (t * 3.0) as u8 % 2 == 0;
         let label = format!("{}{}", &title[..shown], if cursor { "_" } else { "" });
-        let title_x = center.saturating_sub((label.len() / 2) as u16).max(area.x);
+        let title_x = center.saturating_sub((title.len() / 2) as u16).max(area.x);
         draw_intro_text(
             buf,
             area,

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::state::BotStatus;
 
 pub(crate) fn intro_position(seconds: f32, index: usize, left: f32, right: f32) -> f32 {
-    let lane = index as f32 - 1.0;
+    let lane = index as f32 - 1.5;
     let target = (left + right) * 0.5 + lane * 10.0 - 4.0;
     let from = if index % 2 == 0 {
         left - 12.0
@@ -48,6 +48,25 @@ mod intro_motion_tests {
         assert_eq!(pose, intro_pose(2.5, 1));
         assert!(pose.hop == 1 && pose.blink);
         assert!(intro_position(0.0, 0, 0.0, 80.0) < 0.0);
+    }
+
+    #[test]
+    fn intro_flock_of_four_is_symmetrically_centered() {
+        for (left, right) in [(0.0_f32, 80.0_f32), (0.0, 120.0), (10.0, 90.0)] {
+            let xs: Vec<f32> = (0..4)
+                .map(|i| intro_position(2.0, i, left, right))
+                .collect();
+            let flock_left = xs[0];
+            let flock_right = xs[3] + 8.0;
+            let mid = (left + right) * 0.5;
+            assert!(
+                ((flock_left + flock_right) * 0.5 - mid).abs() < 1e-4,
+                "flock [{flock_left}, {flock_right}] is not centered at {mid}"
+            );
+            for pair in xs.windows(2) {
+                assert!(((pair[1] - pair[0]) - 10.0).abs() < 1e-4);
+            }
+        }
     }
 }
 
