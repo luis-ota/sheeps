@@ -21,9 +21,9 @@ pub(super) fn change_account_state(
     transition: AccountTransition,
 ) -> Result<AccountRecord, AccountCliError> {
     let context = AppContext::default();
-    let current = context.open_store()?.account(account_id)?;
-    context
-        .open_store()?
+    let mut store = context.open_store()?;
+    let current = store.account(account_id)?;
+    store
         .set_account_state(sheeps_store::SetAccountState {
             account_id: account_id.to_owned(),
             expected_generation: current.generation,
@@ -102,8 +102,9 @@ pub(super) fn change_wait_state(
     json: bool,
 ) -> Result<(), AccountCliError> {
     let context = AppContext::default();
-    let current = context.open_store()?.wait_ticket(ticket_id)?;
-    let ticket = context.open_store()?.change_wait_state(ChangeWaitState {
+    let mut store = context.open_store()?;
+    let current = store.wait_ticket(ticket_id)?;
+    let ticket = store.change_wait_state(ChangeWaitState {
         ticket_id: ticket_id.to_owned(),
         expected_generation: current.generation,
         state,
@@ -122,6 +123,20 @@ pub(super) fn set_wait_auto_continue(
     choice: AutoContinueChoice,
     json: bool,
 ) -> Result<(), AccountCliError> {
+    let ticket_once = matches!(
+        choice,
+        AutoContinueChoice::Once | AutoContinueChoice::Always
+    );
+    let context = AppContext::default();
+    let mut store = context.open_store()?;
+    let current = store.wait_ticket(ticket_id)?;
+    let ticket = store.set_wait_auto_continue(SetWaitAutoContinue {
+        ticket_id: ticket_id.to_owned(),
+        expected_generation: current.generation,
+        auto_continue_once: ticket_once,
+        actor: actor(),
+        now_ms: now_ms(),
+    })?;
     let config_path = config_store::config_file();
     let config_auto_continue = match choice {
         AutoContinueChoice::Always => {
@@ -135,21 +150,6 @@ pub(super) fn set_wait_auto_continue(
                 .map_err(|error| AccountCliError::new(3, error))?
         }
     };
-    let ticket_once = matches!(
-        choice,
-        AutoContinueChoice::Once | AutoContinueChoice::Always
-    );
-    let context = AppContext::default();
-    let current = context.open_store()?.wait_ticket(ticket_id)?;
-    let ticket = context
-        .open_store()?
-        .set_wait_auto_continue(SetWaitAutoContinue {
-            ticket_id: ticket_id.to_owned(),
-            expected_generation: current.generation,
-            auto_continue_once: ticket_once,
-            actor: actor(),
-            now_ms: now_ms(),
-        })?;
     emit(
         json || !std::io::stdout().is_terminal(),
         || {

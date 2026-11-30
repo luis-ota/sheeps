@@ -682,32 +682,12 @@ impl ChatCoordinator {
     pub fn decide_auto_continue(&mut self, choice: AutoContinueChoice) -> Result<(), String> {
         let prompt = self
             .pending_auto_continue
-            .take()
+            .clone()
             .ok_or_else(|| "no auto-continue prompt is pending".to_owned())?;
-        let ticket_once = match choice {
-            AutoContinueChoice::Once => {
-                self.auto_continue_once_sessions.insert(prompt.session);
-                self.notice = Some("auto-continue armed for this time".to_owned());
-                self.system_message(
-                    "auto-continue armed for this time (config.toml unchanged)",
-                    None,
-                )?;
-                true
-            }
-            AutoContinueChoice::Always => {
-                crate::config_store::set_auto_continue(self.config_path.as_deref(), true)?;
-                self.auto_continue_once_sessions.insert(prompt.session);
-                self.notice = Some("auto-continue enabled always in config.toml".to_owned());
-                self.system_message("auto-continue enabled always in config.toml", None)?;
-                true
-            }
-            AutoContinueChoice::Manual => {
-                self.auto_continue_once_sessions.remove(&prompt.session);
-                self.notice = Some("keeping manual resume".to_owned());
-                self.system_message("keeping manual resume", None)?;
-                false
-            }
-        };
+        let ticket_once = matches!(
+            choice,
+            AutoContinueChoice::Once | AutoContinueChoice::Always
+        );
         if let Some(ticket_id) = prompt.ticket_id {
             let current = self
                 .store
@@ -729,6 +709,31 @@ impl ChatCoordinator {
                 })
                 .map_err(|error| format!("wait auto-continue: {error}"))?;
         }
+        if matches!(choice, AutoContinueChoice::Always) {
+            crate::config_store::set_auto_continue(self.config_path.as_deref(), true)?;
+        }
+        let (notice, system_text) = match choice {
+            AutoContinueChoice::Once => (
+                "auto-continue armed for this time",
+                "auto-continue armed for this time (config.toml unchanged)",
+            ),
+            AutoContinueChoice::Always => (
+                "auto-continue enabled always in config.toml",
+                "auto-continue enabled always in config.toml",
+            ),
+            AutoContinueChoice::Manual => ("keeping manual resume", "keeping manual resume"),
+        };
+        self.system_message(system_text, None)?;
+        match choice {
+            AutoContinueChoice::Once | AutoContinueChoice::Always => {
+                self.auto_continue_once_sessions.insert(prompt.session);
+            }
+            AutoContinueChoice::Manual => {
+                self.auto_continue_once_sessions.remove(&prompt.session);
+            }
+        }
+        self.notice = Some(notice.to_owned());
+        self.pending_auto_continue = None;
         Ok(())
     }
 
@@ -774,6 +779,8 @@ impl ChatCoordinator {
     }
 }
 
+#[cfg(test)]
+mod auto_continue_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]

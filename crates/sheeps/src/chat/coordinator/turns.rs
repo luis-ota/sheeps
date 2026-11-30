@@ -117,7 +117,7 @@ impl ChatCoordinator {
             TurnOutcome::Unknown => "turn outcome unknown; the adapter did not confirm completion",
         };
         if outcome == TurnOutcome::Failed
-            && let Ok(page) = self.store.chat_timeline(self.session, 0, 20)
+            && let Ok(page) = self.store.chat_timeline_latest(self.session, 20)
             && let Some(last_text) = page
                 .messages
                 .iter()
