@@ -38,6 +38,7 @@ drawn=0
 stop=0
 sleeper=
 cols=0
+init_cols=${COLUMNS:-}
 
 # stop_anim ends the animation, if running, and waits until it has cleared its
 # area, so whatever is printed next starts at the top of that area.
@@ -75,7 +76,7 @@ animation_allowed() {
   if [ -n "${NO_COLOR+x}" ] || [ -n "${CI+x}" ] || [ -n "${SHEEPS_NO_ANIMATION+x}" ]; then
     return 1
   fi
-  cols=${COLUMNS:-}
+  cols=${init_cols:-${COLUMNS:-}}
   case $cols in '' | *[!0-9]*) cols=$({ stty size < /dev/tty; } 2>/dev/null | awk '{ print $2 }') ;; esac
   case $cols in '' | *[!0-9]*) cols=0 ;; esac
   [ "$cols" -gt 0 ] || cols=80
@@ -235,7 +236,7 @@ progress_row() {
       eta_text='eta unknown'
     fi
   else
-    bar_slide $((frame % (BAR_W - 4)))
+    bar_slide $((frame % (BAR_W - 3)))
     if [ "$downloading" -eq 1 ]; then
       fmt_bytes "$bytes"
       info="$FMT so far"

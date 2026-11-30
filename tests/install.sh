@@ -37,7 +37,7 @@ cp "$root/install.sh" "$inst/install.sh"
 # quotes are deliberate: $$, $1 and $2 must expand inside the wrapper.
 wrap=$work/wrap.sh
 # shellcheck disable=SC2016
-printf '%s\n' '#!/bin/sh' 'echo $$ > "$1"' 'ps -o sid= -p $$ | tr -d " " > "$2"' 'shift 2' 'exec sh "$@"' > "$wrap"
+printf '%s\n' '#!/bin/sh' 'c=${COLUMNS:-}' 'echo $$ > "$1"' 'ps -o sid= -p $$ | tr -d " " > "$2"' 'shift 2' 'if [ -n "$c" ]; then COLUMNS=$c; export COLUMNS; fi' 'exec sh "$@"' > "$wrap"
 
 # A sleep that refuses fractional seconds, to exercise the whole-second fallback.
 mkdir -p "$work/sleepint"
