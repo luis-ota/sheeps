@@ -838,21 +838,24 @@ mod tests {
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
         let killed: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let killed_ref = Arc::clone(&killed);
-        let result = rt.block_on(tokio::time::timeout(
-            Duration::from_secs(2),
-            shutdown_with(
-                move || async move { Ok(vec![live1, live2]) },
-                move |terminal| {
-                    let barrier = Arc::clone(&barrier);
-                    let killed_ref = Arc::clone(&killed_ref);
-                    async move {
-                        barrier.wait().await;
-                        lock(&killed_ref).push(terminal.as_display());
-                        Ok(())
-                    }
-                },
-            ),
-        ));
+        let result = rt.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                shutdown_with(
+                    move || async move { Ok(vec![live1, live2]) },
+                    move |terminal| {
+                        let barrier = Arc::clone(&barrier);
+                        let killed_ref = Arc::clone(&killed_ref);
+                        async move {
+                            barrier.wait().await;
+                            lock(&killed_ref).push(terminal.as_display());
+                            Ok(())
+                        }
+                    },
+                ),
+            )
+            .await
+        });
         assert!(
             result.expect("concurrent kills must not deadlock").is_ok(),
             "all concurrent kills should succeed"
