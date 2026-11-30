@@ -21,12 +21,21 @@ use super::{ActionPolicy, ActionRule, ChatCoordinator, ChatOptions};
 
 #[derive(Debug, Default)]
 pub(super) struct FakeState {
-    pub(super) ready: bool,
+    ready: bool,
     spawned: u32,
     sent: u32,
     action_polls: u32,
     actions: Vec<RequestedAction>,
     preserve_action_provenance: bool,
+}
+
+impl FakeState {
+    pub(super) fn ready() -> Self {
+        Self {
+            ready: true,
+            ..Self::default()
+        }
+    }
 }
 
 struct FakeAdapter {
@@ -653,10 +662,7 @@ fn latest_confirmation_after_more_than_two_hundred_events_blocks_policy_rollback
     let session = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store, session, Timestamp::from_millis(1));
     let first_policy = mediation_policy();
-    let state = Arc::new(Mutex::new(FakeState {
-        ready: true,
-        ..FakeState::default()
-    }));
+    let state = Arc::new(Mutex::new(FakeState::ready()));
     let mut coordinator = open_mediating(
         directory.path(),
         session,
@@ -688,10 +694,7 @@ fn latest_confirmation_after_more_than_two_hundred_events_blocks_policy_rollback
     newer_policy.version = "policy-mediation-2".into();
     drop(coordinator);
 
-    let replacement_state = Arc::new(Mutex::new(FakeState {
-        ready: true,
-        ..FakeState::default()
-    }));
+    let replacement_state = Arc::new(Mutex::new(FakeState::ready()));
     let mut replacement_coordinator = open_mediating(
         directory.path(),
         session,

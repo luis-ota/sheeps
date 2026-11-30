@@ -11,6 +11,10 @@ use ulid::Ulid;
 use super::detect_rate_limit_label;
 use super::tests::{FakeState, open_mediating, seed_queued};
 
+fn ready_state() -> Arc<Mutex<FakeState>> {
+    Arc::new(Mutex::new(FakeState::ready()))
+}
+
 #[test]
 fn detect_rate_limit_recognizes_5h_weekly_and_tool_limits() {
     assert_eq!(
@@ -35,10 +39,7 @@ fn chat_auto_continue_prompt_supports_once_always_and_manual() {
     let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
     let session = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store, session, Timestamp::from_millis(1));
-    let state = Arc::new(Mutex::new(FakeState {
-        ready: true,
-        ..FakeState::default()
-    }));
+    let state = ready_state();
     let mut coordinator = open_mediating(directory.path(), session, state, None, store);
     coordinator.set_config_path(config_path.clone());
 
@@ -89,10 +90,7 @@ fn chat_auto_continue_prompt_supports_once_always_and_manual() {
     let mut store2 = Store::open(directory2.path().join("state.sqlite3")).unwrap();
     let session2 = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store2, session2, Timestamp::from_millis(1));
-    let state2 = Arc::new(Mutex::new(FakeState {
-        ready: true,
-        ..FakeState::default()
-    }));
+    let state2 = ready_state();
     let mut coordinator2 = open_mediating(directory2.path(), session2, state2, None, store2);
     coordinator2.set_config_path(config_path2.clone());
     assert!(coordinator2.notify_rate_limit("5h limit", None).unwrap());
@@ -113,10 +111,7 @@ fn decide_auto_continue_keeps_pending_prompt_intact_on_error() {
     let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
     let session = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store, session, Timestamp::from_millis(1));
-    let state = Arc::new(Mutex::new(FakeState {
-        ready: true,
-        ..FakeState::default()
-    }));
+    let state = ready_state();
     let mut coordinator = open_mediating(directory.path(), session, state, None, store);
     coordinator.set_config_path(config_path.clone());
 
@@ -151,10 +146,7 @@ fn failed_turn_detects_rate_limit_in_latest_messages_past_twenty() {
     let mut store = Store::open(directory.path().join("state.sqlite3")).unwrap();
     let session = SessionId::from_ulid(Ulid::new());
     seed_queued(&mut store, session, Timestamp::from_millis(1));
-    let state = Arc::new(Mutex::new(FakeState {
-        ready: true,
-        ..FakeState::default()
-    }));
+    let state = ready_state();
     let mut coordinator = open_mediating(directory.path(), session, state, None, store);
     coordinator.set_config_path(config_path);
     coordinator.tick().unwrap();
