@@ -18,7 +18,7 @@ use super::coordinator::{ChatCoordinator, SubmitResult};
 use super::keys::{ComposerAction, Mode, UiAction, edit_editor, handle_ctrl_c, map_key};
 use super::render::{ChatLayout, UiState, draw_with_layout};
 use crate::clipboard::ScreenSelection;
-use crate::text_editor::{DEFAULT_MAX_VISIBLE_ROWS, TextEditor};
+use crate::text_editor::{DEFAULT_MAX_VISIBLE_ROWS, EditOutcome, TextEditor};
 use crate::tui::TerminalGuard;
 
 pub struct App {
@@ -54,11 +54,7 @@ impl App {
         let mut composer = TextEditor::new();
         if let Ok(Some(draft)) = coordinator.draft() {
             composer.set_text(&draft.body);
-            let len = composer.text().chars().count();
-            let target = draft.cursor.min(len);
-            for _ in target..len {
-                composer.move_left(false);
-            }
+            composer.set_cursor(draft.cursor);
         }
         let mut app = Self {
             coordinator,
@@ -254,10 +250,10 @@ impl App {
             self.set_notice("nothing to copy");
             return;
         }
-        let _ = crate::clipboard::copy(&text);
-        let mut stdout = io::stdout();
-        let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
-        self.set_notice(format!("copied {} bytes", text.len()));
+        match crate::clipboard::copy(&text) {
+            Ok(()) => self.set_notice(format!("copied {} bytes", text.len())),
+            Err(error) => self.set_notice(error),
+        }
     }
 
     fn paste_from_clipboard(&mut self) {
@@ -330,16 +326,20 @@ impl App {
                 let copied = self
                     .last_buffer
                     .as_ref()
-                    .and_then(|buf| self.screen_selection.finish(buf));
-                if let Some(text) = copied {
-                    let _ = crate::clipboard::copy(&text);
-                    let mut stdout = io::stdout();
-                    let _ = crate::clipboard::emit_osc52(&mut stdout, &text);
-                    self.set_notice("copied to clipboard");
-                    Some(text)
-                } else {
-                    self.screen_selection.clear();
-                    None
+                    .and_then(|buf| self.screen_selection.finish_and_copy(buf));
+                match copied {
+                    Some(Ok(text)) => {
+                        self.set_notice("copied to clipboard");
+                        Some(text)
+                    }
+                    Some(Err(error)) => {
+                        self.set_notice(error);
+                        None
+                    }
+                    None => {
+                        self.screen_selection.clear();
+                        None
+                    }
                 }
             }
             MouseEventKind::ScrollUp => {
@@ -560,7 +560,17 @@ impl App {
                             self.mode = Mode::Composer;
                             self.refresh();
                         }
-                        Err(error) => self.set_notice(error),
+                        Err(error) => {
+                            self.refresh();
+                            if self
+                                .snapshot
+                                .as_ref()
+                                .is_none_or(|s| s.active.auto_continue_prompt.is_none())
+                            {
+                                self.mode = Mode::Composer;
+                            }
+                            self.set_notice(error);
+                        }
                     }
                 }
                 return;
@@ -577,14 +587,6 @@ impl App {
                 self.draft_dirty = true;
             }
             UiAction::Paste => self.paste_from_clipboard(),
-            UiAction::Interrupt => {
-                if handle_ctrl_c(&mut self.composer) {
-                    self.draft_dirty = true;
-                    self.set_notice("cleared");
-                } else {
-                    self.quit = true;
-                }
-            }
             UiAction::Cancel => {
                 let now = Instant::now();
                 if self
@@ -616,24 +618,15 @@ impl App {
             | UiAction::AutoContinueAlways
             | UiAction::AutoContinueManual => {}
             UiAction::CloseOverlay | UiAction::Ignore => {
-                let editing = matches!(
-                    key.code,
-                    KeyCode::Char(_)
-                        | KeyCode::Backspace
-                        | KeyCode::Delete
-                        | KeyCode::Left
-                        | KeyCode::Right
-                        | KeyCode::Up
-                        | KeyCode::Down
-                        | KeyCode::Home
-                        | KeyCode::End
-                );
-                if editing {
-                    let changed = edit_editor(key, &mut self.composer, wrap_width);
-                    self.ensure_composer_visible();
-                    if changed {
+                match self.composer.handle_key(key, wrap_width) {
+                    EditOutcome::Changed => {
+                        self.ensure_composer_visible();
                         self.draft_dirty = true;
                     }
+                    EditOutcome::Moved => {
+                        self.ensure_composer_visible();
+                    }
+                    EditOutcome::Ignored => {}
                 }
             }
         }
