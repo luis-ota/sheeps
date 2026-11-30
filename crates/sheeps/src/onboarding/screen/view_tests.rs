@@ -351,6 +351,38 @@ fn wide_terminal_centers_shell_and_renders_stepper() {
 }
 
 #[test]
+fn sheep_face_never_overwrites_card_borders_or_summary_copy() {
+    let cli = test_screen(Stage::CliSelect);
+    let (cli_text, _) = render_size(&cli, 80, 24);
+    let cli_lines: Vec<&str> = cli_text.lines().collect();
+    let companion_bottom = cli_lines
+        .iter()
+        .position(|line| line.contains('╰') && line.contains('╯'))
+        .expect("companion bottom border");
+    assert!(
+        !cli_lines[companion_bottom].contains('█') && !cli_lines[companion_bottom].contains('▀'),
+        "bento overwrote companion bottom border: {:?}",
+        cli_lines[companion_bottom]
+    );
+
+    let done = test_screen(Stage::Done);
+    let (done_text, _) = render_size(&done, 80, 24);
+    let done_lines: Vec<&str> = done_text.lines().collect();
+    let chin_row = done_lines
+        .iter()
+        .position(|line| line.contains("▀██▄▄██▀"))
+        .expect("done bento chin");
+    let summary_row = done_lines
+        .iter()
+        .position(|line| line.contains("workspace sheeps"))
+        .expect("done summary");
+    assert!(
+        summary_row > chin_row,
+        "done summary (row {summary_row}) overlapped bento chin (row {chin_row})"
+    );
+}
+
+#[test]
 fn overlays_have_side_borders_and_block_background_hits() {
     let mut screen = test_screen(Stage::Brain);
     screen.explain_brain();

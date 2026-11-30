@@ -335,7 +335,7 @@ fn bento_companion(
     }
     let card_x = body.x + 2;
     let card_y = body.y;
-    let card_h = 5;
+    let card_h = 6;
     canvas.rounded_box(
         Rect::new(card_x, card_y, inner_w, card_h),
         None,
@@ -356,23 +356,23 @@ fn bento_companion(
     if text_w > 0 {
         canvas.put_clipped(
             text_x,
-            card_y + 1,
+            card_y + 2,
             text_w,
             "bento",
             panel_warn_bold(palette),
         );
         if text_w > 8 {
-            canvas.put(text_x + 6, card_y + 1, "·", panel_muted(palette));
+            canvas.put(text_x + 6, card_y + 2, "·", panel_muted(palette));
             canvas.put_clipped(
                 text_x + 8,
-                card_y + 1,
+                card_y + 2,
                 text_w.saturating_sub(8),
                 phase_badge,
                 panel_accent(palette),
             );
         }
-        canvas.put_clipped(text_x, card_y + 2, text_w, speech, panel_bold(palette));
-        canvas.put_clipped(text_x, card_y + 3, text_w, subtext, panel_muted(palette));
+        canvas.put_clipped(text_x, card_y + 3, text_w, speech, panel_bold(palette));
+        canvas.put_clipped(text_x, card_y + 4, text_w, subtext, panel_muted(palette));
     }
     card_y + card_h + 1
 }
@@ -1015,7 +1015,7 @@ fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
 fn done_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<HitArea>) {
     let palette = canvas.palette;
     let card_w = body.width.saturating_sub(4).min(76);
-    let card_h = 12.min(body.height);
+    let card_h = 13.min(body.height);
     if card_w < 24 || card_h < 6 {
         canvas.put_clipped(
             body.x + 2,
@@ -1051,7 +1051,7 @@ fn done_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut 
     let text_w = (card_x + card_w - 2).saturating_sub(text_x);
     canvas.put_clipped(
         text_x,
-        card_y + 2,
+        card_y + 3,
         text_w,
         "done. your flock is configured and ready.",
         panel_accent_bold(palette),
@@ -1064,7 +1064,7 @@ fn done_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut 
         .find(|m| m.text.starts_with("done."))
         .map(|m| m.text.as_str())
         .unwrap_or("done.");
-    let mut row = card_y + 4;
+    let mut row = card_y + 6;
     let wrap_w = card_w.saturating_sub(6).max(16) as usize;
     let max_row = card_y + card_h - 3;
     for raw in summary_text.split('\n') {
@@ -1098,7 +1098,7 @@ fn done_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut 
 fn failed_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<HitArea>) {
     let palette = canvas.palette;
     let card_w = body.width.saturating_sub(4).min(76);
-    let card_h = 11.min(body.height);
+    let card_h = 12.min(body.height);
     if card_w < 24 || card_h < 6 {
         canvas.put_clipped(
             body.x + 2,
@@ -1143,7 +1143,7 @@ fn failed_screen(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mu
         .problem
         .as_deref()
         .unwrap_or("something went wrong while saving the team.");
-    let mut row = card_y + 4;
+    let mut row = card_y + 6;
     let wrap_w = card_w.saturating_sub(6).max(16) as usize;
     let max_row = card_y + card_h - 3;
     for line in wrap(detail, wrap_w) {
@@ -1215,7 +1215,7 @@ fn chat(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect, hits: &mut Vec<Hit
 
     // Show the live animated bento companion banner above the timeline whenever
     // there is enough room for at least 2 timeline rows.
-    let top = if timeline_bottom.saturating_sub(body.y) >= 8 && body.width >= 40 {
+    let top = if timeline_bottom.saturating_sub(body.y) >= 9 && body.width >= 40 {
         let (phase, speech, subtext) = chat_phase_copy(screen);
         bento_companion(canvas, screen, body, phase, speech, subtext)
     } else {
