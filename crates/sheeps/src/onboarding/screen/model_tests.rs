@@ -492,3 +492,76 @@ fn unchecked_login_alone_is_offered_but_never_preselected_as_verified() {
         sheeps_core::onboarding::DetectionState::WaitingInput
     );
 }
+
+#[test]
+fn picker_search_resets_selection_when_query_narrows_list() {
+    let mut screen = test_screen(Stage::Brain);
+    let mut models = EngineModels::new("opencode");
+    models.configure(Some("alpha/model".to_owned()));
+    models.add_model("beta/model");
+    models.add_model("gamma/model");
+    screen.catalogs.insert("opencode".to_owned(), models);
+    screen.handle_key(key(KeyCode::Char('2')));
+    screen.handle_key(key(KeyCode::Down));
+    screen.handle_key(key(KeyCode::Down));
+    assert_eq!(screen.picker.as_ref().unwrap().selected, 2);
+    for ch in "gamma".chars() {
+        screen.handle_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(screen.picker.as_ref().unwrap().selected, 0);
+    screen.handle_key(key(KeyCode::Enter));
+    assert!(screen.picker.is_none());
+    assert_eq!(screen.plan.medium.as_deref(), Some("gamma/model"));
+}
+
+#[test]
+fn timeline_page_up_scrolls_up_and_page_down_scrolls_down() {
+    let mut screen = test_screen(Stage::Proposal);
+    assert_eq!(screen.timeline_scroll, 0);
+    screen.handle_key(key(KeyCode::PageUp));
+    assert_eq!(screen.timeline_scroll, 5);
+    screen.handle_key(key(KeyCode::PageDown));
+    assert_eq!(screen.timeline_scroll, 0);
+}
+
+#[test]
+fn ask_sheep_brain_and_channel_focus_suggested_values() {
+    let mut screen = test_screen(Stage::Proposal);
+    assert_eq!(screen.cli_ids, vec!["claude", "opencode"]);
+    screen.sheep_question = 0;
+    if let Some(proposal) = screen.ctx.draft.proposal.as_mut() {
+        proposal.sheep[0].cli = "opencode".to_owned();
+        proposal.sheep[0].channel = "reviews".to_owned();
+    }
+    screen.ask_sheep_brain();
+    assert_eq!(screen.sheep_focus, 1);
+    screen.ask_sheep_channel();
+    assert_eq!(screen.sheep_focus, 1);
+}
+
+#[test]
+fn explain_cli_omits_trailing_separator_when_no_positive_signals() {
+    let mut screen = test_screen(Stage::CliSelect);
+    let mut agy = EngineEvidence::new("agy");
+    agy.login_unchecked = true;
+    screen.report = assess(&[agy], now(), 0);
+    screen.cli_ids = selectable_ids(&screen.report);
+    screen.explain_cli();
+    let detail = screen.detail.as_ref().expect("detail");
+    assert!(
+        detail.lines.iter().any(|line| line == "agy · score 0"),
+        "{:?}",
+        detail.lines
+    );
+}
+
+#[test]
+fn confirm_cli_reconciles_stale_fallback() {
+    let mut screen = test_screen(Stage::CliSelect);
+    screen.engine = Some("opencode".to_owned());
+    screen.fallback = Some("claude".to_owned());
+    screen.cli_ids = vec!["opencode".to_owned()];
+    screen.cli_selected = 0;
+    screen.confirm_cli();
+    assert_eq!(screen.fallback, None);
+}

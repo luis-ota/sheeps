@@ -199,10 +199,6 @@ pub(crate) struct TextInput {
 }
 
 impl TextInput {
-    pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty()
-    }
-
     pub fn take(&mut self) -> String {
         let value = self.text.trim().to_owned();
         self.text.clear();
@@ -269,6 +265,11 @@ impl TextInput {
 
     pub fn end(&mut self) {
         self.cursor = self.text.len();
+    }
+
+    pub fn cursor_char_index(&self) -> usize {
+        let clamped = self.cursor.min(self.text.len());
+        self.text[..clamped].chars().count()
     }
 }
 

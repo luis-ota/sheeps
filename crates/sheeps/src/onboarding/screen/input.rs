@@ -91,8 +91,8 @@ impl Screen {
                     self.picker = Some(Picker::new(PickerKind::SheepChannel(self.sheep_question)));
                     self.needs_redraw = true;
                 }
-                KeyCode::PageUp => self.scroll_timeline(-5),
-                KeyCode::PageDown => self.scroll_timeline(5),
+                KeyCode::PageUp => self.scroll_timeline(5),
+                KeyCode::PageDown => self.scroll_timeline(-5),
                 KeyCode::Esc => self.defer(),
                 _ => {}
             },
@@ -122,8 +122,8 @@ impl Screen {
                 KeyCode::Char('a') => self.confirm_create(),
                 KeyCode::Char('d') => self.deny_confirmation(),
                 KeyCode::Enter => self.proposal_detail(),
-                KeyCode::PageUp => self.scroll_timeline(-5),
-                KeyCode::PageDown => self.scroll_timeline(5),
+                KeyCode::PageUp => self.scroll_timeline(5),
+                KeyCode::PageDown => self.scroll_timeline(-5),
                 KeyCode::Esc => self.defer(),
                 _ => {}
             },
@@ -163,16 +163,15 @@ impl Screen {
             KeyCode::Right => self.input.right(),
             KeyCode::Home => self.input.home(),
             KeyCode::End => self.input.end(),
+            KeyCode::PageUp => self.scroll_timeline(5),
+            KeyCode::PageDown => self.scroll_timeline(-5),
             KeyCode::Esc => self.defer(),
             _ => {}
         }
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) {
-        let (count, max) = {
-            let options = self.picker_options();
-            (options.len(), PICKER_VISIBLE)
-        };
+        let max = PICKER_VISIBLE;
         match key.code {
             KeyCode::Esc => {
                 self.picker = None;
@@ -192,9 +191,9 @@ impl Screen {
             KeyCode::Char(ch) if !ch.is_control() => {
                 if let Some(picker) = self.picker.as_mut() {
                     picker.query.push(ch);
-                    picker.selected = picker.selected.min(count.saturating_sub(1));
+                    picker.selected = 0;
+                    picker.scroll = 0;
                 }
-                self.clamp_picker_scroll();
             }
             _ => {}
         }
@@ -486,9 +485,9 @@ impl Screen {
             }
             Some(Action::SheepLine(index)) => {
                 self.sheep_question = index;
-                self.scroll_timeline(delta);
+                self.scroll_timeline(-delta);
             }
-            _ => self.scroll_timeline(delta),
+            _ => self.scroll_timeline(-delta),
         }
     }
 }
