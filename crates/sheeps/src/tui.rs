@@ -12,6 +12,7 @@ pub(crate) mod animation;
 mod app;
 pub(crate) mod canvas;
 mod commands;
+mod herdr_projection;
 mod herdr_runtime;
 mod input;
 #[cfg(test)]
