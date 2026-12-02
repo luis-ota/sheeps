@@ -11,6 +11,11 @@ a fresh box, and the free plan has one slot shared across projects, so jobs may
 wait. Do not start repeated or parallel runs just to rerun a check; push once and
 watch the run.
 
+See [How sheeps uses instabox](docs/engineering/instabox.md) for the shared local
+queue, pre-push validation recipe, artifact builds, cache experiment and
+troubleshooting. The queue helpers live on the owner's workstation; they are not
+part of the repository or an installation requirement.
+
 - `CI` runs on pushes to `main` and on pull requests. Work on a feature branch
   is checked by its pull request, so pushing a branch alone does not start a run.
   Pull requests cancel their own older runs; pushes to `main` are never
