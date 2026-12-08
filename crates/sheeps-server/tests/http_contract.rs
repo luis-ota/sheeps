@@ -237,9 +237,18 @@ async fn deliveries_events_and_method_not_allowed_routes() {
 #[tokio::test]
 async fn approvals_list_and_decision_over_http() {
     let fixture = Fixture::with_approval();
-    fixture.accept(br#"{"ref":"main"}"#).unwrap();
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let now_ms = now_s * 1_000;
+    let body = br#"{"ref":"main"}"#;
+    fixture
+        .state
+        .accept_webhook("hk_1", &fixture.headers(now_s, body), body, now_ms)
+        .unwrap();
     let invoker = RecordingInvoker::new(persisted_run());
-    let report = fixture.state.tick(&invoker, TS * 1_000 + 1).unwrap();
+    let report = fixture.state.tick(&invoker, now_ms + 1).unwrap();
     let approval_id = report.approval_id.unwrap();
 
     let (address, handle) = start(fixture).await;
@@ -327,16 +336,35 @@ fn store_coordinator_persists_and_transitions_runs() {
     let fixture = Fixture::new();
     let mut ids = UlidIdGenerator;
     let bot_id = ids.bot_id().unwrap();
+    let bot = sheeps_core::model::Bot::new(
+        bot_id,
+        "reviewer".into(),
+        sheeps_core::model::HumanId::new("user-1").unwrap(),
+        "review the push".into(),
+        sheeps_core::model::ProviderConfig::new(
+            "generic".into(),
+            vec!["provider".into(), "--model".into(), "small".into()],
+            "small".into(),
+        )
+        .unwrap(),
+        std::path::PathBuf::from("/tmp/pasture"),
+        sheeps_core::policy::PolicySnapshot::new(
+            sheeps_core::policy::PolicyVersion::new(1),
+            sheeps_core::policy::Fence::Read,
+            std::collections::BTreeSet::new(),
+        ),
+        sheeps_core::model::RunLimits::default(),
+        sheeps_core::time::Timestamp::from_millis((TS * 1_000) as u64),
+    )
+    .unwrap();
     fixture
         .state
         .with_store(|store| {
-            store
-                .connection()
-                .execute(
-                    "INSERT INTO bots(bot_id, name, created_at_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?3)",
-                    rusqlite::params![bot_id.to_string(), "reviewer", TS * 1_000],
-                )
-                .unwrap();
+            use sheeps_core::ports::StorePort;
+            let mut port = sheeps_store::DomainStore::new(store.connection_mut());
+            let mut tx = port.transaction().unwrap();
+            tx.save_bot(&bot).unwrap();
+            tx.commit().unwrap();
         })
         .unwrap();
 
