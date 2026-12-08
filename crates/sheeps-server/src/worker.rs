@@ -214,10 +214,8 @@ pub fn tick<P: SheepInvoker>(
     match invoker.invoke(&request) {
         Ok(receipt) if receipt.started => {
             let mut store = state.lock_store()?;
-            if needs_approval {
-                if let Some(approval_id) = lease.item.approval_id.as_deref() {
-                    approvals::consume(&mut store, approval_id, &digest, now_ms)?;
-                }
+            if needs_approval && let Some(approval_id) = lease.item.approval_id.as_deref() {
+                approvals::consume(&mut store, approval_id, &digest, now_ms)?;
             }
             queue::complete(
                 &mut store,
