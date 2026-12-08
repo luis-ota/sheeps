@@ -90,7 +90,13 @@ fn corrupt_run_and_attempt_rows_return_corrupt() {
         .unwrap();
     assert!(matches!(store.get_run(run_id), Err(StoreError::Corrupt)));
     assert!(matches!(
-        store.list_runs(RunFilter::default()),
+        store.list_runs(RunFilter {
+            bot_id: None,
+            desired_state: None,
+            before_created_at_ms: None,
+            before_run_id: None,
+            limit: 10,
+        }),
         Err(StoreError::Corrupt)
     ));
 
@@ -336,7 +342,7 @@ fn corrupt_account_wait_routing_and_reader_rows_return_corrupt() {
             preferred_account_id: None,
             required_account_id: None,
             current_account_id: None,
-            continuity_mode: ContinuityMode::BestEffort,
+            continuity_mode: ContinuityMode::OpaqueCli,
         },
         owner: "owner-1".to_owned(),
         reserved_tokens: 0,
