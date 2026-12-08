@@ -281,7 +281,7 @@ impl CoordinatorApi for StoreCoordinator<'_> {
             idempotency_key: idempotency_key.clone(),
             trigger: RunTrigger::Manual,
             task: request.task.clone(),
-            acceptance_criteria: Vec::new(),
+            acceptance_criteria: vec!["complete the automation task".to_owned()],
         };
         let run = match service
             .create_run(&mut port, bot_id, new_run)

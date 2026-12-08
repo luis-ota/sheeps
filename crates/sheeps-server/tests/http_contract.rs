@@ -336,27 +336,32 @@ fn store_coordinator_persists_and_transitions_runs() {
     let fixture = Fixture::new();
     let mut ids = UlidIdGenerator;
     let bot_id = ids.bot_id().unwrap();
-    let bot = sheeps_core::model::Bot::new(
-        bot_id,
-        "reviewer".into(),
-        sheeps_core::model::HumanId::new("user-1").unwrap(),
-        "review the push".into(),
-        sheeps_core::model::ProviderConfig::new(
-            "generic".into(),
-            vec!["provider".into(), "--model".into(), "small".into()],
-            "small".into(),
+    let bot2_id = ids.bot_id().unwrap();
+    let make_bot = |id, name: &str| {
+        sheeps_core::model::Bot::new(
+            id,
+            name.into(),
+            sheeps_core::model::HumanId::new("user-1").unwrap(),
+            "review the push".into(),
+            sheeps_core::model::ProviderConfig::new(
+                "generic".into(),
+                vec!["provider".into(), "--model".into(), "small".into()],
+                "small".into(),
+            )
+            .unwrap(),
+            std::path::PathBuf::from("/tmp/pasture"),
+            sheeps_core::policy::PolicySnapshot::new(
+                sheeps_core::policy::PolicyVersion::new(1),
+                sheeps_core::policy::Fence::Read,
+                std::collections::BTreeSet::new(),
+            ),
+            sheeps_core::model::RunLimits::default(),
+            sheeps_core::time::Timestamp::from_millis((TS * 1_000) as u64),
         )
-        .unwrap(),
-        std::path::PathBuf::from("/tmp/pasture"),
-        sheeps_core::policy::PolicySnapshot::new(
-            sheeps_core::policy::PolicyVersion::new(1),
-            sheeps_core::policy::Fence::Read,
-            std::collections::BTreeSet::new(),
-        ),
-        sheeps_core::model::RunLimits::default(),
-        sheeps_core::time::Timestamp::from_millis((TS * 1_000) as u64),
-    )
-    .unwrap();
+        .unwrap()
+    };
+    let bot = make_bot(bot_id, "reviewer");
+    let bot2 = make_bot(bot2_id, "reviewer-2");
     fixture
         .state
         .with_store(|store| {
@@ -364,6 +369,7 @@ fn store_coordinator_persists_and_transitions_runs() {
             let mut port = sheeps_store::DomainStore::new(store.connection_mut());
             let mut tx = port.transaction().unwrap();
             tx.save_bot(&bot).unwrap();
+            tx.save_bot(&bot2).unwrap();
             tx.commit().unwrap();
         })
         .unwrap();
@@ -390,14 +396,23 @@ fn store_coordinator_persists_and_transitions_runs() {
     let terminal = TerminalRef::new("term_coord_1", None).unwrap();
     coordinator.confirm_start(&persisted1, &terminal).unwrap();
 
+    let sheep2 = SheepSpec::new(
+        "reviewer-2",
+        "ws",
+        vec!["provider".into(), "--model".into(), "small".into()],
+        std::path::PathBuf::from("/tmp/pasture"),
+        Fence::Read,
+    )
+    .unwrap();
     let req2 = InvocationRequest {
         workspace_id: "ws".to_owned(),
         automation_id: "auto_1".to_owned(),
         work_item_id: "wi_coord_2".to_owned(),
-        sheep,
+        sheep: sheep2,
         task: "review another push".to_owned(),
     };
     let persisted2 = coordinator.create_automation_run(&req2).unwrap();
+    assert_eq!(persisted2.bot_id, bot2_id);
     coordinator
         .fail_run(persisted2.run_id, "runtime_unavailable")
         .unwrap();
