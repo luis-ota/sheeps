@@ -18,6 +18,7 @@ import select
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -49,35 +50,61 @@ def squash(text: str) -> str:
 
 class PtySession:
     def __init__(self, binary: str, env: dict[str, str] | None = None) -> None:
-        master, slave = pty.openpty()
-        fcntl.ioctl(
-            slave,
-            termios.TIOCSWINSZ,
-            struct.pack("HHHH", ROWS, COLS, 0, 0),
-        )
-        child_env = os.environ.copy()
-        child_env.update(
-            {
-                "TERM": "xterm-256color",
-                "SHEEPS_NO_ANIMATION": "1",
-                "SHEEPS_REDUCE_MOTION": "1",
-                "SHEEPS_COLOR": "none",
-            }
-        )
-        if env:
-            child_env.update(env)
-        self.proc = subprocess.Popen(
-            [binary, "tui"],
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            env=child_env,
-            close_fds=True,
-            start_new_session=True,
-        )
-        os.close(slave)
-        self.master = master
-        self.raw = bytearray()
+        self._temp_dir = tempfile.TemporaryDirectory(prefix="sheeps-pty-smoke-")
+        master: int | None = None
+        slave: int | None = None
+        try:
+            home_dir = os.path.join(self._temp_dir.name, "home")
+            xdg_config = os.path.join(self._temp_dir.name, "config")
+            xdg_data = os.path.join(self._temp_dir.name, "data")
+            xdg_state = os.path.join(self._temp_dir.name, "state")
+            for path in (home_dir, xdg_config, xdg_data, xdg_state):
+                os.makedirs(path, exist_ok=True)
+
+            master, slave = pty.openpty()
+            fcntl.ioctl(
+                slave,
+                termios.TIOCSWINSZ,
+                struct.pack("HHHH", ROWS, COLS, 0, 0),
+            )
+            child_env = os.environ.copy()
+            child_env.pop("SHEEPS_CONFIG_DIR", None)
+            child_env.pop("SHEEPS_LEADER", None)
+            child_env.update(
+                {
+                    "TERM": "xterm-256color",
+                    "HOME": home_dir,
+                    "XDG_CONFIG_HOME": xdg_config,
+                    "XDG_DATA_HOME": xdg_data,
+                    "XDG_STATE_HOME": xdg_state,
+                    "SHEEPS_NO_ANIMATION": "1",
+                    "SHEEPS_REDUCE_MOTION": "1",
+                    "SHEEPS_COLOR": "none",
+                }
+            )
+            if env:
+                child_env.update(env)
+            self.proc = subprocess.Popen(
+                [binary, "tui"],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=child_env,
+                close_fds=True,
+                start_new_session=True,
+            )
+            os.close(slave)
+            slave = None
+            self.master = master
+            master = None
+            self.raw = bytearray()
+        except Exception:
+            if slave is not None:
+                os.close(slave)
+            if master is not None:
+                os.close(master)
+            self._temp_dir.cleanup()
+            raise
 
     def pump(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -125,6 +152,41 @@ class PtySession:
         if squash(needle) in text:
             raise AssertionError(f"unexpected {needle!r} after {seconds:.1f}s")
 
+    def wait_for_redraw(
+        self, since: int, timeout: float = 2.0, settle: float = 0.05
+    ) -> None:
+        """Wait for PTY output after an action and drain the redraw burst."""
+        deadline = time.monotonic() + timeout
+        saw_output = len(self.raw) > since
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if not saw_output:
+                    raise AssertionError(
+                        f"timed out waiting for redraw after {timeout:.1f}s"
+                    )
+                return
+            wait = min(settle if saw_output else 0.05, remaining)
+            ready, _, _ = select.select([self.master], [], [], wait)
+            if not ready:
+                if saw_output:
+                    return
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            self.raw.extend(chunk)
+            saw_output = True
+
+    def dismiss_overlay(self, timeout: float = 2.0) -> None:
+        """Send ESC to close an active overlay and wait for its redraw."""
+        mark = self.mark()
+        self.send(ESC)
+        self.wait_for_redraw(mark, timeout=timeout)
+
     def send(self, data: bytes) -> None:
         os.write(self.master, data)
 
@@ -146,7 +208,10 @@ class PtySession:
                     self.proc.kill()
                     self.proc.wait(timeout=3)
         finally:
-            os.close(self.master)
+            try:
+                os.close(self.master)
+            finally:
+                self._temp_dir.cleanup()
 
 
 def open_menu_with_mouse(session: PtySession) -> int:
@@ -175,8 +240,7 @@ def run_default(binary: str) -> None:
         session.wait_for_new("search sheep", 2, mark)
         session.wait_for_new("reload", 2, mark)
         session.wait_for_new("about", 2, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # The leader opens the same background menu; down + enter runs palette.
         mark = session.mark()
@@ -185,8 +249,7 @@ def run_default(binary: str) -> None:
         mark = session.mark()
         session.send(DOWN + ENTER)
         session.wait_for_new("command palette", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # Prove ctrl+b is not the default leader.
         session.send(CTRL_B + b"g")
@@ -196,13 +259,11 @@ def run_default(binary: str) -> None:
         mark = session.mark()
         session.send(CTRL_SPACE + b"g")
         session.wait_for_new("go to sheep", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # The visible top button opens the app menu with detach first.
         open_menu_with_mouse(session)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # F10 opens the same menu; settings is the third entry.
         mark = session.mark()
@@ -211,16 +272,14 @@ def run_default(binary: str) -> None:
         session.click(0, 15, 5)
         mark = session.mark()
         session.wait_for_new("config file", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # about is the sixth entry.
         open_menu_with_mouse(session)
         session.click(0, 15, 8)
         mark = session.mark()
         session.wait_for_new("mouse and keyboard have parity", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # reload is the fourth entry and re-reads the snapshot. Its status
         # toast is drawn over existing cells, so the PTY diff stream is not a
@@ -235,8 +294,7 @@ def run_default(binary: str) -> None:
         session.click(0, 15, 4)
         mark = session.mark()
         session.wait_for_new("quit stops the runtime", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
         assert session.alive(), "esc must cancel the quit confirmation"
 
         # Down + Enter also runs the second entry from the keyboard.
@@ -244,8 +302,7 @@ def run_default(binary: str) -> None:
         mark = session.mark()
         session.send(DOWN + ENTER)
         session.wait_for_new("quit stops the runtime", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
 
         # The menu detach entry closes only the TUI.
         open_menu_with_mouse(session)
@@ -262,8 +319,7 @@ def run_configured(binary: str) -> None:
         mark = session.mark()
         session.send(CTRL_B + b"g")
         session.wait_for_new("go to sheep", 5, mark)
-        session.send(ESC)
-        time.sleep(0.2)
+        session.dismiss_overlay()
         session.send(CTRL_SPACE + b"g")
         session.wait_for_absence("go to sheep", 0.6)
 
