@@ -54,7 +54,7 @@ fn corrupt_bot_and_bot_version_rows_return_corrupt() {
         .unwrap();
     assert!(matches!(store.list_bots(10, 0), Err(StoreError::Corrupt)));
 
-    let bot_id = BotId::new();
+    let bot_id = BotId::from_ulid(Ulid::new());
     store
         .connection()
         .execute(
@@ -76,8 +76,8 @@ fn corrupt_run_and_attempt_rows_return_corrupt() {
     let store = fixture.open();
     disable_guards(&store);
 
-    let run_id = RunId::new();
-    let bot_id = BotId::new();
+    let run_id = RunId::from_ulid(Ulid::new());
+    let bot_id = BotId::from_ulid(Ulid::new());
     store
         .connection()
         .execute(
@@ -117,7 +117,7 @@ fn corrupt_approval_artifact_schedule_lease_and_setting_rows_return_corrupt() {
     disable_guards(&store);
 
     let approval_id = Ulid::new();
-    let run_id = RunId::new();
+    let run_id = RunId::from_ulid(Ulid::new());
     store
         .connection()
         .execute(
@@ -148,7 +148,7 @@ fn corrupt_approval_artifact_schedule_lease_and_setting_rows_return_corrupt() {
     ));
 
     let schedule_id = Ulid::new();
-    let bot_id = BotId::new();
+    let bot_id = BotId::from_ulid(Ulid::new());
     store
         .connection()
         .execute(
@@ -193,7 +193,7 @@ fn corrupt_event_outbox_and_idempotency_rows_return_corrupt() {
     let store = fixture.open();
     disable_guards(&store);
 
-    let run_id = RunId::new();
+    let run_id = RunId::from_ulid(Ulid::new());
     store
         .connection()
         .execute(

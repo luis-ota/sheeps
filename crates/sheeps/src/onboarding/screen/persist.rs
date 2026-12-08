@@ -964,23 +964,27 @@ mod tests {
     #[test]
     fn validate_recommended_tools_enforces_limits_and_characters() {
         assert!(validate_recommended_tools(&[]).is_ok());
-        assert!(validate_recommended_tools(&[
-            "gh".to_owned(),
-            "linear".to_owned(),
-            "posthog".to_owned(),
-            "a".repeat(40),
-        ])
-        .is_ok());
+        assert!(
+            validate_recommended_tools(&[
+                "gh".to_owned(),
+                "linear".to_owned(),
+                "posthog".to_owned(),
+                "a".repeat(40),
+            ])
+            .is_ok()
+        );
 
         // More than 4 tools.
-        assert!(validate_recommended_tools(&[
-            "a".to_owned(),
-            "b".to_owned(),
-            "c".to_owned(),
-            "d".to_owned(),
-            "e".to_owned(),
-        ])
-        .is_err());
+        assert!(
+            validate_recommended_tools(&[
+                "a".to_owned(),
+                "b".to_owned(),
+                "c".to_owned(),
+                "d".to_owned(),
+                "e".to_owned(),
+            ])
+            .is_err()
+        );
 
         // Empty or whitespace-only tool name.
         assert!(validate_recommended_tools(&["".to_owned()]).is_err());

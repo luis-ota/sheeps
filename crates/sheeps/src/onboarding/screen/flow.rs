@@ -1007,7 +1007,9 @@ mod tests {
             project: Some(capped),
             ..Draft::default()
         };
-        draft.validate().expect("normalized project passes Draft::validate");
+        draft
+            .validate()
+            .expect("normalized project passes Draft::validate");
 
         assert_eq!(normalize_project_line(" \n\t\u{1b}\x07 "), "");
     }
@@ -1022,14 +1024,20 @@ mod tests {
 
         let long_prompt = format!("first\nline\u{1b} {}", "x".repeat(250));
         screen.record_team_turn_project(&long_prompt);
-        let saved = screen.ctx.draft.project.as_deref().expect("project set");
+        let saved = screen
+            .ctx
+            .draft
+            .project
+            .as_deref()
+            .expect("project set")
+            .to_owned();
         assert_eq!(saved.chars().count(), 200);
         assert!(!saved.chars().any(char::is_control));
         assert!(saved.starts_with("first line "));
         screen.ctx.draft.validate().expect("draft validates");
 
         screen.record_team_turn_project("second turn message");
-        assert_eq!(screen.ctx.draft.project.as_deref(), Some(saved));
+        assert_eq!(screen.ctx.draft.project.as_deref(), Some(saved.as_str()));
     }
 
     #[test]

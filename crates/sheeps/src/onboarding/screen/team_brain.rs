@@ -271,9 +271,8 @@ mod tests {
             .is_err()
         );
         let long_tool = "x".repeat(41);
-        let payload = format!(
-            r#"{{"message":"ok","recommended_tools":["{long_tool}"],"proposal":null}}"#
-        );
+        let payload =
+            format!(r#"{{"message":"ok","recommended_tools":["{long_tool}"],"proposal":null}}"#);
         assert!(parse_reply(&payload).is_err());
     }
 

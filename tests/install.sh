@@ -352,7 +352,9 @@ cmp -s "$CASE/src/sheeps" "$CASE/dest/sheeps" || fail 'installed binary differs 
 pass 'installed binary matches the archive and is executable'
 expect_ok 'installs from a package-linux.sh style archive (sheeps, LICENSE, README.md)' case_packaged_bundle
 cmp -s "$CASE/src/sheeps" "$CASE/dest/sheeps" || fail 'installed binary differs from packaged archive content'
-[ ! -e "$CASE/dest/LICENSE" ] && [ ! -e "$CASE/dest/README.md" ] || fail 'extra archive members were installed into destination'
+if [ -e "$CASE/dest/LICENSE" ] || [ -e "$CASE/dest/README.md" ]; then
+  fail 'extra archive members were installed into destination'
+fi
 pass 'packaged archive installs only sheeps'
 expect_ok 'installs an explicit tag' case_explicit
 expect_ok 'reinstall over an existing binary is idempotent' case_reinstall

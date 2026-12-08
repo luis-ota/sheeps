@@ -2332,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps-browser"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "semver",
  "serde",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps-chat-proof"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ratatui",
  "sheeps-core",
@@ -2389,7 +2389,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "schemars",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps-herdr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "semver",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hex",
  "hmac",
@@ -2440,7 +2440,7 @@ dependencies = [
 
 [[package]]
 name = "sheeps-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fs2",
  "proptest",
@@ -2461,14 +2461,14 @@ dependencies = [
 
 [[package]]
 name = "sheeps-tools-contracts"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "sheeps-web-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "rand 0.9.5",
