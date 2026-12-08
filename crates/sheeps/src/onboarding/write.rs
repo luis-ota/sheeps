@@ -311,10 +311,10 @@ mod tests {
 
         write_new_config(&path, &sample_config()).expect("first write");
         let mut replaced = sample_config();
-        replaced.bento.as_mut().expect("bento").cli = "claude".to_owned();
+        replaced.bento.as_mut().expect("bento").engine = "claude".to_owned();
         write_config(&path, &replaced, true).expect("replace");
         let read = read_existing(&path).expect("read").expect("config exists");
-        assert_eq!(read.bento.expect("bento").cli, "claude");
+        assert_eq!(read.bento.expect("bento").engine, "claude");
 
         let entries = fs::read_dir(&root).unwrap().count();
         assert_eq!(entries, 1, "no temporary file may survive");
