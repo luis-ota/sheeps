@@ -13,46 +13,46 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Versões centralizadas; base de observação de 24/11/2026
-# (docs/engineering/foundation.md §3). Devem ser reafirmadas após o spike.
+# Centralized versions; baseline observed on 2026-11-24
+# (docs/engineering/foundation.md §3). Must be reaffirmed after the spike.
 [workspace.dependencies]
-# Crates internos — composition root fica no binário `sheeps`;
-# sheeps-core NÃO depende de sheeps-herdr nem de sheeps-store.
+# Internal crates — composition root lives in the `sheeps` binary;
+# sheeps-core MUST NOT depend on sheeps-herdr or sheeps-store.
 sheeps-chat-proof = { path = "crates/sheeps-chat-proof" }
 sheeps-core = { path = "crates/sheeps-core" }
 sheeps-herdr = { path = "crates/sheeps-herdr" }
 sheeps-store = { path = "crates/sheeps-store" }
 sheeps-tools-contracts = { path = "crates/sheeps-tools-contracts" }
 
-# CLI e runtime
+# CLI and runtime
 async-trait = "0.1"
 clap = { version = "4.6", features = ["derive"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "time", "sync", "net", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 
-# TUI — pinadas conforme ADR 013 (ratatui 0.30.2 + crossterm 0.29.0)
+# TUI — pinned per ADR 013 (ratatui 0.30.2 + crossterm 0.29.0)
 ratatui = { version = "=0.30.2", features = ["crossterm"] }
 crossterm = { version = "=0.29.0", features = ["events"] }
 
-# Persistência
+# Persistence
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
 
-# Serialização e configuração
+# Serialization and configuration
 serde = { version = "1.0", features = ["derive"] }
 vt100 = "=0.18.1"
 serde_json = "1.0"
 toml = "0.9"
 schemars = "1.2"
 
-# Domínio e utilidades
+# Domain and utilities
 thiserror = "2.0"
 sha2 = "0.10"
 hex = "0.4"

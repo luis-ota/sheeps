@@ -106,6 +106,37 @@ impl ListenerPolicy {
             }
         }
     }
+
+    fn permits_with_tokens(&self, tokens: &TokenRegistry, request: &Request) -> bool {
+        if self.permits(request) {
+            return true;
+        }
+        matches!(self, Self::OperatorToken(_))
+            && is_workspace_token_route(request)
+            && tokens
+                .authenticate(request.headers.get("authorization"))
+                .is_ok()
+    }
+}
+
+fn is_healthz(request: &Request) -> bool {
+    request.method == "GET" && request.path.trim_end_matches('/') == "/healthz"
+}
+
+fn is_workspace_token_route(request: &Request) -> bool {
+    if request.method != "GET" {
+        return false;
+    }
+    let segments: Vec<&str> = request
+        .path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    matches!(
+        segments.as_slice(),
+        ["v1", "deliveries", _] | ["v1", "events"] | ["v1", "approvals"]
+    )
 }
 
 /// Shared edge state.
@@ -167,9 +198,9 @@ impl ServerState {
     /// Kept for in-process composition code. [`crate::StoreCoordinator`] uses
     /// the same writer through `lock_store`, so run creation and edge state
     /// share one commit path.
-    pub fn with_store<R>(&self, operation: impl FnOnce(&mut ServerStore) -> R) -> R {
-        let mut store = self.store.lock().expect("edge store lock poisoned");
-        operation(&mut store)
+    pub fn with_store<R>(&self, operation: impl FnOnce(&mut ServerStore) -> R) -> ServerResult<R> {
+        let mut store = self.lock_store()?;
+        Ok(operation(&mut store))
     }
 
     /// Webhook acceptance: verification, JSON, idempotency and commit.
@@ -554,27 +585,53 @@ pub async fn serve(
     listener: tokio::net::TcpListener,
     policy: ListenerPolicy,
 ) -> ServerResult<()> {
+    serve_with_shutdown(state, listener, policy, std::future::pending()).await
+}
+
+/// Runs the HTTP listener until `shutdown` resolves, then checkpoints the store.
+pub async fn serve_with_shutdown<F>(
+    state: Arc<ServerState>,
+    listener: tokio::net::TcpListener,
+    policy: ListenerPolicy,
+    shutdown: F,
+) -> ServerResult<()>
+where
+    F: std::future::Future<Output = ()>,
+{
     policy.validate_bind(listener.local_addr()?)?;
+    tokio::pin!(shutdown);
     loop {
-        let (mut stream, peer) = listener.accept().await?;
-        let state = Arc::clone(&state);
-        let policy = policy.clone();
-        tokio::spawn(async move {
-            let loopback = peer.ip().is_loopback();
-            let request = crate::http::read_request(
-                &mut stream,
-                loopback,
-                std::time::Duration::from_secs(30),
-            )
-            .await;
-            let response = match request {
-                Ok(request) if policy.permits(&request) => state.handle_http(&request, now_ms()),
-                Ok(_) => Response::error(&ServerError::TokenInvalid, &new_id("req_")),
-                Err(error) => Response::error(&error, &new_id("req_")),
-            };
-            let _ = crate::http::write_response(&mut stream, &response).await;
-        });
+        tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => {
+                let (mut stream, peer) = accepted?;
+                let state = Arc::clone(&state);
+                let policy = policy.clone();
+                tokio::spawn(async move {
+                    let loopback = peer.ip().is_loopback();
+                    let request = crate::http::read_request(
+                        &mut stream,
+                        loopback,
+                        std::time::Duration::from_secs(30),
+                    )
+                    .await;
+                    let response = match request {
+                        Ok(request)
+                            if is_healthz(&request)
+                                || policy.permits_with_tokens(&state.tokens, &request) =>
+                        {
+                            state.handle_http(&request, now_ms())
+                        }
+                        Ok(_) => Response::error(&ServerError::TokenInvalid, &new_id("req_")),
+                        Err(error) => Response::error(&error, &new_id("req_")),
+                    };
+                    let _ = crate::http::write_response(&mut stream, &response).await;
+                });
+            }
+        }
     }
+    state.lock_store()?.checkpoint()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -631,5 +688,52 @@ mod tests {
         assert!(!policy.permits(&wrong));
         assert!(!ListenerPolicy::LoopbackOnly.permits(&management));
         assert!(!format!("{policy:?}").contains("operator-token"));
+    }
+
+    #[test]
+    fn operator_token_allows_workspace_tokens_on_workspace_routes_and_healthz() {
+        let policy = ListenerPolicy::OperatorToken(SecretValue::new("operator-token"));
+        let mut tokens = TokenRegistry::new();
+        tokens.add(crate::auth::ApiToken::new(
+            "ci",
+            "tok_ws_1",
+            "ws",
+            vec![crate::auth::Scope::Read],
+        ));
+
+        let healthz = Request {
+            method: "GET".to_owned(),
+            path: "/healthz".to_owned(),
+            query: String::new(),
+            headers: Headers::new(),
+            body: Vec::new(),
+            loopback: false,
+        };
+        assert!(is_healthz(&healthz));
+
+        let mut ws_headers = Headers::new();
+        ws_headers.insert("authorization", "Bearer tok_ws_1");
+        for path in ["/v1/events", "/v1/deliveries/del_1", "/v1/approvals"] {
+            let req = Request {
+                method: "GET".to_owned(),
+                path: path.to_owned(),
+                query: String::new(),
+                headers: ws_headers.clone(),
+                body: Vec::new(),
+                loopback: false,
+            };
+            assert!(policy.permits_with_tokens(&tokens, &req), "{path}");
+        }
+
+        // Operator-only / unauthenticated routes still require the operator token.
+        let readyz = Request {
+            method: "GET".to_owned(),
+            path: "/readyz".to_owned(),
+            query: String::new(),
+            headers: ws_headers,
+            body: Vec::new(),
+            loopback: false,
+        };
+        assert!(!policy.permits_with_tokens(&tokens, &readyz));
     }
 }

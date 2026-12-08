@@ -83,6 +83,9 @@ pub enum ConflictCode {
     /// The bot already has an active run.
     #[error("bot busy")]
     BotBusy,
+    /// The bot has been archived and cannot accept new runs.
+    #[error("bot archived")]
+    BotArchived,
     /// The same idempotency key was used with a different spec.
     #[error("idempotency key with a different spec")]
     IdempotencyMismatch,
@@ -166,6 +169,7 @@ impl DomainError {
             Self::InvalidTransition { .. } => "reload the aggregate before continuing",
             Self::NotFound { .. } => "check the identifier provided",
             Self::Conflict(ConflictCode::BotBusy) => "wait for the active run to finish",
+            Self::Conflict(ConflictCode::BotArchived) => "archived bots cannot start new runs",
             Self::Conflict(ConflictCode::IdempotencyMismatch) => "use another key for another spec",
             Self::Conflict(ConflictCode::ScheduleOverlap) => "wait for the previous occurrence",
             Self::Conflict(ConflictCode::ApprovalAlreadyDecided) => "check the recorded decision",
@@ -223,7 +227,16 @@ mod tests {
     #[test]
     fn conflicts_know_when_they_can_be_retried() {
         assert!(DomainError::Conflict(ConflictCode::BotBusy).retryable());
+        assert!(!DomainError::Conflict(ConflictCode::BotArchived).retryable());
         assert!(!DomainError::Conflict(ConflictCode::IdempotencyMismatch).retryable());
+        assert_eq!(
+            DomainError::Conflict(ConflictCode::BotArchived).to_string(),
+            "domain conflict: bot archived"
+        );
+        assert_eq!(
+            DomainError::Conflict(ConflictCode::BotArchived).hint(),
+            "archived bots cannot start new runs"
+        );
         assert!(
             DomainError::StoreFailure {
                 operation: "commit",

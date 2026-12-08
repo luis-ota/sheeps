@@ -1,8 +1,9 @@
 # Contributing
 
-The project is in its research and scaffold phase. Describe observable changes
-in `CHANGELOG.md` under Unreleased, distinguishing implemented behavior from
-proposals. Never include credentials in code, issue reports, or logs.
+The project ships a local Rust workspace (`v0.2.0`) alongside ongoing research
+and proposals. Describe observable changes in `CHANGELOG.md` under Unreleased,
+distinguishing implemented behavior from proposals. Never include credentials in
+code, issue reports, or logs.
 
 ## Continuous integration
 
@@ -92,11 +93,12 @@ and no change in this repository applies them. Status:
   contributors" in Settings > Actions > General before anyone outside opens a
   pull request.
 
-Check these in the Settings pages before pushing the first tag. The workflow
+Check these in the Settings pages before cutting a public release. The workflow
 still stops on an existing release for the tag and never publishes.
 
-Current limits: only Linux x86_64 is built. No ARM64, macOS or Windows build is
-implemented or qualified. The glibc baseline of the binary has not been measured,
-so no portable glibc version is claimed. Anonymous installation with `install.sh`
-works only when the repository is public and a non-draft release exists; until
-then the installer exits with a clear message.
+Current limits: only Linux x86_64 is built (`v0.1.0` and `v0.2.0` target Linux
+x86_64 only). No ARM64, macOS or Windows build is implemented or qualified. The
+glibc baseline of the binary has not been measured, so no portable glibc version
+is claimed. Anonymous installation with `install.sh` works only when the
+repository is public and a non-draft release exists; when private or
+unpublished, the installer exits with a clear message.

@@ -374,9 +374,10 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
         (KeyCode::PageDown, CommandContext::Observe, _, _) => Some(CommandId::PageDown),
         (KeyCode::Home, CommandContext::Observe, _, _) => Some(CommandId::Top),
         (KeyCode::End, CommandContext::Observe, _, _) => Some(CommandId::Bottom),
-        (KeyCode::Char('k'), CommandContext::Observe, true, _) => Some(CommandId::Palette),
+        (KeyCode::Char('k'), CommandContext::Navigate | CommandContext::Observe, true, _) => {
+            Some(CommandId::Palette)
+        }
         (KeyCode::F(10), _, false, _) => Some(CommandId::AppMenu),
-        (KeyCode::Char('?'), CommandContext::Attach, _, _) => Some(CommandId::Help),
         (KeyCode::Char('a'), CommandContext::Approval, false, true) => Some(CommandId::Approve),
         (KeyCode::Char('d'), CommandContext::Approval, false, true) => Some(CommandId::Reject),
         // In attach, `Esc` belongs to the CLI; overlays handle their own `Esc`.
@@ -539,5 +540,30 @@ mod tests {
             crossterm::event::KeyEventKind::Release,
         );
         assert_eq!(resolve(event, CommandContext::Navigate), None);
+    }
+
+    #[test]
+    fn ctrl_k_opens_palette_in_navigate_and_observe() {
+        assert_eq!(
+            resolve(
+                key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+                CommandContext::Navigate
+            ),
+            Some(CommandId::Palette)
+        );
+        assert_eq!(
+            resolve(
+                key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+                CommandContext::Observe
+            ),
+            Some(CommandId::Palette)
+        );
+        assert_eq!(
+            resolve(
+                key(KeyCode::Char('?'), KeyModifiers::NONE),
+                CommandContext::Attach
+            ),
+            None
+        );
     }
 }

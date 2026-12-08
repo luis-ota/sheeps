@@ -39,7 +39,7 @@
 <main id="main">
 <section class="hero wrap" id="top">
   <div class="hero-copy">
-    <p class="eyebrow"><span class="dot"></span> um projeto open source · prévia inicial</p>
+    <p class="eyebrow"><span class="dot"></span> um projeto open source · v0.2.0</p>
     <h1>mais rebanho.<br><span>menos achismo.</span></h1>
     <p class="lede">um plano de controle pensado para o terminal, para rebanhos de agentes, com pessoas no circuito.</p>
     <div class="actions"><a class="button primary" href="#start">conheça o sheeps <span aria-hidden="true">↘</span></a><a class="button secondary" href="https://github.com/luis-ota/sheeps/releases">ver releases <span aria-hidden="true">↗</span></a></div>
@@ -88,13 +88,16 @@
   </div>
 </section>
 <section class="section wrap start" id="start">
-  <div><p class="eyebrow">03 / começar</p><h2>venha dar um oi<span class="mint">.</span></h2><p>compile a prévia inicial a partir do código-fonte. você vai precisar do git e da toolchain do rust indicada no repositório.</p><p class="footnote">nenhuma release foi publicada ainda. o install.sh está no repositório, mas não tem o que baixar até a primeira release ser publicada.</p><a class="text-link" href="https://github.com/luis-ota/sheeps/releases">ver releases ↗</a></div>
-  <div class="code-window"><div class="terminal-bar"><span><i></i><i></i><i></i></span><span>terminal</span><span>código-fonte</span></div><pre><code><span>$</span> git clone https://github.com/luis-ota/sheeps.git
+  <div><p class="eyebrow">03 / começar <span class="release-badge">v0.2.0</span></p><h2>venha dar um oi<span class="mint">.</span></h2><p>instale a release v0.2.0 com um comando, ou compile a partir do código-fonte com git e a toolchain do rust indicada no repositório.</p><p class="footnote">binários pré-compilados são publicados no github releases para a v0.2.0. a primeira execução abre o onboarding; algumas integrações exigem configuração local adicional.</p><a class="text-link" href="https://github.com/luis-ota/sheeps/releases">ver releases ↗</a></div>
+  <div class="code-window"><div class="terminal-bar"><span><i></i><i></i><i></i></span><span>terminal</span><button type="button" class="copy-btn" data-copy data-copied-label="copiado" aria-label="copiar comandos de instalação">copiar</button></div><pre><code><span class="code-comment"># instalação rápida (v0.2.0)</span>
+<span>$</span> curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh
+
+<span class="code-comment"># ou compile do código-fonte</span>
+<span>$</span> git clone https://github.com/luis-ota/sheeps.git
 <span>$</span> cd sheeps
-<span>$</span> cargo run -p sheeps -- --help
 <span>$</span> cargo run -p sheeps --</code></pre><p>a primeira execução abre o onboarding. algumas integrações exigem configuração local adicional.</p></div>
 </section>
-<section class="security wrap"><div><span class="security-icon" aria-hidden="true">✳</span><h2>autonomia precisa de limites.</h2></div><p>o sheeps busca permissões explícitas e supervisão humana. ele não é um sandbox nem uma garantia de segurança. revise as políticas, a configuração do runtime e as limitações atuais do projeto antes de usá-lo em trabalhos com consequências.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/target.md">leia a arquitetura ↗</a></section>
+<section class="security wrap"><div><span class="security-icon" aria-hidden="true">✳</span><h2>autonomia precisa de limites.</h2></div><div><p>o sheeps busca permissões explícitas e supervisão humana. ele não é um sandbox nem uma garantia de segurança. revise as políticas, a configuração do runtime e as limitações atuais do projeto antes de usá-lo em trabalhos com consequências.</p><a href="https://github.com/luis-ota/sheeps/blob/main/docs/architecture/target.md">leia a arquitetura ↗</a></div></section>
 </main>
 <footer class="wrap footer"><a class="wordmark" href="#top">✳ sheeps<span class="cursor">_</span></a><p>feito para as pessoas que cuidam do rebanho.<br>open source sob apache-2.0.</p><div><a href="https://github.com/luis-ota/sheeps">github ↗</a><a href="https://github.com/luis-ota/sheeps/tree/main/docs">docs ↗</a><a href="https://github.com/luis-ota/sheeps/releases">releases ↗</a><a href="https://github.com/luis-ota/sheeps/blob/main/LICENSE">licença ↗</a></div></footer>
 </body>

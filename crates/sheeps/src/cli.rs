@@ -1,7 +1,4 @@
 //! CLI definition (clap).
-//!
-//! `init` is the `f0` onboarding path. The remaining commands are still
-//! placeholders and land in later phases (docs/engineering/foundation.md §5).
 
 use std::path::PathBuf;
 

@@ -32,6 +32,9 @@ pub struct TerminalBinding {
     pub workspace: String,
 }
 
+/// Maximum scrollback lines retained by each embedded VT parser.
+pub(crate) const TERMINAL_SCROLLBACK_CAPACITY: usize = 2_000;
+
 /// VT parser per run. The TUI owns this grid; the runtime delivers only bytes.
 pub struct TerminalSession {
     pub binding: TerminalBinding,
@@ -45,7 +48,7 @@ impl TerminalSession {
             parser: vt100::Parser::new(
                 NonZeroU16::new(rows.max(1)).unwrap(),
                 NonZeroU16::new(cols.max(1)).unwrap(),
-                2_000,
+                TERMINAL_SCROLLBACK_CAPACITY,
             ),
         }
     }

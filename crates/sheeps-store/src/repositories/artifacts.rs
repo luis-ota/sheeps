@@ -61,23 +61,21 @@ fn validate_relative_path(raw: &str) -> Result<(), StoreError> {
 
 fn map_artifact(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactRecord> {
     Ok(ArtifactRecord {
-        artifact_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        run_id: parse_run_id(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        artifact_id: parse_ulid(&row.get::<_, String>(0)?).map_err(crate::error::corrupt_row)?,
+        run_id: parse_run_id(&row.get::<_, String>(1)?).map_err(crate::error::corrupt_row)?,
         attempt_id: row
             .get::<_, Option<String>>(2)?
             .map(|raw| parse_ulid(&raw))
             .transpose()
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         kind: row.get(3)?,
         relative_path: row.get(4)?,
         sha256: crate::validation::Sha256Hash::parse(&row.get::<_, String>(5)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         size_bytes: row.get::<_, i64>(6)? as u64,
         media_type: row.get(7)?,
         verification_state: parse_verification(&row.get::<_, String>(8)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         created_at_ms: row.get(9)?,
         verified_at_ms: row.get(10)?,
     })

@@ -9,8 +9,7 @@ use crate::writer::Store;
 
 fn map_lease(row: &rusqlite::Row<'_>) -> rusqlite::Result<LeaseRecord> {
     Ok(LeaseRecord {
-        lease_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        lease_id: parse_ulid(&row.get::<_, String>(0)?).map_err(crate::error::corrupt_row)?,
         resource_type: row.get(1)?,
         resource_key: row.get(2)?,
         owner: row.get(3)?,

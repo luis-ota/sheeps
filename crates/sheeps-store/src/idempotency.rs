@@ -89,7 +89,7 @@ pub(crate) fn lookup_receipt(
             |row| {
                 Ok(CommandReceipt {
                     request_hash: crate::validation::Sha256Hash::parse(&row.get::<_, String>(0)?)
-                        .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+                        .map_err(crate::error::corrupt_row)?,
                     resource_type: row.get(1)?,
                     resource_id: row.get(2)?,
                     result_json: row.get(3)?,

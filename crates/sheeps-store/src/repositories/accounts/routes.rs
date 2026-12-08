@@ -72,7 +72,7 @@ impl Store {
                         tier: row.get(8)?,
                         workspace: row.get(9)?,
                         continuity_mode: continuity_mode(&row.get::<_, String>(10)?)
-                            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+                            .map_err(crate::error::corrupt_row)?,
                         owner: row.get(11)?,
                         reserved_tokens: row_u64(row, 12)?,
                         reserved_spend_micros: row_u64(row, 13)?,

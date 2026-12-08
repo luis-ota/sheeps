@@ -10,7 +10,7 @@ fn map_setting(row: &rusqlite::Row<'_>) -> rusqlite::Result<SettingRecord> {
     Ok(SettingRecord {
         key: row.get(0)?,
         value: parse_json(&row.get::<_, String>(1)?, "setting")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         updated_at_ms: row.get(2)?,
     })
 }

@@ -65,7 +65,12 @@ for (const page of pages) {
   assert(html.includes('<pre class="accessory flower">   ▄▀▄</pre>'), `${page.path}: flower must match sheep.rs`);
   assert(html.includes('role="group" aria-label='), `${page.path}: terminal scene needs a role for its label`);
   assert(!html.includes("’"), `${page.path}: use straight apostrophes`);
-  assert(!/curl\b/i.test(html), `${page.path}: no curl install command is promised`);
+  assert(
+    html.includes("curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh"),
+    `${page.path}: missing quick install command`,
+  );
+  assert(html.includes("v0.2.0"), `${page.path}: missing v0.2.0 release version`);
+  assert(!/no release has been published yet|nenhuma release foi publicada ainda/i.test(html), `${page.path}: stale release wording`);
   assert(!/no installer is promised|instalador prometido/.test(html), `${page.path}: stale installer wording`);
   assert(html.includes("sheeps-banner.png") && html.includes('property="og:image:width"'), `${page.path}: og:image must be the png`);
   assert.equal((html.match(/class="face"/g) ?? []).length, 4, `${page.path}: expected four faces`);

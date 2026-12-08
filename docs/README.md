@@ -15,9 +15,15 @@ This directory holds the **structure, research and proposals** for the project. 
 - [Memory architecture](architecture/memory.md) - proposal: SQLite WAL + FTS5 as source of truth, Markdown projection, per-run episodes and scoped retrieval.
 - [Account routing architecture](architecture/account-routing.md) — proposal; registry, admission and durable-wait slice implemented (see [implementation note](architecture/account-routing-implementation.md)).
 - [Account routing product](product/account-routing.md) — proposal: user guarantees, account-management UX, milestones and acceptance criteria for same-CLI rotation and recovery.
+- [Automation server](architecture/automation-server.md) — post-MVP proposal; edge slice in `crates/sheeps-server` (not wired to `sheeps`).
+- [Canvas messages](architecture/canvas-messages.md) — phase 1 done; phase 2 chat-store source and chat identity join implemented.
+- [Gate display evidence](architecture/gate-evidence.md) — `CommandEvidence` render boundary for the in-process TUI draw path.
 - [Product and MVP](product/mvp.md) — consolidated proposal, awaiting validation.
 - [TUI direction](product/tui-direction.md) — requirement defined; research consolidated, detailed design pending.
 - [Bot chat](product/bot-chat.md) — proposal: interaction grammar, guarantees and the chat surface.
+- [Canvas](product/canvas.md) — implemented in the TUI: pasture view, `SheepFace` sprites and message pulses.
+- [Integrations](product/integrations.md) — detection, install/login checks and activation record implemented; sheep usage pending.
+- [Automation](product/automation.md) — post-MVP proposal; runtime slice in `crates/sheeps-server` (not wired to `sheeps`).
 - [Onboarding and capataz](product/onboarding-capataz.md) — proposal: first run, `bento`, permissions and phases F0–F3.
 - [capataz architecture](architecture/capataz.md) — proposal: grants, intent, plans, audit, isolation and tests.
 - [Browser architecture](architecture/browser.md) — proposal: Browse as the single browser backend for every sheep, mediated by `ToolGateway`, with `browser.*` tools, profiles, headful/Xvfb, egress, security, `a0`–`a3` classes, pinned versions, and tests.
@@ -25,9 +31,12 @@ This directory holds the **structure, research and proposals** for the project. 
 - [Web research architecture](architecture/web-research.md) — proposal: Exa for semantic discovery (`search.*`), Firecrawl Local for public reading and crawl (`web.*`), Browse for authenticated navigation (`browser.*`); routing policy, cost, cache, privacy, fallback, approvals, and tests.
 - [Engineering foundation](engineering/foundation.md) — consolidated recommendation, awaiting validation.
 - [Bot chat plan](engineering/bot-chat-plan.md) — implementation M0–M3 merged with reservations; M4 blockers pending, M4–M6 still planned.
+- [Bot chat M0–M3 notes](engineering/bot-chat-m0-m3-notes.md) — implementation notes and schema decisions for the M0–M3 vertical slice.
 - [TUI performance](engineering/tui-performance.md) — p99 targets and measurement of 25/11/2026.
+- [Instabox workflow](engineering/instabox.md) — operational reference for CI and local workstation queue validation.
 - [Engine `agy`](engines/agy.md) — partially implemented: detection with an unchecked login, explicit choice in onboarding and `sheeps chat --adapter agy`; what is not supported and where it comes from.
-- [Open questions](open-questions.md) — decisions needed.
+- [Project page](site.md) — dependency-free static site in `site/` and verification checks.
+- [Open questions](open-questions.md) — resolved choices and remaining open items.
 - [Architecture decisions](decisions/) — process and proposed ADRs.
 
 ## Conventions

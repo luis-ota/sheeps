@@ -277,7 +277,10 @@ impl LimitsConfig {
 #[serde(deny_unknown_fields)]
 pub struct SheepsConfig {
     /// Version of the configuration schema.
-    #[serde(default = "default_schema_version")]
+    #[serde(
+        default = "default_schema_version",
+        deserialize_with = "deserialize_schema_version"
+    )]
     pub schema_version: u32,
     /// Interactive UI preferences.
     #[serde(default)]
@@ -340,6 +343,19 @@ fn default_schema_version() -> u32 {
     1
 }
 
+fn deserialize_schema_version<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let version = u32::deserialize(deserializer)?;
+    if version != 1 {
+        return Err(serde::de::Error::custom(format!(
+            "unsupported schema_version {version}; expected 1"
+        )));
+    }
+    Ok(version)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +370,26 @@ mod tests {
     fn defaults_when_key_is_missing() {
         let cfg = SheepsConfig::parse_toml("").expect("empty config uses defaults");
         assert_eq!(cfg.schema_version, 1);
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_version_zero() {
+        let err = SheepsConfig::parse_toml("schema_version = 0")
+            .expect_err("schema_version 0 must be rejected");
+        assert!(
+            err.to_string().contains("unsupported schema_version 0"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_version_future() {
+        let err = SheepsConfig::parse_toml("schema_version = 99")
+            .expect_err("schema_version 99 must be rejected");
+        assert!(
+            err.to_string().contains("unsupported schema_version 99"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

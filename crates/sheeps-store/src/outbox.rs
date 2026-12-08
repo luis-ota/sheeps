@@ -42,8 +42,7 @@ fn validate_draft(draft: &OutboxDraft) -> Result<(), StoreError> {
 
 fn map_outbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxItem> {
     Ok(OutboxItem {
-        outbox_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        outbox_id: parse_ulid(&row.get::<_, String>(0)?).map_err(crate::error::corrupt_row)?,
         aggregate_type: row.get(1)?,
         aggregate_id: row.get(2)?,
         aggregate_seq: row.get(3)?,
@@ -51,12 +50,11 @@ fn map_outbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxItem> {
         event_version: row.get(5)?,
         consumer: row.get(6)?,
         payload: crate::validation::parse_json(&row.get::<_, String>(7)?, "outbox payload")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         payload_hash: crate::validation::Sha256Hash::parse(&row.get::<_, String>(8)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         idempotency_key: row.get(9)?,
-        state: parse_state(&row.get::<_, String>(10)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        state: parse_state(&row.get::<_, String>(10)?).map_err(crate::error::corrupt_row)?,
         attempts: row.get(11)?,
         available_at_ms: row.get(12)?,
         lease_owner: row.get(13)?,

@@ -39,7 +39,7 @@ impl Store {
                     ticket_id: row.get(5)?,
                     kind: row.get(6)?,
                     payload: parse_json(&row.get::<_, String>(7)?, "routing payload")
-                        .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+                        .map_err(crate::error::corrupt_row)?,
                     occurred_at_ms: row.get(8)?,
                 })
             })?

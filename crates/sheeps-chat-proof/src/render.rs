@@ -74,6 +74,7 @@ pub fn render_gate(
         format!("{session} · trusted local session, not a sandbox"),
         muted(plain),
     )));
+    let total_lines = lines.len();
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::bordered()
@@ -85,7 +86,7 @@ pub fn render_gate(
 
     let inner_width = usize::from(area.width.saturating_sub(2));
     let inner_height = usize::from(area.height.saturating_sub(2));
-    let fits = command_lines.len() <= inner_height
+    let fits = total_lines <= inner_height
         && command_lines.iter().all(|text| {
             !text.chars().any(|c| c.is_control())
                 && Line::from(text.as_str()).width() <= inner_width
@@ -309,5 +310,51 @@ mod tests {
         )
         .unwrap();
         assert!(!evidence.matches(&approval));
+    }
+
+    #[test]
+    fn clipped_footer_lines_issue_no_capability() {
+        let gate = gate("footer_clip_test");
+        let command_len = gate_command_lines(&gate).len();
+        let draw_at_height = |height: u16| -> (Option<CommandEvidence>, String) {
+            let backend = TestBackend::new(80, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let mut evidence = None;
+            terminal
+                .draw(|frame| {
+                    evidence = render_gate(
+                        frame,
+                        frame.area(),
+                        SessionId::from_ulid(Ulid::new()),
+                        "mimosa",
+                        &gate,
+                        true,
+                    )
+                    .map(RenderCapability::into_evidence);
+                })
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            (evidence, text)
+        };
+
+        // Inner height fits all command lines, but clips the 3 footer lines.
+        let clipped_height = u16::try_from(command_len + 2).unwrap();
+        let (clipped_evidence, _) = draw_at_height(clipped_height);
+        assert!(
+            clipped_evidence.is_none(),
+            "clipped footer lines must prevent issuing RenderCapability"
+        );
+
+        // Inner height fits both command lines and the 3 footer lines.
+        let full_height = u16::try_from(command_len + 5).unwrap();
+        let (full_evidence, full_text) = draw_at_height(full_height);
+        assert!(full_evidence.is_some());
+        assert!(full_text.contains("trusted local session, not a sandbox"));
     }
 }

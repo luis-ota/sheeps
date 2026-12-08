@@ -20,7 +20,7 @@ use crate::events::{
 };
 use crate::model::EventFilter;
 use crate::rpc::wire;
-use crate::rpc::{EVENTS_SUBSCRIBE, HELLO, InboundMessage, MACHINE_LIST, RpcConnection};
+use crate::rpc::{EVENTS_SUBSCRIBE, HELLO, MACHINE_LIST, RpcConnection};
 use crate::transport::{Transport, stdio::StdioTransport};
 /// Starts the dedicated subscriber.
 pub(crate) fn spawn(
@@ -99,6 +99,18 @@ async fn stream_once(
         config.max_line_bytes,
     )?;
     let transport: Arc<dyn Transport> = Arc::new(transport);
+    stream_with_transport(config, filter, epoch, transport, events, signals, shutdown).await
+}
+
+async fn stream_with_transport(
+    config: &HerdrConfig,
+    filter: &EventFilter,
+    epoch: u64,
+    transport: Arc<dyn Transport>,
+    events: &mpsc::Sender<EventUpdate>,
+    signals: &mpsc::UnboundedSender<StreamSignal>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<(), HerdrError> {
     let connection = RpcConnection::new(transport, config.event_capacity);
     let mut notifications = connection
         .take_notifications()
@@ -163,6 +175,11 @@ async fn stream_once(
                 .as_ref()
                 .and_then(|id| aliases.get(id))
                 .map(String::as_str);
+            if parent.machine_id.is_some() && alias.is_none() {
+                return Err(HerdrError::MachineUnknown(
+                    parent.machine_id.clone().unwrap_or_default(),
+                ));
+            }
             params["children_of"] = json!(parent.address(alias));
         }
 
@@ -203,91 +220,84 @@ async fn stream_once(
         let mut current_seq = snapshot.seq;
 
         loop {
-            let params = tokio::select! {
+            let notification = tokio::select! {
                 biased;
                 _ = shutdown.changed() => return Ok(()),
-                params = tokio::time::timeout(config.heartbeat_timeout, notifications.recv()) => {
-                    params.map_err(|_| HerdrError::ReconcileRequired("heartbeat delayed".into()))?
+                notification = tokio::time::timeout(config.heartbeat_timeout, notifications.recv()) => {
+                    notification.map_err(|_| HerdrError::ReconcileRequired("heartbeat delayed".into()))?
                         .ok_or_else(|| HerdrError::Transport("notifications ended".into()))?
                 }
             };
-            let message = InboundMessage::from_value(params)?;
-            match message {
-                InboundMessage::Notification { method, params } => match method.as_str() {
-                    "event" => {
-                        let event = event_from_wire(params, capabilities.core_id(), &aliases)?;
-                        require_contiguous_seq(current_seq, event.seq, "event")?;
-                        if events
-                            .try_send(EventUpdate::Event { epoch, event })
-                            .is_err()
-                        {
-                            let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
-                            return Err(HerdrError::ReconcileRequired(
-                                "event queue full; a new snapshot is required".into(),
-                            ));
-                        }
-                        current_seq += 1;
+            match notification.method.as_str() {
+                "event" => {
+                    let event =
+                        event_from_wire(notification.params, capabilities.core_id(), &aliases)?;
+                    require_contiguous_seq(current_seq, event.seq, "event")?;
+                    if events
+                        .try_send(EventUpdate::Event { epoch, event })
+                        .is_err()
+                    {
+                        let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
+                        return Err(HerdrError::ReconcileRequired(
+                            "event queue full; a new snapshot is required".into(),
+                        ));
                     }
-                    "heartbeat" => {
-                        let heartbeat: Heartbeat =
-                            serde_json::from_value(params).map_err(|err| {
-                                HerdrError::ReconcileRequired(format!("invalid heartbeat: {err}"))
-                            })?;
-                        require_forward_seq(current_seq, heartbeat.seq, "heartbeat")?;
-                        if events
-                            .try_send(EventUpdate::Heartbeat {
-                                epoch,
-                                seq: heartbeat.seq,
-                            })
-                            .is_err()
-                        {
-                            let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
-                            return Err(HerdrError::ReconcileRequired(
-                                "heartbeat queue full".into(),
-                            ));
-                        }
-                        current_seq = heartbeat.seq;
-                    }
-                    "missed" => {
-                        let missed: Missed = serde_json::from_value(params).map_err(|err| {
-                            HerdrError::ReconcileRequired(format!("invalid missed: {err}"))
+                    current_seq += 1;
+                }
+                "heartbeat" => {
+                    let heartbeat: Heartbeat = serde_json::from_value(notification.params)
+                        .map_err(|err| {
+                            HerdrError::ReconcileRequired(format!("invalid heartbeat: {err}"))
                         })?;
-                        if missed.seq < current_seq {
-                            return Err(HerdrError::ReconcileRequired(
-                                "missed with a regressing sequence".into(),
-                            ));
-                        }
-                        let terminals = missed
-                            .terminals
-                            .into_iter()
-                            .map(|terminal| {
-                                terminal_from_wire(terminal, capabilities.core_id(), &aliases)
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        if events
-                            .try_send(EventUpdate::Snapshot {
-                                epoch,
-                                seq: missed.seq,
-                                cause: SnapshotCause::Missed,
-                                terminals,
-                            })
-                            .is_err()
-                        {
-                            let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
-                            return Err(HerdrError::ReconcileRequired(
-                                "missed snapshot did not fit in the queue".into(),
-                            ));
-                        }
-                        current_seq = missed.seq;
+                    require_forward_seq(current_seq, heartbeat.seq, "heartbeat")?;
+                    if events
+                        .try_send(EventUpdate::Heartbeat {
+                            epoch,
+                            seq: heartbeat.seq,
+                        })
+                        .is_err()
+                    {
+                        let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
+                        return Err(HerdrError::ReconcileRequired(
+                            "heartbeat queue full".into(),
+                        ));
                     }
-                    other => {
-                        warn!(method = other, "unknown notification ignored");
+                    current_seq = heartbeat.seq;
+                }
+                "missed" => {
+                    let missed: Missed = serde_json::from_value(notification.params).map_err(
+                        |err| HerdrError::ReconcileRequired(format!("invalid missed: {err}")),
+                    )?;
+                    if missed.seq < current_seq {
+                        return Err(HerdrError::ReconcileRequired(
+                            "missed with a regressing sequence".into(),
+                        ));
                     }
-                },
-                InboundMessage::Response { .. } => {
-                    return Err(HerdrError::ReconcileRequired(
-                        "unexpected response on the dedicated event connection".into(),
-                    ));
+                    let terminals = missed
+                        .terminals
+                        .into_iter()
+                        .map(|terminal| {
+                            terminal_from_wire(terminal, capabilities.core_id(), &aliases)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if events
+                        .try_send(EventUpdate::Snapshot {
+                            epoch,
+                            seq: missed.seq,
+                            cause: SnapshotCause::Missed,
+                            terminals,
+                        })
+                        .is_err()
+                    {
+                        let _ = signals.send(StreamSignal::Lagged { skipped: 1 });
+                        return Err(HerdrError::ReconcileRequired(
+                            "missed snapshot did not fit in the queue".into(),
+                        ));
+                    }
+                    current_seq = missed.seq;
+                }
+                other => {
+                    warn!(method = other, "unknown notification ignored");
                 }
             }
         }
@@ -341,4 +351,181 @@ struct Missed {
     seq: u64,
     #[serde(default)]
     terminals: Vec<wire::TerminalWire>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TerminalRef;
+    use crate::transport::fake::FakeTransport;
+
+    async fn wait_sent_count(transport: &FakeTransport, expected: usize) -> Vec<serde_json::Value> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let sent = transport.sent().await;
+                if sent.len() >= expected {
+                    break sent;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("requests sent in time")
+    }
+
+    fn hello_response(id: u64) -> serde_json::Value {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "generation": PROTOCOL_GENERATION,
+                "version": "0.1.22",
+                "core": {"id": "core-1", "name": "test-core"},
+                "framed": false,
+                "methods": ["hello", "events.subscribe"]
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn stream_with_transport_handles_snapshot_event_heartbeat_and_missed() {
+        let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let config = HerdrConfig::default();
+        let filter = EventFilter::sheeps("herd-1");
+        let (events_tx, mut events_rx) = mpsc::channel(16);
+        let (signals_tx, _signals_rx) = mpsc::unbounded_channel();
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let handle = tokio::spawn(async move {
+            stream_with_transport(
+                &config,
+                &filter,
+                1,
+                transport_ref,
+                &events_tx,
+                &signals_tx,
+                &mut shutdown_rx,
+            )
+            .await
+        });
+
+        let sent = wait_sent_count(&transport, 1).await;
+        let hello_id = sent[0]["id"].as_u64().unwrap();
+        transport.push_inbound(hello_response(hello_id));
+
+        let sent = wait_sent_count(&transport, 2).await;
+        let sub_id = sent[1]["id"].as_u64().unwrap();
+        assert_eq!(sent[1]["method"], EVENTS_SUBSCRIBE);
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "id": sub_id,
+            "result": {
+                "seq": 40,
+                "terminals": []
+            }
+        }));
+
+        let initial = events_rx.recv().await.unwrap();
+        assert!(matches!(
+            initial,
+            EventUpdate::Snapshot {
+                epoch: 1,
+                seq: 40,
+                cause: SnapshotCause::Initial,
+                ..
+            }
+        ));
+
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "seq": 41,
+                "type": "created",
+                "terminal": "t7",
+                "data": {
+                    "address": "t7",
+                    "labels": {"sheeps": "true", "sheeps.herd": "herd-1"},
+                    "argv": ["/bin/sh"],
+                    "cwd": "/workspace",
+                    "state": "live",
+                    "created_ms": 1763990000000_u64,
+                    "screen": "exact",
+                    "cols": 120,
+                    "rows": 40
+                }
+            }
+        }));
+        let event = events_rx.recv().await.unwrap();
+        assert!(matches!(
+            event,
+            EventUpdate::Event { epoch: 1, ref event } if event.seq == 41
+        ));
+
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "heartbeat",
+            "params": {"seq": 41}
+        }));
+        let heartbeat = events_rx.recv().await.unwrap();
+        assert!(matches!(
+            heartbeat,
+            EventUpdate::Heartbeat { epoch: 1, seq: 41 }
+        ));
+
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "missed",
+            "params": {
+                "seq": 50,
+                "terminals": []
+            }
+        }));
+        let missed = events_rx.recv().await.unwrap();
+        assert!(matches!(
+            missed,
+            EventUpdate::Snapshot {
+                epoch: 1,
+                seq: 50,
+                cause: SnapshotCause::Missed,
+                ..
+            }
+        ));
+
+        let _ = shutdown_tx.send(true);
+        handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stream_with_transport_rejects_unknown_children_of_machine() {
+        let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let config = HerdrConfig::default();
+        let mut filter = EventFilter::sheeps("herd-1");
+        filter.children_of = Some(TerminalRef::remote("core-1", "unknown-machine", "t1"));
+        let (events_tx, _events_rx) = mpsc::channel(16);
+        let (signals_tx, _signals_rx) = mpsc::unbounded_channel();
+        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let handle = tokio::spawn(async move {
+            stream_with_transport(
+                &config,
+                &filter,
+                1,
+                transport_ref,
+                &events_tx,
+                &signals_tx,
+                &mut shutdown_rx,
+            )
+            .await
+        });
+
+        let sent = wait_sent_count(&transport, 1).await;
+        let hello_id = sent[0]["id"].as_u64().unwrap();
+        transport.push_inbound(hello_response(hello_id));
+
+        let err = handle.await.unwrap().unwrap_err();
+        assert_eq!(err, HerdrError::MachineUnknown("unknown-machine".into()));
+    }
 }

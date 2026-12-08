@@ -118,6 +118,8 @@ pub struct App {
     pub auto_continue_on_limits: bool,
     pub settings_feedback: Option<String>,
     pub toast: Option<String>,
+    /// Tracks whether an explicit quit failed so a second confirm force-exits.
+    pub quit_confirm_failed: bool,
     /// Set when the loop must end. `Detach` leaves the runtime running;
     /// `Quit` is only set after an explicit shutdown.
     pub exit: Option<state::ExitAction>,
@@ -208,6 +210,7 @@ impl App {
             auto_continue_on_limits,
             settings_feedback: None,
             toast: None,
+            quit_confirm_failed: false,
             exit: None,
             connection_banner,
             runtime_error,
@@ -408,6 +411,7 @@ impl App {
         self.palette_query.clear();
         self.goto_query.clear();
         self.prefix = false;
+        self.quit_confirm_failed = false;
     }
 
     pub fn close_overlay(&mut self) {
@@ -421,6 +425,7 @@ impl App {
         self.menu_commands.clear();
         self.menu_target = None;
         self.menu_anchor = None;
+        self.quit_confirm_failed = false;
         if restore_attach.is_some() {
             self.mode = Mode::Attach;
         }
@@ -432,11 +437,21 @@ impl App {
     }
 
     /// Explicit shutdown: stop the runtime, then close the TUI.
+    /// If shutdown fails once, a second confirmation force-exits so the user
+    /// is never trapped in the TUI.
     pub fn confirm_quit(&mut self) {
+        if self.quit_confirm_failed {
+            self.exit = Some(state::ExitAction::Quit);
+            return;
+        }
         match self.runtime.shutdown() {
             Ok(()) => self.exit = Some(state::ExitAction::Quit),
             Err(error) => {
-                self.toast = Some(format!("quit failed: {}", error.to_lowercase()));
+                self.quit_confirm_failed = true;
+                self.toast = Some(format!(
+                    "quit failed: {} (press q again to force exit)",
+                    error.to_lowercase()
+                ));
                 self.needs_redraw = true;
             }
         }
@@ -1171,6 +1186,19 @@ impl App {
             return;
         }
         if self.overlay != Overlay::None {
+            if self.overlay == Overlay::Approval && !double {
+                match target {
+                    HitTarget::ApproveButton => {
+                        self.execute(CommandId::Approve);
+                        return;
+                    }
+                    HitTarget::RejectButton => {
+                        self.execute(CommandId::Reject);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             let index = self
                 .overlay_hit_targets
                 .iter()
@@ -1385,7 +1413,7 @@ impl App {
             CommandId::PageDown => self.scroll_terminal(-10),
             CommandId::Top => {
                 self.terminal_follow = false;
-                self.terminal_scroll = self.terminal_content_rows as usize;
+                self.terminal_scroll = super::runtime::TERMINAL_SCROLLBACK_CAPACITY;
             }
             CommandId::Bottom => {
                 self.terminal_follow = true;
@@ -2159,5 +2187,104 @@ mod tests {
         assert_eq!(app.overlay, Overlay::AppMenu);
         assert_ne!(app.toast.as_deref(), Some("copied to clipboard"));
         assert!(!app.screen_selection.is_active());
+    }
+
+    #[test]
+    fn clicking_approve_and_reject_inside_approval_overlay_executes_decision() {
+        let mut app = app();
+        app.select_first();
+        let bot_id = app.selected_bot_id.expect("selected bot");
+        app.snapshot
+            .bots
+            .iter_mut()
+            .find(|bot| bot.id == bot_id)
+            .expect("bot in snapshot")
+            .approval = Some(crate::tui::runtime::Approval {
+            id: "apr-1".into(),
+            action: "run".into(),
+            destination: "shell".into(),
+            payload: "echo ok".into(),
+            expires_in: Duration::from_secs(60),
+        });
+
+        app.handle_click(HitTarget::ApproveButton, false);
+        assert_eq!(app.overlay, Overlay::Approval);
+
+        app.handle_click(HitTarget::ApproveButton, false);
+        assert_eq!(app.overlay, Overlay::None);
+        assert_eq!(app.toast.as_deref(), Some("approval sent to the runtime"));
+
+        app.open_overlay(Overlay::Approval);
+        app.handle_click(HitTarget::RejectButton, false);
+        assert_eq!(app.overlay, Overlay::None);
+        assert_eq!(app.toast.as_deref(), Some("rejection sent to the runtime"));
+    }
+
+    #[test]
+    fn confirm_quit_allows_force_exit_after_shutdown_failure() {
+        struct FailingShutdownRuntime(MockRuntime);
+
+        impl RuntimePort for FailingShutdownRuntime {
+            fn snapshot(&mut self) -> Result<state::Snapshot, String> {
+                self.0.snapshot()
+            }
+            fn bind_terminal(
+                &mut self,
+                bot_id: BotId,
+            ) -> Result<Option<crate::tui::runtime::TerminalBinding>, String> {
+                self.0.bind_terminal(bot_id)
+            }
+            fn terminal_snapshot(&mut self, bot_id: BotId) -> Result<Vec<u8>, String> {
+                self.0.terminal_snapshot(bot_id)
+            }
+            fn subscribe(
+                &mut self,
+            ) -> Result<std::sync::mpsc::Receiver<crate::tui::runtime::RuntimeEvent>, String>
+            {
+                self.0.subscribe()
+            }
+            fn send_input(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
+                self.0.send_input(bot_id, bytes)
+            }
+            fn send_mouse(&mut self, bot_id: BotId, bytes: Vec<u8>) -> Result<(), String> {
+                self.0.send_mouse(bot_id, bytes)
+            }
+            fn resize(&mut self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String> {
+                self.0.resize(bot_id, rows, cols)
+            }
+            fn approve(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
+                self.0.approve(bot_id, approval_id)
+            }
+            fn reject(&mut self, bot_id: BotId, approval_id: &str) -> Result<(), String> {
+                self.0.reject(bot_id, approval_id)
+            }
+            fn shutdown(&mut self) -> Result<(), String> {
+                Err("daemon stuck".into())
+            }
+        }
+
+        let mut app = App::new(
+            Box::new(FailingShutdownRuntime(MockRuntime::new())),
+            TuiOptions {
+                plain: true,
+                unicode: false,
+                animation: false,
+                hour: Some(9),
+                color_level: ColorLevel::NoColor,
+            },
+        );
+        app.leader = Leader::default();
+
+        app.confirm_quit();
+        assert_eq!(app.exit, None);
+        assert!(app.quit_confirm_failed);
+        assert!(
+            app.toast
+                .as_deref()
+                .is_some_and(|msg| msg.contains("force exit"))
+        );
+
+        app.confirm_quit();
+        assert_eq!(app.exit, Some(state::ExitAction::Quit));
     }
 }

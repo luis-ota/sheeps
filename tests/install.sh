@@ -263,9 +263,23 @@ case_bad_arg() {
   new_case badarg
   run_install '../bad'
 }
+case_os() {
+  new_case os
+  env TEST_OS=Darwin FIXTURES="$CASE" SHEEPS_INSTALL_DIR="$CASE/dest" sh "$root/install.sh"
+}
 case_arch() {
   new_case arch
   env TEST_ARCH=aarch64 FIXTURES="$CASE" SHEEPS_INSTALL_DIR="$CASE/dest" sh "$root/install.sh"
+}
+case_archive_download_fail() {
+  new_case archivefail
+  rm -f "$CASE/dl_$ARCHIVE"
+  run_install
+}
+case_checksum_download_fail() {
+  new_case sumfail
+  rm -f "$CASE/dl_SHA256SUMS"
+  run_install
 }
 case_no_checksum_line() {
   new_case nosum
@@ -312,10 +326,34 @@ case_quiet_flag() { new_case quietflag; run_install --quiet; }
 case_bad_flag() { new_case badflag; run_install --bogus; }
 
 # Happy paths: install, explicit tag, idempotent reinstall.
+case_packaged_bundle() {
+  new_case packaged
+  printf 'Apache-2.0\n' > "$CASE/src/LICENSE"
+  printf '# sheeps\n' > "$CASE/src/README.md"
+  "$REAL_TAR" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+    -C "$CASE/src" -cf "$CASE/package.tar" sheeps LICENSE README.md
+  gzip -n -c "$CASE/package.tar" > "$CASE/dl_$ARCHIVE"
+  hash=$(sha256sum "$CASE/dl_$ARCHIVE" | cut -d' ' -f1)
+  printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
+  release_sized v1.2.3 false false "$CASE/dl_$ARCHIVE" > "$CASE/api_latest"
+  run_install
+}
+case_duplicate_member() {
+  new_case dupmember
+  "$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps sheeps
+  hash=$(sha256sum "$CASE/dl_$ARCHIVE" | cut -d' ' -f1)
+  printf '%s  %s\n' "$hash" "$ARCHIVE" > "$CASE/dl_SHA256SUMS"
+  release_sized v1.2.3 false false "$CASE/dl_$ARCHIVE" > "$CASE/api_latest"
+  run_install
+}
 expect_ok 'installs the latest stable release' case_latest
 cmp -s "$CASE/src/sheeps" "$CASE/dest/sheeps" || fail 'installed binary differs from archive content'
 [ -x "$CASE/dest/sheeps" ] || fail 'installed binary is not executable'
 pass 'installed binary matches the archive and is executable'
+expect_ok 'installs from a package-linux.sh style archive (sheeps, LICENSE, README.md)' case_packaged_bundle
+cmp -s "$CASE/src/sheeps" "$CASE/dest/sheeps" || fail 'installed binary differs from packaged archive content'
+[ ! -e "$CASE/dest/LICENSE" ] && [ ! -e "$CASE/dest/README.md" ] || fail 'extra archive members were installed into destination'
+pass 'packaged archive installs only sheeps'
 expect_ok 'installs an explicit tag' case_explicit
 expect_ok 'reinstall over an existing binary is idempotent' case_reinstall
 
@@ -327,7 +365,10 @@ expect_fail 'refuses a tag that differs from the request' 'release tag mismatch'
 expect_fail 'refuses a metadata tag with a line break' 'invalid release tag' case_tag_newline
 expect_fail 'refuses a requested version with a line break' 'expected a stable version' case_arg_newline
 expect_fail 'refuses a path-like version' 'expected a stable version' case_bad_arg
+expect_fail 'refuses an unsupported OS' 'unsupported platform' case_os
 expect_fail 'refuses an unsupported architecture' 'unsupported platform' case_arch
+expect_fail 'fails when archive download fails after metadata succeeds' 'archive download failed' case_archive_download_fail
+expect_fail 'fails when SHA256SUMS download fails after metadata succeeds' 'checksum file download failed' case_checksum_download_fail
 expect_fail 'refuses a missing checksum entry' 'no checksum for' case_no_checksum_line
 expect_fail 'refuses a checksum for another file name' 'no checksum for' case_wrong_name
 expect_fail 'refuses duplicate checksum entries' 'duplicate checksum entries' case_duplicate_checksum
@@ -415,7 +456,7 @@ printf 'payload\n' > "$CASE/src/payload"
 ln "$CASE/src/payload" "$CASE/src/sheeps"
 "$REAL_TAR" -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" payload sheeps
 seal_hostile
-hostile_run 'refuses a sheeps hardlink with an extra member' 'archive has members other than sheeps'
+hostile_run 'refuses a sheeps hardlink with an extra member' 'archive has unexpected members'
 
 # A valid sheeps member next to a ../ member. Only sheeps would be extracted,
 # but the archive is not the one the release publishes, so it is refused.
@@ -424,7 +465,8 @@ printf 'payload\n' > "$CASE/src/payload"
 "$REAL_TAR" -P --transform='s,^payload$,../../../escaped,' -C "$CASE/src" -czf "$CASE/dl_$ARCHIVE" sheeps payload
 "$REAL_TAR" -tzf "$CASE/dl_$ARCHIVE" | grep -Fxq '../../../escaped' || fail 'fixture lost its ../ member name'
 seal_hostile
-hostile_run 'refuses a valid sheeps archive with an extra ../ member' 'archive has members other than sheeps'
+hostile_run 'refuses a valid sheeps archive with an extra ../ member' 'archive has unexpected members'
+expect_fail 'refuses an archive with duplicate members' 'archive has duplicate members' case_duplicate_member
 
 # No sheeps member; the only member has a ../ name that would escape the
 # extraction directory. The installer must not extract it.

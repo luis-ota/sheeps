@@ -88,6 +88,14 @@ impl StoreError {
     pub(crate) fn from_sqlite(error: rusqlite::Error) -> Self {
         use rusqlite::ErrorCode;
 
+        if matches!(
+            error,
+            rusqlite::Error::FromSqlConversionFailure(_, _, _)
+                | rusqlite::Error::InvalidColumnType(_, _, _)
+        ) {
+            return Self::Corrupt;
+        }
+
         let Some(code) = error.sqlite_error_code() else {
             return Self::Sqlite("SQLite error without a code".to_owned());
         };
@@ -125,4 +133,13 @@ impl From<std::io::Error> for StoreError {
     fn from(error: std::io::Error) -> Self {
         Self::from_io(error)
     }
+}
+
+/// Wraps a row-level parse or validation failure as `FromSqlConversionFailure`
+/// so `StoreError::from_sqlite` surfaces it as `StoreError::Corrupt`.
+pub(crate) fn corrupt_row<E>(error: E) -> rusqlite::Error
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
 }

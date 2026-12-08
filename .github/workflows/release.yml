@@ -87,6 +87,7 @@ jobs:
           cargo test --locked --workspace
           cargo check --locked -p sheeps-chat-proof --no-default-features
           cargo test --locked -p sheeps-chat-proof --features render
+          bun run scripts/check-site.ts
           command -v shellcheck > /dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
           shellcheck -s sh install.sh tests/install.sh scripts/package-linux.sh
           sh tests/install.sh

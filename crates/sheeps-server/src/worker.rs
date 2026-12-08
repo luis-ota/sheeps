@@ -167,7 +167,7 @@ pub fn tick<P: SheepInvoker>(
                 match approval.state.as_str() {
                     "approved" => {
                         if let Err(error) =
-                            approvals::consume(&mut store, approval_id, &digest, now_ms)
+                            approvals::verify_approved(&mut store, approval_id, &digest, now_ms)
                         {
                             drop(store);
                             fail(
@@ -214,6 +214,9 @@ pub fn tick<P: SheepInvoker>(
     match invoker.invoke(&request) {
         Ok(receipt) if receipt.started => {
             let mut store = state.lock_store()?;
+            if needs_approval && let Some(approval_id) = lease.item.approval_id.as_deref() {
+                approvals::consume(&mut store, approval_id, &digest, now_ms)?;
+            }
             queue::complete(
                 &mut store,
                 &work_item_id,
@@ -300,4 +303,146 @@ fn fail(
         now_ms,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use sheeps_core::model::IdempotencyKey;
+    use sheeps_core::ports::{IdGenerator, UlidIdGenerator};
+
+    use super::*;
+    use crate::auth::TokenRegistry;
+    use crate::automation::{AutomationConfig, AutomationRegistry};
+    use crate::hooks::{HookConfig, HookRegistry};
+    use crate::http::Headers;
+    use crate::runtime::{Fence, InvocationReceipt, PersistedRun, SheepRegistry, SheepSpec};
+    use crate::server::ServerConfig;
+    use crate::store::approvals::{ApprovalDecision, HumanPrincipal};
+
+    struct FlakyInvoker {
+        attempts: AtomicUsize,
+        fail_until: usize,
+        persisted: PersistedRun,
+    }
+
+    impl FlakyInvoker {
+        fn new(fail_until: usize) -> Self {
+            let mut ids = UlidIdGenerator;
+            Self {
+                attempts: AtomicUsize::new(0),
+                fail_until,
+                persisted: PersistedRun {
+                    run_id: ids.run_id().unwrap(),
+                    attempt_id: ids.attempt_id().unwrap(),
+                    bot_id: ids.bot_id().unwrap(),
+                    idempotency_key: IdempotencyKey::new("auto:auto_1:wi_1").unwrap(),
+                },
+            }
+        }
+    }
+
+    impl SheepInvoker for FlakyInvoker {
+        fn invoke(&self, _request: &InvocationRequest) -> ServerResult<InvocationReceipt> {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+            if attempt < self.fail_until {
+                return Err(ServerError::Runtime("transient runtime outage"));
+            }
+            Ok(InvocationReceipt {
+                run_id: self.persisted.run_id.to_string(),
+                terminal_id: "term_1".to_owned(),
+                status: "working".to_owned(),
+                started: true,
+            })
+        }
+    }
+
+    fn setup_approved_state(now_ms: i64) -> (ServerState, String, String) {
+        let mut hooks = HookRegistry::new();
+        hooks
+            .add(HookConfig::new("hk_1", "ws", "github", "key_1", "secret"))
+            .unwrap();
+        let mut automation = AutomationConfig::new("auto_1", "ws", "reviewer", "review")
+            .on_webhook("hk_1", "github.push");
+        automation.requires_approval = true;
+        let mut automations = AutomationRegistry::new();
+        automations.add(automation).unwrap();
+        let mut sheep = SheepRegistry::new();
+        sheep
+            .add(
+                SheepSpec::new(
+                    "reviewer",
+                    "ws",
+                    vec!["provider".into()],
+                    PathBuf::from("/tmp/pasture"),
+                    Fence::Read,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let state = ServerState::new(
+            crate::testing::open_store(),
+            hooks,
+            TokenRegistry::new(),
+            automations,
+            sheep,
+            ServerConfig::default(),
+        );
+
+        let body = br#"{"ref":"main"}"#;
+        let ts = now_ms / 1_000;
+        let sig = crate::crypto::sign(b"secret", ts, "github.push", "github:push:1", body).unwrap();
+        let mut headers = Headers::new();
+        headers.insert("content-type", "application/json");
+        headers.insert("sheeps-key-id", "key_1");
+        headers.insert("sheeps-timestamp", &ts.to_string());
+        headers.insert("sheeps-signature", &format!("t={ts},v2={sig}"));
+        headers.insert("sheeps-event", "github.push");
+        headers.insert("idempotency-key", "github:push:1");
+        state
+            .accept_webhook("hk_1", &headers, body, now_ms)
+            .unwrap();
+
+        let invoker = FlakyInvoker::new(0);
+        let first = tick(&state, &invoker, now_ms + 1).unwrap();
+        let work_item_id = first.work_item_id.unwrap();
+        let approval_id = first.approval_id.unwrap();
+        let human = HumanPrincipal::from_local_session("human:pastor").unwrap();
+        state
+            .decide_approval(
+                &crate::auth::Principal::Human(human),
+                &approval_id,
+                ApprovalDecision::Approve,
+                "ok",
+                now_ms + 2,
+            )
+            .unwrap();
+        (state, work_item_id, approval_id)
+    }
+
+    #[test]
+    fn approved_work_item_retries_after_retryable_runtime_error() {
+        let now_ms = 1_795_000_000_000;
+        let (state, work_item_id, approval_id) = setup_approved_state(now_ms);
+        let invoker = FlakyInvoker::new(1);
+
+        // First invocation fails with a retryable runtime error.
+        let retry_tick = tick(&state, &invoker, now_ms + 3).unwrap();
+        assert!(retry_tick.run_id.is_none());
+        let item = state.work_item(&work_item_id).unwrap().unwrap();
+        assert_eq!(item.state, "queued");
+        assert_eq!(item.last_error.as_deref(), Some("runtime_unavailable"));
+        let approval = state.approval(&approval_id).unwrap().unwrap();
+        assert_eq!(approval.state, "approved");
+
+        // After backoff, the next tick retries and succeeds, consuming the approval.
+        let ok_tick = tick(&state, &invoker, now_ms + 10_000).unwrap();
+        assert!(ok_tick.run_id.is_some());
+        let item = state.work_item(&work_item_id).unwrap().unwrap();
+        assert_eq!(item.state, "succeeded");
+        let approval = state.approval(&approval_id).unwrap().unwrap();
+        assert_eq!(approval.state, "consumed");
+    }
 }

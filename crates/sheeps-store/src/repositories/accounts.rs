@@ -278,21 +278,18 @@ pub(crate) fn list_pool_accounts(
 
 pub(crate) fn map_wait_ticket(row: &rusqlite::Row<'_>) -> rusqlite::Result<WaitTicketRecord> {
     let admission: AdmitRoute = serde_json::from_value(
-        parse_json(&row.get::<_, String>(7)?, "wait request")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        parse_json(&row.get::<_, String>(7)?, "wait request").map_err(crate::error::corrupt_row)?,
     )
-    .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+    .map_err(crate::error::corrupt_row)?;
     let candidates = parse_string_list(&row.get::<_, String>(6)?, "wait candidates")
-        .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+        .map_err(crate::error::corrupt_row)?;
     Ok(WaitTicketRecord {
         ticket_id: row.get(0)?,
         run_id: row.get(1)?,
         step_id: row.get(2)?,
         pool_id: row.get(3)?,
-        reason: wait_reason(&row.get::<_, String>(4)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        state: wait_state(&row.get::<_, String>(5)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        reason: wait_reason(&row.get::<_, String>(4)?).map_err(crate::error::corrupt_row)?,
+        state: wait_state(&row.get::<_, String>(5)?).map_err(crate::error::corrupt_row)?,
         candidate_accounts: candidates,
         request: admission.request,
         owner: admission.owner,

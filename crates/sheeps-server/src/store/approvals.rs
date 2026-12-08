@@ -353,15 +353,35 @@ pub fn decide(
     Ok(record)
 }
 
-/// Marks the approved gate as consumed before the external effect.
-pub fn consume(
+/// Verifies that an approved gate is still valid for the exact digest and
+/// has not expired.
+pub fn verify_approved(
     store: &mut ServerStore,
     approval_id: &str,
     action_digest: &str,
     now_ms: i64,
 ) -> ServerResult<()> {
     let mut tx = store.transaction()?;
-    let record = get_from(&tx, approval_id)?.ok_or(ServerError::NotFound("approval"))?;
+    match validate_approved_tx(&mut tx, approval_id, action_digest, now_ms) {
+        Ok(_) => {
+            tx.commit()?;
+            Ok(())
+        }
+        Err(ServerError::ApprovalExpired) => {
+            tx.commit()?;
+            Err(ServerError::ApprovalExpired)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn validate_approved_tx(
+    tx: &mut Tx<'_>,
+    approval_id: &str,
+    action_digest: &str,
+    now_ms: i64,
+) -> ServerResult<ApprovalRecord> {
+    let record = get_from(tx, approval_id)?.ok_or(ServerError::NotFound("approval"))?;
     if record.action_digest != action_digest {
         return Err(ServerError::Conflict("action_digest_changed"));
     }
@@ -373,10 +393,28 @@ pub fn consume(
     }
     if now_ms >= record.expires_at_ms {
         let mut record = record;
-        expire_one(&mut tx, &mut record, now_ms)?;
-        tx.commit()?;
+        expire_one(tx, &mut record, now_ms)?;
         return Err(ServerError::ApprovalExpired);
     }
+    Ok(record)
+}
+
+/// Marks the approved gate as consumed after the external effect starts.
+pub fn consume(
+    store: &mut ServerStore,
+    approval_id: &str,
+    action_digest: &str,
+    now_ms: i64,
+) -> ServerResult<()> {
+    let mut tx = store.transaction()?;
+    let record = match validate_approved_tx(&mut tx, approval_id, action_digest, now_ms) {
+        Ok(record) => record,
+        Err(ServerError::ApprovalExpired) => {
+            tx.commit()?;
+            return Err(ServerError::ApprovalExpired);
+        }
+        Err(error) => return Err(error),
+    };
     tx.execute(
         "UPDATE approvals SET state = 'consumed', consumed_at_ms = ?2
          WHERE approval_id = ?1 AND state = 'approved'",

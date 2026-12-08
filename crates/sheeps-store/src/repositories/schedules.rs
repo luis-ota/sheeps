@@ -42,21 +42,18 @@ fn parse_missed(raw: &str) -> Result<MissedPolicy, StoreError> {
 
 fn map_schedule(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRecord> {
     Ok(ScheduleRecord {
-        schedule_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        bot_id: parse_bot_id(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        schedule_id: parse_ulid(&row.get::<_, String>(0)?).map_err(crate::error::corrupt_row)?,
+        bot_id: parse_bot_id(&row.get::<_, String>(1)?).map_err(crate::error::corrupt_row)?,
         name: row.get(2)?,
         cron: row.get(3)?,
         timezone: row.get(4)?,
         payload: crate::validation::parse_json(&row.get::<_, String>(5)?, "schedule payload")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        state: parse_state(&row.get::<_, String>(7)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
+        state: parse_state(&row.get::<_, String>(7)?).map_err(crate::error::corrupt_row)?,
         next_fire_at_ms: row.get(8)?,
         last_fire_at_ms: row.get(9)?,
         missed_policy: parse_missed(&row.get::<_, String>(10)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         created_at_ms: row.get(11)?,
         updated_at_ms: row.get(12)?,
     })

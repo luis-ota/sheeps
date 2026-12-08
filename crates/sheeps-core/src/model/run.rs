@@ -193,7 +193,7 @@ impl Run {
         created_at: Timestamp,
     ) -> DomainResult<Self> {
         if bot.is_archived() {
-            return Err(DomainError::Conflict(ConflictCode::BotBusy));
+            return Err(DomainError::Conflict(ConflictCode::BotArchived));
         }
         let bot_snapshot = bot.snapshot();
         let spec_hash =

@@ -58,7 +58,7 @@ async fn main() -> ExitCode {
                     }
                 }
             } else {
-                run_tui(tui::TuiOptions::from_plain(false), true).await
+                run_tui(tui::TuiOptions::from_plain(false), !cli.no_intro).await
             }
         }
         Some(Command::Onboarding {
@@ -104,10 +104,7 @@ async fn main() -> ExitCode {
             };
             ExitCode::from(onboarding::run(&options))
         }
-        Some(Command::Doctor) => {
-            doctor().await;
-            ExitCode::SUCCESS
-        }
+        Some(Command::Doctor) => doctor().await,
         Some(Command::Chat {
             bot,
             role,
@@ -269,7 +266,9 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Some(Command::Tui { plain }) => run_tui(tui::TuiOptions::from_plain(plain), true).await,
+        Some(Command::Tui { plain }) => {
+            run_tui(tui::TuiOptions::from_plain(plain), !cli.no_intro).await
+        }
     }
 }
 
@@ -362,8 +361,9 @@ fn greeting() {
 }
 
 /// Environment diagnostic — queries the real `hc` and opens the durable store.
-async fn doctor() {
+async fn doctor() -> ExitCode {
     let ctx = service::AppContext::default();
+    let mut healthy = true;
 
     println!("🐑 sheeps doctor");
     println!("  binary:       sheeps v{}", env!("CARGO_PKG_VERSION"));
@@ -375,7 +375,10 @@ async fn doctor() {
 
     match ctx.open_store() {
         Ok(store) => println!("  store:        ok at {}", store.path().display()),
-        Err(err) => println!("  store:        failed: {err}"),
+        Err(err) => {
+            println!("  store:        failed: {err}");
+            healthy = false;
+        }
     }
 
     let config = sheeps_herdr::HerdrConfig {
@@ -390,18 +393,28 @@ async fn doctor() {
             caps.core_version,
             caps.protocol_generation
         ),
-        Ok(Err(err)) => println!("  herdr-core:   failed: {err}"),
-        Err(_) => println!("  herdr-core:   connection timeout"),
+        Ok(Err(err)) => {
+            println!("  herdr-core:   failed: {err}");
+            healthy = false;
+        }
+        Err(_) => {
+            println!("  herdr-core:   connection timeout");
+            healthy = false;
+        }
     }
 
     match paths::config_dir() {
-        Some(dir) => println!(
-            "  config dir:   {} (not created at this stage)",
-            dir.display()
-        ),
+        Some(dir) if dir.exists() => println!("  config dir:   {}", dir.display()),
+        Some(dir) => println!("  config dir:   {} (not created)", dir.display()),
         None => println!("  config dir:   undetermined on this platform"),
     }
 
     println!();
     println!("  The store and runtime above are real; the TUI uses the same connection.");
+
+    if healthy {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
