@@ -43,6 +43,8 @@ pub struct WebToolsLimits {
     pub job_ttl_ms: u64,
     /// Short idempotency replay window for reads and maps.
     pub idempotency_ttl_ms: u64,
+    /// Maximum retained idempotency entries.
+    pub max_idempotency_entries: usize,
     /// Hard inline read cap.
     pub max_inline_bytes: usize,
     /// Hard artifact cap.
@@ -79,6 +81,7 @@ impl Default for WebToolsLimits {
             approval_ttl_ms: 5 * 60 * 1_000,
             job_ttl_ms: 55 * 60 * 1_000,
             idempotency_ttl_ms: 5 * 60 * 1_000,
+            max_idempotency_entries: 1_024,
             max_inline_bytes: 100 * 1024,
             max_artifact_bytes: 50 * 1024 * 1024,
             max_links: 500,
@@ -268,27 +271,78 @@ impl WebToolsGateway {
     }
 
     fn idempotent_get(&mut self, key: &str, now: Timestamp) -> Option<ToolOutcome> {
-        let expired = self.idempotency.get(key).is_some_and(|entry| {
-            age_secs(now, entry.created_at) * 1_000 > self.limits.idempotency_ttl_ms
-        });
-        if expired {
-            self.idempotency.remove(key);
-        }
-        self.idempotency.get(key).map(|entry| entry.outcome.clone())
+        idempotent_get_from(
+            &mut self.idempotency,
+            key,
+            now,
+            self.limits.idempotency_ttl_ms,
+        )
     }
 
     fn idempotent_put(&mut self, key: String, outcome: ToolOutcome, now: Timestamp) {
-        self.idempotency.retain(|_, entry| {
-            age_secs(now, entry.created_at) * 1_000 <= self.limits.idempotency_ttl_ms
-        });
-        self.idempotency.insert(
+        idempotent_put_into(
+            &mut self.idempotency,
             key,
-            IdempotentEntry {
-                outcome,
-                created_at: now,
-            },
+            outcome,
+            now,
+            self.limits.idempotency_ttl_ms,
+            self.limits.max_idempotency_entries,
         );
     }
+}
+
+fn idempotent_get_from(
+    entries: &mut BTreeMap<String, IdempotentEntry>,
+    key: &str,
+    now: Timestamp,
+    ttl_ms: u64,
+) -> Option<ToolOutcome> {
+    let expired = entries
+        .get(key)
+        .is_some_and(|entry| now.duration_since(entry.created_at).unwrap_or(0) > ttl_ms);
+    if expired {
+        entries.remove(key);
+        return None;
+    }
+    entries.get(key).map(|entry| entry.outcome.clone())
+}
+
+fn idempotent_put_into(
+    entries: &mut BTreeMap<String, IdempotentEntry>,
+    key: String,
+    outcome: ToolOutcome,
+    now: Timestamp,
+    ttl_ms: u64,
+    max_entries: usize,
+) {
+    entries.retain(|_, entry| now.duration_since(entry.created_at).unwrap_or(0) <= ttl_ms);
+    if max_entries == 0 {
+        entries.clear();
+        return;
+    }
+    let limit = if entries.contains_key(&key) {
+        max_entries
+    } else {
+        max_entries.saturating_sub(1)
+    };
+    while entries.len() > limit {
+        let Some(oldest_key) = entries
+            .iter()
+            .filter(|(existing_key, _)| *existing_key != &key)
+            .min_by_key(|(existing_key, entry)| (entry.created_at.as_millis(), *existing_key))
+            .map(|(existing_key, _)| existing_key.clone())
+        else {
+            break;
+        };
+        entries.remove(&oldest_key);
+    }
+    entries.insert(
+        key,
+        IdempotentEntry {
+            outcome,
+            created_at: now,
+        },
+    );
 }
 
 #[derive(Debug)]
@@ -719,5 +773,100 @@ impl WebToolsGateway {
         if !may_have_charged {
             let _ = self.accounting.release(identity, operation_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::CachePurgeOutcome;
+
+    fn sample_outcome(purged_entries: u64) -> ToolOutcome {
+        ToolOutcome::CachePurged(CachePurgeOutcome {
+            workspace_id: "ws".into(),
+            purged_entries,
+        })
+    }
+
+    #[test]
+    fn idempotency_ttl_respects_subsecond_precision() {
+        let mut entries = BTreeMap::new();
+        let created_at = Timestamp::from_millis(1_000);
+        idempotent_put_into(
+            &mut entries,
+            "k1".into(),
+            sample_outcome(1),
+            created_at,
+            500,
+            8,
+        );
+
+        assert!(
+            idempotent_get_from(&mut entries, "k1", Timestamp::from_millis(1_500), 500).is_some(),
+            "entry must remain valid at exact sub-second TTL boundary"
+        );
+        assert!(
+            idempotent_get_from(&mut entries, "k1", Timestamp::from_millis(1_501), 500).is_none(),
+            "entry must expire 1ms after sub-second TTL without waiting for a full second"
+        );
+        assert!(!entries.contains_key("k1"));
+    }
+
+    #[test]
+    fn idempotency_evicts_oldest_entries_at_capacity() {
+        let mut entries = BTreeMap::new();
+        idempotent_put_into(
+            &mut entries,
+            "k1".into(),
+            sample_outcome(1),
+            Timestamp::from_millis(100),
+            5_000,
+            2,
+        );
+        idempotent_put_into(
+            &mut entries,
+            "k2".into(),
+            sample_outcome(2),
+            Timestamp::from_millis(200),
+            5_000,
+            2,
+        );
+        idempotent_put_into(
+            &mut entries,
+            "k3".into(),
+            sample_outcome(3),
+            Timestamp::from_millis(300),
+            5_000,
+            2,
+        );
+
+        assert_eq!(entries.len(), 2);
+        assert!(!entries.contains_key("k1"), "oldest entry must be evicted");
+        assert!(entries.contains_key("k2"));
+        assert!(entries.contains_key("k3"));
+
+        // Updating an existing key at capacity must not evict the other entry.
+        idempotent_put_into(
+            &mut entries,
+            "k2".into(),
+            sample_outcome(20),
+            Timestamp::from_millis(400),
+            5_000,
+            2,
+        );
+        assert_eq!(entries.len(), 2);
+        assert!(entries.contains_key("k2"));
+        assert!(entries.contains_key("k3"));
+
+        // Zero capacity retains nothing.
+        idempotent_put_into(
+            &mut entries,
+            "k4".into(),
+            sample_outcome(4),
+            Timestamp::from_millis(500),
+            5_000,
+            0,
+        );
+        assert!(entries.is_empty());
     }
 }

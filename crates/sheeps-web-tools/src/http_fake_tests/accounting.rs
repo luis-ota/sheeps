@@ -765,3 +765,62 @@ async fn lite_rate_limit_after_ambiguous_first_attempt_keeps_the_reservation() {
             > 0
     );
 }
+
+#[tokio::test]
+async fn idempotent_web_replay_does_not_consume_minute_quota() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/scrape"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {
+                "markdown": "# One",
+                "links": [],
+                "metadata": {"statusCode": 200}
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (accounting, calls) = spied_accounting();
+    let mut gateway = gateway_for(&server, FixedClock::new(), accounting);
+    let principal = principal(SearchGrant::empty(), web_grant(50, 1, 1));
+    let meta = RequestMeta {
+        idempotency_key: Some("idem-read-1".into()),
+        ..RequestMeta::default()
+    };
+
+    let first = gateway
+        .invoke(
+            &principal,
+            call("web.read", json!({"url": "https://example.com/one"})),
+            meta.clone(),
+        )
+        .await
+        .unwrap();
+    let debits_after_first = calls.debit.load(Ordering::SeqCst);
+
+    let replay = gateway
+        .invoke(
+            &principal,
+            call("web.read", json!({"url": "https://example.com/one"})),
+            meta,
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(
+        calls.debit.load(Ordering::SeqCst),
+        debits_after_first,
+        "idempotent replay must not debit per-minute or page quota"
+    );
+
+    let err = invoke(
+        &mut gateway,
+        &principal,
+        "web.read",
+        json!({"url": "https://example.com/two"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, ToolError::RateLimit("sheep_web_minute"));
+}

@@ -78,6 +78,18 @@ impl WebKind {
             Self::CrawlStatus { .. } | Self::CrawlCancel { .. } => Vec::new(),
         }
     }
+
+    fn idempotency_key(&self) -> Option<&str> {
+        match self {
+            Self::Read {
+                idempotency_key, ..
+            }
+            | Self::Links {
+                idempotency_key, ..
+            } => Some(idempotency_key.as_str()),
+            _ => None,
+        }
+    }
 }
 
 /// Screen every string this dispatch sends to Firecrawl Local with the same
@@ -205,6 +217,11 @@ impl WebToolsGateway {
                 .verify_connect(&url.addresses, &observed)
                 .await?;
         }
+        if let Some(idempotency_key) = prepared.kind.idempotency_key() {
+            if let Some(outcome) = self.idempotent_get(idempotency_key, now) {
+                return Ok((outcome, prepared.class, approved));
+            }
+        }
         self.debit_quota(
             principal,
             &new_operation_id(),
@@ -222,9 +239,6 @@ impl WebToolsGateway {
                 url,
                 idempotency_key,
             } => {
-                if let Some(outcome) = self.idempotent_get(&idempotency_key, now) {
-                    return Ok((outcome, prepared.class, approved));
-                }
                 self.debit_quota(
                     principal,
                     &new_operation_id(),
@@ -246,9 +260,6 @@ impl WebToolsGateway {
                 limit,
                 idempotency_key,
             } => {
-                if let Some(outcome) = self.idempotent_get(&idempotency_key, now) {
-                    return Ok((outcome, prepared.class, approved));
-                }
                 self.debit_quota(
                     principal,
                     &new_operation_id(),
