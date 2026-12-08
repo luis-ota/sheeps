@@ -669,3 +669,67 @@ fn opencode_chat_and_scrolled_composer_plain_mode_is_pure_ascii() {
         );
     }
 }
+
+#[test]
+fn detail_overlay_clears_bold_modifier_from_underlying_welcome_card() {
+    use ratatui::style::Modifier;
+
+    let mut screen = test_screen(Stage::Welcome);
+    screen.explain_welcome();
+    let (_, _, buffer) = render_layout(&screen, 120, 36);
+    for y in 0..buffer.area.height {
+        let row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        if let Some(col) = row.find("sheeps is a terminal control plane") {
+            let len = "sheeps is a terminal control plane".chars().count() as u16;
+            for x in col as u16..col as u16 + len {
+                assert!(
+                    !buffer[(x, y)].modifier.contains(Modifier::BOLD),
+                    "detail body cell ({x}, {y}) inherited BOLD modifier"
+                );
+            }
+            return;
+        }
+    }
+    panic!("expected welcome detail line in rendered buffer");
+}
+
+#[test]
+fn degraded_model_banner_is_gated_to_brain_stage() {
+    for stage in [Stage::Welcome, Stage::CliSelect, Stage::TeamChat] {
+        let mut screen = test_screen(stage);
+        screen.degraded_models = true;
+        screen.setup_problem();
+        assert!(
+            screen.problem.is_none(),
+            "{stage:?} should not show model config warning"
+        );
+    }
+
+    let mut brain = test_screen(Stage::Brain);
+    brain.degraded_models = true;
+    brain.setup_problem();
+    assert!(
+        brain
+            .problem
+            .as_deref()
+            .is_some_and(|line| line.contains("no local model config")),
+        "Brain stage should show model config warning"
+    );
+}
+
+#[test]
+fn activating_without_fallback_avoids_redundant_fallback_copy() {
+    let mut screen = test_screen(Stage::Activating);
+    screen.fallback = None;
+    let (text, _) = render_size(&screen, 100, 30);
+    assert!(
+        text.contains("no fallback"),
+        "expected 'no fallback' in activating card:\n{text}"
+    );
+    assert!(
+        !text.contains("fallback no fallback"),
+        "redundant 'fallback no fallback' in activating card:\n{text}"
+    );
+}

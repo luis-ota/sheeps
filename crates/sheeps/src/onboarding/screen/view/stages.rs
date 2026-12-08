@@ -213,9 +213,12 @@ pub(super) fn activation(canvas: &mut Canvas<'_>, screen: &Screen, body: Rect) {
         "bento is awake",
         panel_accent_bold(palette),
     );
-    let fallback = screen.fallback.as_deref().unwrap_or("no fallback");
+    let fallback = match screen.fallback.as_deref() {
+        Some(name) => format!("fallback {name}"),
+        None => "no fallback".to_owned(),
+    };
     let detail = format!(
-        "{} · {} · fallback {}",
+        "{} · {} · {}",
         engine,
         screen.plan.medium.as_deref().unwrap_or("cli default"),
         fallback

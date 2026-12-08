@@ -1059,7 +1059,7 @@ impl Screen {
         self.problem = match self.stage {
             Stage::Blocked => Some("! no supported cli is installed · bento explains".to_owned()),
             Stage::WaitingInput => Some("! no authenticated cli · bento explains".to_owned()),
-            _ if self.degraded_models => Some(format!(
+            Stage::Brain if self.degraded_models => Some(format!(
                 "! no local model config for {} · using cli default",
                 self.engine.as_deref().unwrap_or("this cli")
             )),

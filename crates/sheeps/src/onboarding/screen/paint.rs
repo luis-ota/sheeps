@@ -119,6 +119,7 @@ impl Canvas<'_> {
         for y in rect.top()..rect.bottom().min(self.area.bottom()) {
             for x in rect.left()..rect.right().min(self.area.right()) {
                 if let Some(cell) = self.buf.cell_mut(Position::new(x, y)) {
+                    cell.reset();
                     cell.set_symbol(" ");
                     cell.set_style(style);
                 }
