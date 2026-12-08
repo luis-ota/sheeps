@@ -129,3 +129,65 @@ impl IdGenerator for UlidIdGenerator {
         Ok(AuditId::from_ulid(Ulid::new()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ulid_id_generator_produces_distinct_ids_for_all_types() {
+        let mut generator = UlidIdGenerator;
+
+        assert_ne!(generator.bot_id().unwrap(), generator.bot_id().unwrap());
+        assert_ne!(generator.run_id().unwrap(), generator.run_id().unwrap());
+        assert_ne!(
+            generator.attempt_id().unwrap(),
+            generator.attempt_id().unwrap()
+        );
+        assert_ne!(
+            generator.approval_id().unwrap(),
+            generator.approval_id().unwrap()
+        );
+        assert_ne!(
+            generator.artifact_id().unwrap(),
+            generator.artifact_id().unwrap()
+        );
+        assert_ne!(
+            generator.memory_id().unwrap(),
+            generator.memory_id().unwrap()
+        );
+        assert_ne!(
+            generator.schedule_id().unwrap(),
+            generator.schedule_id().unwrap()
+        );
+        assert_ne!(generator.event_id().unwrap(), generator.event_id().unwrap());
+        assert_ne!(
+            generator.correlation_id().unwrap(),
+            generator.correlation_id().unwrap()
+        );
+        assert_ne!(
+            generator.session_id().unwrap(),
+            generator.session_id().unwrap()
+        );
+        assert_ne!(
+            generator.message_id().unwrap(),
+            generator.message_id().unwrap()
+        );
+        assert_ne!(generator.part_id().unwrap(), generator.part_id().unwrap());
+        assert_ne!(generator.turn_id().unwrap(), generator.turn_id().unwrap());
+        assert_ne!(
+            generator.queue_item_id().unwrap(),
+            generator.queue_item_id().unwrap()
+        );
+        assert_ne!(
+            generator.chat_approval_id().unwrap(),
+            generator.chat_approval_id().unwrap()
+        );
+        assert_ne!(generator.grant_id().unwrap(), generator.grant_id().unwrap());
+        assert_ne!(
+            generator.chat_event_id().unwrap(),
+            generator.chat_event_id().unwrap()
+        );
+        assert_ne!(generator.audit_id().unwrap(), generator.audit_id().unwrap());
+    }
+}

@@ -39,7 +39,7 @@ impl<'a> DomainService<'a> {
             .load_bot(bot_id)?
             .ok_or_else(|| DomainError::not_found("bot", bot_id))?;
         if bot.is_archived() {
-            return Err(DomainError::Conflict(ConflictCode::BotBusy));
+            return Err(DomainError::Conflict(ConflictCode::BotArchived));
         }
         if let Some(existing_id) = tx.find_run_by_idempotency(bot.id, &request.idempotency_key)? {
             let existing = tx
@@ -675,7 +675,7 @@ mod tests {
             service(&clock, &mut ids)
                 .create_run(&mut store, bot_id(), new_run("key-archived"))
                 .unwrap_err(),
-            DomainError::Conflict(ConflictCode::BotBusy)
+            DomainError::Conflict(ConflictCode::BotArchived)
         );
     }
 

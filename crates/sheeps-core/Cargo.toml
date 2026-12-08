@@ -1,6 +1,6 @@
 [package]
 name = "sheeps-core"
-description = "Camada de domínio do control plane do Sheeps (independente de adaptadores e persistência)"
+description = "Domain layer of the Sheeps control plane (independent of adapters and persistence)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

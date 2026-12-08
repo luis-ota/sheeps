@@ -175,3 +175,77 @@ pub trait AccountingStore: Send + Sync {
     /// none. Identical replay verifies the persisted rows and debits nothing.
     fn debit(&self, request: &QuotaDebit) -> AccountingResult<()>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ulid::Ulid;
+
+    fn sample_identity() -> AccountingIdentity {
+        AccountingIdentity {
+            workspace_id: "ws-1".to_owned(),
+            bot_id: BotId::from_ulid(Ulid::from_parts(1, 2)),
+            run_id: RunId::from_ulid(Ulid::from_parts(3, 4)),
+        }
+    }
+
+    #[test]
+    fn budget_usage_committed_micros_adds_and_saturates() {
+        let normal = BudgetUsage {
+            reserved_micros: 150,
+            spent_micros: 250,
+        };
+        assert_eq!(normal.committed_micros(), 400);
+
+        let saturated = BudgetUsage {
+            reserved_micros: u64::MAX - 5,
+            spent_micros: 10,
+        };
+        assert_eq!(saturated.committed_micros(), u64::MAX);
+    }
+
+    #[test]
+    fn budget_reservation_serde_roundtrip() {
+        let reservation = BudgetReservation {
+            identity: sample_identity(),
+            operation_id: "op-search-1".to_owned(),
+            scope: BudgetScope::SearchDeep,
+            utc_day: 20_500,
+            amount_micros: 1_250,
+            run_limit_micros: 5_000,
+            daily_limit_micros: 25_000,
+        };
+        let encoded = serde_json::to_string(&reservation).expect("serialize BudgetReservation");
+        let decoded: BudgetReservation =
+            serde_json::from_str(&encoded).expect("deserialize BudgetReservation");
+        assert_eq!(decoded, reservation);
+    }
+
+    #[test]
+    fn quota_debit_serde_roundtrip() {
+        let debit = QuotaDebit {
+            identity: sample_identity(),
+            operation_id: "op-web-1".to_owned(),
+            occurred_at_ms: 1_700_000_000_000,
+            dimensions: vec![
+                QuotaDimension {
+                    counter: WEB_PAGES.to_owned(),
+                    scope: QuotaScope::Run,
+                    window_start_ms: 0,
+                    amount: 2,
+                    limit: 50,
+                },
+                QuotaDimension {
+                    counter: WEB_MINUTE_REQUESTS.to_owned(),
+                    scope: QuotaScope::Bot,
+                    window_start_ms: 1_699_999_940_000,
+                    amount: 1,
+                    limit: 10,
+                },
+            ],
+        };
+        let encoded = serde_json::to_string(&debit).expect("serialize QuotaDebit");
+        let decoded: QuotaDebit = serde_json::from_str(&encoded).expect("deserialize QuotaDebit");
+        assert_eq!(decoded, debit);
+    }
+}
