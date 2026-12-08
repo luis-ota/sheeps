@@ -7,15 +7,15 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-research-8BDDB5?style=for-the-badge" alt="Status: research">
+  <img src="https://img.shields.io/badge/release-v0.2.0-8BDDB5?style=for-the-badge" alt="Release: v0.2.0">
   <img src="https://img.shields.io/badge/core-herdr--core-FFF6D6?style=for-the-badge" alt="Core: herdr-core">
-  <img src="https://img.shields.io/badge/stack-Rust%20proposed-BEAAEB?style=for-the-badge" alt="Stack: Rust proposed">
+  <img src="https://img.shields.io/badge/stack-Rust-BEAAEB?style=for-the-badge" alt="Stack: Rust">
   <img src="https://img.shields.io/badge/license-Apache--2.0-92A491?style=for-the-badge" alt="License: Apache-2.0">
 </p>
 
 > **Project page (English and Portuguese):** https://luis-ota.github.io/sheeps/ (`/pt-br/` for Portuguese). It goes live only after the repository is made public and GitHub Pages is enabled.
 >
-> **Current phase:** research plus a working local slice. The `sheeps` binary ships the TUI, onboarding, durable memory, chat M0–M3 and the Codex/OpenAI account registry, deterministic admission and durable capacity-wait scheduler (all on `main`). **The browser, web-tools and server crates (`sheeps-browser`, `sheeps-web-tools`, `sheeps-server`) are not wired to the binary**: no `browser.*`, `web.*`, `search.*` or HTTP edge is reachable from `sheeps` today. The remaining product milestones are still proposals.
+> **Current phase:** `v0.2.0` local control plane. The `sheeps` binary ships the TUI, onboarding, durable memory, chat M0–M3, `agy` engine support, and the Codex/OpenAI account registry, deterministic admission and durable capacity-wait scheduler (all on `main`). **The browser, web-tools and server crates (`sheeps-browser`, `sheeps-web-tools`, `sheeps-server`) are not wired to the binary**: no `browser.*`, `web.*`, `search.*` or HTTP edge is reachable from `sheeps` today. The remaining product milestones are still proposals.
 
 ---
 
@@ -69,20 +69,18 @@ Sandbox / VM / dedicated user / remote host
 
 > **Herdr runs. sheeps decides, approves and records.**
 
-## 🎯 Proposed MVP
+## 🎯 MVP status
 
-- [ ] Interactive TUI with mouse and keyboard
-- [ ] Colored little sheep with identity and state
-- [ ] One validated provider adapter
-- [ ] One Herdr terminal per run
-- [ ] SQLite WAL with durable queue and outbox
-- [ ] Allow/deny policy and human approval
-- [ ] Artifacts, checks and audit trail
-- [ ] Basic memory and sheep templates
-- [ ] Local routines without overlap
-- [ ] JSON output for CI and automation
-
-No item is approved as final scope.
+- [x] Interactive TUI with mouse and keyboard
+- [x] Colored little sheep with identity and state
+- [x] One validated provider adapter (`codex`, `opencode`, plus partial `agy`)
+- [x] One Herdr terminal per run
+- [x] SQLite WAL with durable queue and outbox
+- [x] Allow/deny policy and human approval (opt-in chat action mediation)
+- [ ] Artifacts, checks and audit trail (audit log shipped; chat `/diff` and `/checks` planned)
+- [x] Basic memory and sheep templates (`bento` onboarding and durable memory)
+- [ ] Local routines without overlap (`sheeps-server` not wired to binary)
+- [x] JSON output for CI and automation
 
 ### First increment after the MVP: `capataz`
 
@@ -113,12 +111,22 @@ The recommended delivery is incremental: **F0** shadow (read-only and plans), **
 | [TUI interaction](docs/research/tui-interaction.md) | Mouse, keyboard, resize and restore | Consolidated |
 | [UX patterns](docs/research/tui-ux-patterns.md) | OpenCode and Herdr TUI | Consolidated |
 | [Target architecture](docs/architecture/target.md) | Control plane, domain and security | Proposal |
+| [Account routing architecture](docs/architecture/account-routing.md) | Same-CLI rotation and recovery architecture | Proposal |
+| [Account routing implementation](docs/architecture/account-routing-implementation.md) | Registry, admission and capacity-wait contract | Implemented slice |
 | [Product and MVP](docs/product/mvp.md) | Journeys, commands and criteria | Proposal |
+| [Account routing product](docs/product/account-routing.md) | User guarantees, UX and milestones | Proposal |
 | [TUI direction](docs/product/tui-direction.md) | Visuals, sheep, colors and animation | Requirement + study |
+| [Canvas](docs/product/canvas.md) | Pasture view, sheep sprites and message pulses | Implemented |
+| [Integrations](docs/product/integrations.md) | Detection, install/login checks and activation | Partial |
 | [Onboarding and capataz](docs/product/onboarding-capataz.md) | First run, `bento`, permissions and phases | Proposal |
 | [capataz architecture](docs/architecture/capataz.md) | Grants, intent, plans, audit and isolation | Proposal |
 | [Engineering foundation](docs/engineering/foundation.md) | Stack, repository and quality | Proposal |
-| [Open questions](docs/open-questions.md) | Decisions that still depend on validation | Open |
+| [Bot chat plan](docs/engineering/bot-chat-plan.md) | M0–M3 merged; M4–M6 planned | Partial |
+| [TUI performance](docs/engineering/tui-performance.md) | p99 targets and benchmarks | Measured |
+| [Instabox workflow](docs/engineering/instabox.md) | Shared CI and local queue validation | Operational |
+| [Engine `agy`](docs/engines/agy.md) | Detection, `sheeps chat --adapter agy` and scope | Partial |
+| [Project page](docs/site.md) | Static site in `site/` and verification | Implemented |
+| [Open questions](docs/open-questions.md) | Resolved choices and remaining open items | Living |
 | [ADRs](docs/decisions/README.md) | Process and proposed decisions | Proposal |
 
 ## Account routing slice
@@ -193,28 +201,37 @@ gh repo clone luis-ota/sheeps
 cd sheeps
 ```
 
-## Binary installation
+## Installation (`v0.2.0`)
 
-The installer fetches a **published, non-draft, stable** GitHub release. It
-works only when the repository is public and such a release exists; otherwise
-it exits with `no published release found`. The repository is currently private
-and no release has been published, so the installer cannot fetch a binary yet.
+### Binary installation (Linux x86_64)
+
+Quick install for the latest published release (`v0.2.0`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh
+```
+
+The installer fetches a **published, non-draft, stable** GitHub release (requiring the repository to be public for anonymous downloads; otherwise it exits with `no published release found`).
 Current target: Linux x86_64.
 Requirements: `curl`, `jq`, `tar`, `sha256sum`. The default destination is
 `~/.local/bin` (no sudo); set `SHEEPS_INSTALL_DIR` to choose another directory.
 
-Inspect the installer before running it:
+Or inspect the installer before running it:
 
 ```sh
 curl -fsSLo install.sh https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh
 less install.sh
 sh install.sh             # latest stable release
-sh install.sh v1.2.3      # an explicit published version
+sh install.sh v0.2.0      # an explicit published version
 sh install.sh --quiet     # no animation and no step lines
 ```
 
-Piping straight into a shell also works, but runs code you have not read:
-`curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh`.
+### Build from source
+
+```sh
+cargo build --release --locked -p sheeps
+./target/release/sheeps --help
+```
 
 On an interactive terminal the installer shows a small animation while the
 download and checksum run: the sheep, a few feature cards and a progress bar

@@ -6,6 +6,8 @@ shipped feature, and an entry here describes only behavior the code has.
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 
 - `agy` (Google Antigravity CLI) is a supported engine id, with partial scope.
@@ -23,6 +25,22 @@ shipped feature, and an entry here describes only behavior the code has.
   `"status": "login_not_checked"` and `"login_unchecked": true`.
 - Documentation: [the agy engine note](docs/engines/agy.md) lists what is and is
   not supported, the official sign-in path and the provenance of the binary.
+- Onboarding Codex team brain: conversational team drafting via bounded
+  read-only `codex exec`, model cache tier suggestions, `recommended_tools`
+  validation, and hardware bar cursor polish.
+
+### Fixed
+
+- `sheeps-herdr`: fixed event subscription, stdio, and chat handling edge cases.
+- `sheeps-store`: added explicit corrupt-row reporting instead of silent skips.
+- `sheeps-server`: fixed auth, retry, and graceful shutdown handling (crate
+  remains unwired from the `sheeps` binary).
+- TUI: fixed continuous multi-event mouse drag, approval modal mouse buttons,
+  `Home` scrollback-to-top, and `sheeps doctor` non-zero exit codes on failure.
+- `install.sh`: allowed release tarballs containing `sheeps` plus optional
+  `LICENSE` and `README.md` matching `scripts/package-linux.sh`.
+- `site/`: responsive topbar wrapping at 651–800px, compact mobile 2-row header,
+  `.security` grid alignment, copy button, and `v0.2.0` release instructions.
 
 ## [0.1.0] - 2026-11-29
 
@@ -55,7 +73,7 @@ publishes by hand, and no other platform is built.
 - Name rule for `sheeps bots add`: a name is refused when it is empty, longer
   than 200 bytes, padded with spaces, contains a control or invisible character,
   contains whitespace other than the space (U+2028, U+2029, no-break space), or
-  parses as a bot id. It must not be in Unicode NFC or NFKC form (decomposed
+  parses as a bot id. It must be in Unicode NFC and NFKC form (decomposed
   accents, fullwidth letters, ordinal and long-s forms are refused). It must use
   one script of Latin, Greek or Cyrillic, with digits, space, `-`, `_` and `.`
   as common characters, so a Cyrillic `а` in a Latin word is refused. Marks must
