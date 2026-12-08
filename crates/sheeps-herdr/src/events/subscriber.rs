@@ -382,7 +382,8 @@ mod tests {
                 "version": "0.1.22",
                 "core": {"id": "core-1", "name": "test-core"},
                 "framed": false,
-                "methods": ["hello", "events.subscribe"]
+                "methods": ["hello", "events.subscribe"],
+                "features": []
             }
         })
     }
