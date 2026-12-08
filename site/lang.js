@@ -29,22 +29,6 @@
     });
   }
 
-  var hint = document.querySelector("[data-lang-hint]");
-  if (!hint || read()) return;
-
-  var preferred = (navigator.languages && navigator.languages[0]) || navigator.language || "";
-  var suggested = /^pt/i.test(preferred) ? "pt-BR" : /^en/i.test(preferred) ? "en" : null;
-  if (!suggested || suggested === page) return;
-
-  hint.hidden = false;
-  var dismiss = hint.querySelector("[data-lang-dismiss]");
-  if (dismiss) {
-    dismiss.addEventListener("click", function () {
-      write(page);
-      hint.hidden = true;
-    });
-  }
-
   var copyButtons = document.querySelectorAll("[data-copy]");
   for (var j = 0; j < copyButtons.length; j++) {
     copyButtons[j].addEventListener("click", function (event) {
@@ -63,6 +47,22 @@
       }).catch(function () {
         // Clipboard permission may be denied; keep original label.
       });
+    });
+  }
+
+  var hint = document.querySelector("[data-lang-hint]");
+  if (!hint || read()) return;
+
+  var preferred = (navigator.languages && navigator.languages[0]) || navigator.language || "";
+  var suggested = /^pt/i.test(preferred) ? "pt-BR" : /^en/i.test(preferred) ? "en" : null;
+  if (!suggested || suggested === page) return;
+
+  hint.hidden = false;
+  var dismiss = hint.querySelector("[data-lang-dismiss]");
+  if (dismiss) {
+    dismiss.addEventListener("click", function () {
+      write(page);
+      hint.hidden = true;
     });
   }
 })();
