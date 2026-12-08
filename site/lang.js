@@ -38,8 +38,31 @@
 
   hint.hidden = false;
   var dismiss = hint.querySelector("[data-lang-dismiss]");
-  dismiss.addEventListener("click", function () {
-    write(page);
-    hint.hidden = true;
-  });
+  if (dismiss) {
+    dismiss.addEventListener("click", function () {
+      write(page);
+      hint.hidden = true;
+    });
+  }
+
+  var copyButtons = document.querySelectorAll("[data-copy]");
+  for (var j = 0; j < copyButtons.length; j++) {
+    copyButtons[j].addEventListener("click", function (event) {
+      var btn = event.currentTarget;
+      var win = btn.closest(".code-window");
+      var code = win && win.querySelector("pre code");
+      if (!code || !navigator.clipboard || !navigator.clipboard.writeText) return;
+      var text = (code.textContent || "").replace(/^\$\s?/gm, "").trim();
+      var original = btn.getAttribute("data-copy-label") || btn.textContent;
+      btn.setAttribute("data-copy-label", original);
+      navigator.clipboard.writeText(text).then(function () {
+        btn.textContent = btn.getAttribute("data-copied-label") || "copied";
+        window.setTimeout(function () {
+          btn.textContent = original;
+        }, 1800);
+      }).catch(function () {
+        // Clipboard permission may be denied; keep original label.
+      });
+    });
+  }
 })();
