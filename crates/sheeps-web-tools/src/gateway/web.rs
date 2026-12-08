@@ -217,10 +217,10 @@ impl WebToolsGateway {
                 .verify_connect(&url.addresses, &observed)
                 .await?;
         }
-        if let Some(idempotency_key) = prepared.kind.idempotency_key() {
-            if let Some(outcome) = self.idempotent_get(idempotency_key, now) {
-                return Ok((outcome, prepared.class, approved));
-            }
+        if let Some(idempotency_key) = prepared.kind.idempotency_key()
+            && let Some(outcome) = self.idempotent_get(idempotency_key, now)
+        {
+            return Ok((outcome, prepared.class, approved));
         }
         self.debit_quota(
             principal,
