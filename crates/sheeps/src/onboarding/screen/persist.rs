@@ -69,6 +69,8 @@ pub(crate) struct Draft {
     pub project: Option<String>,
     pub facts: Option<ProjectFacts>,
     pub proposal: Option<SetupProposal>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recommended_tools: Vec<String>,
     pub bots_asked: bool,
     pub adjust_rounds: u8,
     pub saved_at: Option<u64>,
@@ -113,6 +115,7 @@ impl Draft {
                 return Err("the project line has a control character".to_owned());
             }
         }
+        validate_recommended_tools(&self.recommended_tools)?;
         if self.adjust_rounds > 3 {
             return Err("the draft has more adjustment rounds than allowed".to_owned());
         }
@@ -124,6 +127,19 @@ impl Draft {
         }
         Ok(())
     }
+}
+
+pub(super) fn validate_recommended_tools(tools: &[String]) -> Result<(), String> {
+    if tools.len() > 4
+        || tools.iter().any(|tool| {
+            tool.trim().is_empty()
+                || tool.chars().count() > 40
+                || tool.chars().any(char::is_control)
+        })
+    {
+        return Err("invalid recommended tools in team draft".to_owned());
+    }
+    Ok(())
 }
 
 impl TryFrom<&Draft> for Draft {
@@ -943,5 +959,47 @@ mod tests {
         assert_eq!(ctx.draft.state, Some(OnboardingState::Confirming));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_recommended_tools_enforces_limits_and_characters() {
+        assert!(validate_recommended_tools(&[]).is_ok());
+        assert!(validate_recommended_tools(&[
+            "gh".to_owned(),
+            "linear".to_owned(),
+            "posthog".to_owned(),
+            "a".repeat(40),
+        ])
+        .is_ok());
+
+        // More than 4 tools.
+        assert!(validate_recommended_tools(&[
+            "a".to_owned(),
+            "b".to_owned(),
+            "c".to_owned(),
+            "d".to_owned(),
+            "e".to_owned(),
+        ])
+        .is_err());
+
+        // Empty or whitespace-only tool name.
+        assert!(validate_recommended_tools(&["".to_owned()]).is_err());
+        assert!(validate_recommended_tools(&["   ".to_owned()]).is_err());
+
+        // Tool name exceeding 40 characters.
+        assert!(validate_recommended_tools(&["x".repeat(41)]).is_err());
+
+        // Control characters in tool name.
+        assert!(validate_recommended_tools(&["gh\ncli".to_owned()]).is_err());
+        assert!(validate_recommended_tools(&["gh\u{1b}[2J".to_owned()]).is_err());
+
+        // Draft::validate delegates to validate_recommended_tools.
+        let mut draft = Draft {
+            recommended_tools: vec!["gh".to_owned(), "bad\ntool".to_owned()],
+            ..Draft::default()
+        };
+        assert!(draft.validate().is_err());
+        draft.recommended_tools = vec!["gh".to_owned(), "cargo-nextest".to_owned()];
+        assert!(draft.validate().is_ok());
     }
 }

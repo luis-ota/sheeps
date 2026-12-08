@@ -14,6 +14,7 @@ use sheeps_core::onboarding::SUPPORTED_ENGINES;
 use super::detect::LocalEnvironment;
 
 const MAX_CONFIG_BYTES: u64 = 512 * 1024;
+const MAX_CODEX_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Models observed for one engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +60,37 @@ impl EngineModels {
     /// Whether this CLI has enough local evidence to serve explicit tiers.
     pub fn has_models(&self) -> bool {
         !self.models.is_empty()
+    }
+
+    /// Suggests tiers from the configured model and observed sibling models.
+    pub fn suggested_plan(&self) -> sheeps_core::models::ModelPlan {
+        let mut plan = sheeps_core::models::ModelPlan::uniform(self.configured_model.clone());
+        if self.engine == "codex"
+            && let Some(family) = self
+                .default_model()
+                .and_then(|model| model.strip_suffix("-sol"))
+        {
+            for (tier, suffix) in [
+                (sheeps_core::models::ModelTier::Simple, "luna"),
+                (sheeps_core::models::ModelTier::Complex, "astra"),
+            ] {
+                let sibling = format!("{family}-{suffix}");
+                let model = self
+                    .models
+                    .iter()
+                    .find(|model| **model == sibling)
+                    .or_else(|| {
+                        self.models
+                            .iter()
+                            .find(|model| model.ends_with(&format!("-{suffix}")))
+                    });
+                plan.set(
+                    tier,
+                    model.cloned().or_else(|| self.configured_model.clone()),
+                );
+            }
+        }
+        plan
     }
 
     /// The CLI's configured model, without guessing from the option list.
@@ -230,8 +262,29 @@ fn codex_models(env: &LocalEnvironment, workspace: &Path) -> EngineModels {
             );
         }
     }
+    read_codex_cache(&home.join("models_cache.json"), &mut out);
     out.configure(out.configured_model.clone());
     out
+}
+
+fn read_codex_cache(path: &Path, out: &mut EngineModels) {
+    let Some(contents) = read_bounded_text(path, MAX_CODEX_CACHE_BYTES) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return;
+    };
+    let Some(models) = value.get("models").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    out.sources.push(path.display().to_string());
+    for model in models {
+        if model.get("visibility").and_then(serde_json::Value::as_str) == Some("list")
+            && let Some(slug) = model.get("slug").and_then(serde_json::Value::as_str)
+        {
+            out.add_model(slug);
+        }
+    }
 }
 
 fn codex_project_is_trusted(user: Option<&serde_json::Value>, workspace: &Path) -> bool {
@@ -450,15 +503,17 @@ fn ancestors(path: &Path) -> Vec<PathBuf> {
 }
 
 fn read_text(path: &Path) -> Option<String> {
+    read_bounded_text(path, MAX_CONFIG_BYTES)
+}
+
+fn read_bounded_text(path: &Path, limit: u64) -> Option<String> {
     let metadata = fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_CONFIG_BYTES {
+    if !metadata.is_file() || metadata.len() > limit {
         return None;
     }
     let file = fs::File::open(path).ok()?;
     let mut contents = String::new();
-    file.take(MAX_CONFIG_BYTES)
-        .read_to_string(&mut contents)
-        .ok()?;
+    file.take(limit).read_to_string(&mut contents).ok()?;
     Some(contents)
 }
 
@@ -654,6 +709,35 @@ mod tests {
         assert_eq!(models.default_model(), Some("gpt-real"));
         assert!(models.models.contains(&"gpt-review".to_owned()));
         assert!(models.models.contains(&"gpt-local".to_owned()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn codex_suggests_tiers_from_visible_cached_models() {
+        let root = root("codex-cache");
+        let env = env(&root);
+        let codex = env.home.as_ref().unwrap().join(".codex");
+        fs::create_dir_all(&codex).unwrap();
+        fs::write(codex.join("config.toml"), "model = \"gpt-6.2-sol\"").unwrap();
+        fs::write(
+            codex.join("models_cache.json"),
+            format!(
+                "{}{}",
+                " ".repeat(MAX_CONFIG_BYTES as usize),
+                r#"{"models":[
+                    {"slug":"gpt-6.2-luna","visibility":"hide"},
+                    {"slug":"gpt-6-luna","visibility":"list"},
+                    {"slug":"gpt-6.2-astra","visibility":"list"}
+                ]}"#,
+            ),
+        )
+        .unwrap();
+        let models = discover(&env, &root).remove("codex").unwrap();
+        let plan = models.suggested_plan();
+        assert_eq!(plan.simple.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(plan.medium.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(plan.complex.as_deref(), Some("gpt-6.2-astra"));
+        assert!(!models.models.iter().any(|model| model == "gpt-6.2-luna"));
         let _ = fs::remove_dir_all(root);
     }
 

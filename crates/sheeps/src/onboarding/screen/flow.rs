@@ -110,11 +110,10 @@ impl Screen {
         let changed = self.engine.as_deref() != Some(id.as_str());
         self.engine = Some(id.clone());
         if changed {
-            let configured = self
+            self.plan = self
                 .engine_models(&id)
-                .and_then(|models| models.default_model())
-                .map(str::to_owned);
-            self.plan = sheeps_core::models::ModelPlan::uniform(configured);
+                .map(|models| models.suggested_plan())
+                .unwrap_or_default();
             self.degraded_models = !self
                 .engine_models(&id)
                 .is_some_and(|models| models.has_models());
@@ -180,16 +179,78 @@ impl Screen {
 
     /// Sends the composer content for the active chat question.
     pub fn send_composer(&mut self) {
+        if self.team_turn.is_some() {
+            return;
+        }
         let text = self.take_composer_text();
         if text.is_empty() {
             return;
         }
         match self.stage {
+            Stage::TeamChat | Stage::Adjusting if self.engine.as_deref() == Some("codex") => {
+                self.send_team_turn(text);
+            }
             Stage::TeamChat => self.send_project(text),
             Stage::Adjusting => self.send_adjustment(text),
             _ => {}
         }
         self.needs_redraw = true;
+    }
+
+    fn send_team_turn(&mut self, text: String) {
+        let facts = match super::super::project::scan(&self.ctx.workspace_path) {
+            Ok(facts) => facts,
+            Err(error) => {
+                self.push(Message::system(format!(
+                    "could not inspect the project: {error}"
+                )));
+                return;
+            }
+        };
+        self.push(Message::human(text.clone()));
+        match super::team_brain::Turn::start(
+            &self.messages,
+            &facts,
+            self.ctx.draft.proposal.as_ref(),
+            self.plan.medium.as_deref(),
+        ) {
+            Ok(turn) => {
+                self.team_turn = Some(turn);
+                self.record_team_turn_project(&text);
+                self.ctx.draft.facts = Some(facts.clone());
+                self.facts = Some(facts);
+            }
+            Err(error) => self.push(Message::system(format!("could not start codex: {error}"))),
+        }
+    }
+
+    fn record_team_turn_project(&mut self, text: &str) {
+        let project = normalize_project_line(text);
+        if !project.is_empty() {
+            self.ctx.draft.project.get_or_insert(project);
+        }
+    }
+
+    pub(super) fn poll_team_turn(&mut self, now: std::time::Instant) -> bool {
+        let Some(result) = self.team_turn.as_mut().and_then(|turn| turn.poll(now)) else {
+            return false;
+        };
+        self.team_turn = None;
+        match result {
+            Ok(reply) => {
+                self.push(Message::bento(reply.message));
+                if let Some(proposal) = reply.proposal {
+                    self.ctx.draft.proposal = Some(proposal);
+                    self.ctx.draft.recommended_tools = reply.recommended_tools;
+                    self.stage = Stage::Proposal;
+                }
+                self.save_draft();
+            }
+            Err(error) => self.push(Message::system(format!(
+                "team reply failed: {error}. send a message to try again."
+            ))),
+        }
+        true
     }
 
     pub(super) fn send_project(&mut self, project: String) {
@@ -281,6 +342,7 @@ impl Screen {
 
     /// Drops the suggestion and asks for the project again.
     pub fn restart(&mut self) {
+        self.team_turn = None;
         let previous = &self.ctx.draft;
         let reset = Draft {
             arrival_seen: true,
@@ -835,6 +897,19 @@ impl Screen {
                     .join(" ")
             ),
         ];
+        if !self.ctx.draft.recommended_tools.is_empty() {
+            lines.insert(
+                1,
+                format!(
+                    "tools to set up: {}",
+                    self.ctx.draft.recommended_tools.join(" · ")
+                ),
+            );
+            lines.insert(
+                2,
+                "execution: local host · microvm support pending".to_owned(),
+            );
+        }
         if let Some(facts) = &self.facts {
             lines.push(facts.summary());
         }
@@ -870,4 +945,150 @@ fn source_name(source: &str) -> &str {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("local config")
+}
+
+/// Sanitizes raw composer text into a single-line project summary capped at 200 characters.
+fn normalize_project_line(text: &str) -> String {
+    let mut normalized = String::new();
+    let mut char_count = 0;
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_control() {
+            if ch.is_whitespace() && char_count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if char_count > 0 {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if char_count >= 200 {
+                break;
+            }
+            normalized.push(' ');
+            char_count += 1;
+            pending_space = false;
+        }
+        if char_count >= 200 {
+            break;
+        }
+        normalized.push(ch);
+        char_count += 1;
+    }
+    normalized
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::chat::Speaker;
+    use super::super::model::{Stage, test_screen};
+    use super::super::persist::Draft;
+    use super::super::team_brain::Turn;
+    use super::normalize_project_line;
+
+    #[test]
+    fn normalize_project_line_sanitizes_collapses_and_truncates() {
+        let raw = "  build\n\ta   multi-line\u{1b}[2J  team\r\n   for   ops  ";
+        let normalized = normalize_project_line(raw);
+        assert_eq!(normalized, "build a multi-line[2J team for ops");
+        assert!(!normalized.chars().any(char::is_control));
+
+        let long = format!("{} {}", "a".repeat(150), "é".repeat(100));
+        let capped = normalize_project_line(&long);
+        assert_eq!(capped.chars().count(), 200);
+
+        let draft = Draft {
+            project: Some(capped),
+            ..Draft::default()
+        };
+        draft.validate().expect("normalized project passes Draft::validate");
+
+        assert_eq!(normalize_project_line(" \n\t\u{1b}\x07 "), "");
+    }
+
+    #[test]
+    fn record_team_turn_project_sanitizes_and_preserves_first_entry() {
+        let mut screen = test_screen(Stage::TeamChat);
+        screen.ctx.draft.project = None;
+
+        screen.record_team_turn_project(" \n\t\x07 ");
+        assert_eq!(screen.ctx.draft.project, None);
+
+        let long_prompt = format!("first\nline\u{1b} {}", "x".repeat(250));
+        screen.record_team_turn_project(&long_prompt);
+        let saved = screen.ctx.draft.project.as_deref().expect("project set");
+        assert_eq!(saved.chars().count(), 200);
+        assert!(!saved.chars().any(char::is_control));
+        assert!(saved.starts_with("first line "));
+        screen.ctx.draft.validate().expect("draft validates");
+
+        screen.record_team_turn_project("second turn message");
+        assert_eq!(screen.ctx.draft.project.as_deref(), Some(saved));
+    }
+
+    #[test]
+    fn poll_team_turn_handles_idle_message_proposal_and_failure() {
+        let mut screen = test_screen(Stage::TeamChat);
+        screen.ctx.draft.proposal = None;
+        screen.ctx.draft.recommended_tools.clear();
+        assert!(!screen.poll_team_turn(Instant::now()));
+
+        // Message-only reply keeps Stage::TeamChat.
+        screen.team_turn = Some(Turn::completed_for_test(
+            r#"{"message":"Which repo should they watch?","proposal":null}"#,
+            true,
+        ));
+        assert!(screen.poll_team_turn(Instant::now()));
+        assert!(screen.team_turn.is_none());
+        assert_eq!(screen.stage, Stage::TeamChat);
+        assert!(screen.ctx.draft.proposal.is_none());
+        let last = screen.messages.last().expect("bento message");
+        assert_eq!(last.speaker, Speaker::Bento);
+        assert_eq!(last.text, "Which repo should they watch?");
+
+        // Fenced JSON with proposal transitions to Stage::Proposal.
+        let fenced_proposal = r#"```json
+{
+  "message": "Drafted a minimal Codex team.",
+  "recommended_tools": ["gh"],
+  "proposal": {
+    "workspace": "sheeps",
+    "channels": ["sheeps"],
+    "sheep": [
+      {
+        "name": "scout",
+        "template": "repo-scout",
+        "fence": "read",
+        "channel": "sheeps",
+        "cli": "codex",
+        "model": null
+      }
+    ],
+    "bots_talk": false
+  }
+}
+```"#;
+        screen.team_turn = Some(Turn::completed_for_test(fenced_proposal, true));
+        assert!(screen.poll_team_turn(Instant::now()));
+        assert!(screen.team_turn.is_none());
+        assert_eq!(screen.stage, Stage::Proposal);
+        assert!(screen.ctx.draft.proposal.is_some());
+        assert_eq!(screen.ctx.draft.recommended_tools, vec!["gh"]);
+
+        // Failed turn surfaces a system error without changing stage.
+        screen.stage = Stage::TeamChat;
+        screen.team_turn = Some(Turn::completed_for_test("{}", false));
+        assert!(screen.poll_team_turn(Instant::now()));
+        assert!(screen.team_turn.is_none());
+        assert_eq!(screen.stage, Stage::TeamChat);
+        let err_msg = screen.messages.last().expect("system error");
+        assert_eq!(err_msg.speaker, Speaker::System);
+        assert!(err_msg.text.starts_with("team reply failed:"));
+    }
 }

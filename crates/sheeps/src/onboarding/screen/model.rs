@@ -357,6 +357,7 @@ pub(crate) struct Screen {
     pub arrival: Arrival,
     pub activating_at: Option<Instant>,
     pub activation_status: Option<String>,
+    pub(super) team_turn: Option<super::team_brain::Turn>,
     pub hits: Vec<HitArea>,
     pub composer_rect: Option<Rect>,
     pub composer_text_rect: Option<Rect>,
@@ -406,17 +407,17 @@ impl Screen {
             .and_then(|config| config.bento.as_ref())
             .filter(|bento| Some(bento.engine.as_str()) == engine.as_deref())
             .and_then(|bento| bento.models.clone());
-        let configured_model = engine
+        let suggested_plan = engine
             .as_ref()
             .and_then(|engine| catalogs.get(engine))
-            .and_then(|models| models.default_model())
-            .map(str::to_owned);
+            .map(|models| models.suggested_plan());
         let plan = ctx
             .draft
             .models
             .clone()
             .or(existing_plan)
-            .unwrap_or_else(|| ModelPlan::uniform(configured_model));
+            .or(suggested_plan)
+            .unwrap_or_default();
         let degraded_models = engine
             .as_ref()
             .and_then(|engine| catalogs.get(engine))
@@ -508,6 +509,7 @@ impl Screen {
             arrival: Arrival::new(now, !motion),
             activating_at: None,
             activation_status: None,
+            team_turn: None,
             hits: Vec::new(),
             composer_rect: None,
             composer_text_rect: None,
@@ -614,7 +616,7 @@ impl Screen {
     /// Advances timers and returns `true` when the screen must be redrawn.
     pub fn tick(&mut self, now: Instant) -> bool {
         self.anim_now = now;
-        let mut redraw = self.stage == Stage::Arriving;
+        let mut redraw = self.poll_team_turn(now) || self.stage == Stage::Arriving;
         if self.stage == Stage::Arriving && self.arrival.typing_done(now, chat::WELCOME) {
             self.stage = Stage::Welcome;
             self.mark_arrival_seen();
@@ -661,10 +663,19 @@ impl Screen {
         let anim_deadline = self
             .motion
             .then(|| self.last_anim_step + self.anim_interval());
-        [stage_deadline, anim_deadline, self.toast_until]
-            .into_iter()
-            .flatten()
-            .min()
+        let turn_deadline = self
+            .team_turn
+            .as_ref()
+            .map(|_| self.anim_now + Duration::from_millis(100));
+        [
+            stage_deadline,
+            anim_deadline,
+            self.toast_until,
+            turn_deadline,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Content area used by the arrival animation.

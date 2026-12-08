@@ -5,55 +5,13 @@ use ratatui::layout::Rect;
 use super::super::cards::{
     CardMetrics, bots_options, composer, confirm_card, proposal_card, sheep_options,
 };
-use super::super::chat::{BOTS_QUESTION, Message, SUGGESTION, Speaker, TEAM_PROMPT};
+use super::super::chat::{Message, Speaker};
 use super::super::model::{HitArea, Screen, Stage};
 use super::super::paint::{
     Canvas, accent, accent_bold, muted, panel_accent_bold, panel_ink, text, text_bold, warn,
     warn_bold,
 };
-use super::chrome::bento_companion;
 use crate::text_editor::DEFAULT_MAX_VISIBLE_ROWS;
-
-fn chat_phase_copy(screen: &Screen) -> (&'static str, &'static str, &'static str) {
-    match screen.stage {
-        Stage::TeamChat => (
-            "step 3 of 3 · flock setup",
-            TEAM_PROMPT,
-            "describe your project in one line to generate a local flock draft.",
-        ),
-        Stage::Adjusting => (
-            "step 3 of 3 · adjusting",
-            "what should i change?",
-            "name a workspace, channel or sheep · press enter to update.",
-        ),
-        Stage::Proposal => (
-            "step 3 of 3 · suggestion",
-            SUGGESTION,
-            "press a to create, e to adjust, m for model, or tab to pick a sheep.",
-        ),
-        Stage::BotsTalk => (
-            "step 3 of 3 · collaboration",
-            BOTS_QUESTION,
-            "enter for no, or y for shared-channel bot replies (max 2 hops).",
-        ),
-        Stage::SheepBrain | Stage::SheepModel | Stage::SheepChannel => (
-            "step 3 of 3 · sheep setup",
-            "fine-tune each sheep before creating",
-            "use arrows and enter to pick, or s to keep the suggestion.",
-        ),
-        Stage::Confirming => (
-            "final review · confirm",
-            "review your flock before anything is created",
-            "press a to create, d to deny, or enter for full details.",
-        ),
-        Stage::Creating => (
-            "creating flock",
-            "writing your team configuration...",
-            "almost ready.",
-        ),
-        _ => ("team setup", "configuring your team", ""),
-    }
-}
 
 pub(super) fn chat(
     canvas: &mut Canvas<'_>,
@@ -65,30 +23,28 @@ pub(super) fn chat(
     let width = body.width.saturating_sub(4).max(20) as usize;
     let max_composer_rows = body
         .height
-        .saturating_sub(2)
+        .saturating_sub(6)
         .clamp(1, DEFAULT_MAX_VISIBLE_ROWS as u16) as usize;
     let metrics = CardMetrics::for_screen(screen, width, max_composer_rows);
     let bottom = body.bottom();
     let (interaction_top, timeline_bottom) = if screen.stage.has_composer() {
-        let composer_top = bottom.saturating_sub(metrics.composer);
+        let lift = u16::from(body.height >= 10);
+        let composer_top = bottom.saturating_sub(metrics.composer + lift);
         (composer_top, composer_top.saturating_sub(1))
     } else {
         let top = bottom.saturating_sub(metrics.total() + 1);
         (top, top.saturating_sub(1))
     };
 
-    // Show the live animated bento companion banner above the timeline when
-    // there is generous vertical room; keep 80x24 chat open and breathable.
-    let top = if timeline_bottom.saturating_sub(body.y) >= 13 && body.width >= 48 {
-        let (phase, speech, subtext) = chat_phase_copy(screen);
-        bento_companion(canvas, screen, body, phase, speech, subtext)
-    } else {
-        body.y
-    };
-
+    let top = body.y;
     let height = timeline_bottom.saturating_sub(top) as usize;
     let stream_w = width.saturating_sub(1).max(16);
-    let rows = stream_rows(&screen.messages, stream_w);
+    let rows = stream_rows(&screen.messages, stream_w, screen.team_turn.is_some());
+    let interaction_top = if screen.stage == Stage::Proposal {
+        interaction_top.min(top.saturating_add(rows.len().min(height) as u16 + 1))
+    } else {
+        interaction_top
+    };
     let skip = rows
         .len()
         .saturating_sub(height.saturating_add(screen.timeline_scroll.min(rows.len())));
@@ -107,6 +63,15 @@ pub(super) fn chat(
                     (stream_w as u16).saturating_sub(2),
                     line,
                     text(palette),
+                );
+            }
+            StreamRow::BentoThinking => {
+                canvas.put_clipped(
+                    body.x + 4,
+                    y,
+                    (stream_w as u16).saturating_sub(2),
+                    "bento is thinking...",
+                    muted(palette),
                 );
             }
             StreamRow::HumanLine(line) => {
@@ -183,9 +148,6 @@ pub(super) fn chat(
     }
 
     if screen.stage.has_composer() {
-        if timeline_bottom >= top && timeline_bottom < interaction_top {
-            canvas.hline(body.x + 2, timeline_bottom, width as u16, muted(palette));
-        }
         let (outer, inner) = composer(
             canvas,
             screen,
@@ -215,12 +177,13 @@ pub(super) fn chat(
 enum StreamRow {
     Spacer,
     BentoHeader,
+    BentoThinking,
     BentoLine(String),
     HumanLine(String),
     SystemLine(String),
 }
 
-fn stream_rows(messages: &[Message], width: usize) -> Vec<StreamRow> {
+fn stream_rows(messages: &[Message], width: usize, thinking: bool) -> Vec<StreamRow> {
     let mut out = Vec::new();
     let mut prev_speaker: Option<Speaker> = None;
     let body_width = width.saturating_sub(3).max(12);
@@ -240,11 +203,13 @@ fn stream_rows(messages: &[Message], width: usize) -> Vec<StreamRow> {
                 }
             }
             Speaker::Human => {
+                out.push(StreamRow::HumanLine(String::new()));
                 for raw in message.text.split('\n') {
                     for line in wrap(raw, body_width.saturating_sub(1)) {
                         out.push(StreamRow::HumanLine(line));
                     }
                 }
+                out.push(StreamRow::HumanLine(String::new()));
             }
             Speaker::System => {
                 for raw in message.text.split('\n') {
@@ -255,6 +220,13 @@ fn stream_rows(messages: &[Message], width: usize) -> Vec<StreamRow> {
             }
         }
         prev_speaker = Some(message.speaker);
+    }
+    if thinking {
+        out.extend([
+            StreamRow::Spacer,
+            StreamRow::BentoHeader,
+            StreamRow::BentoThinking,
+        ]);
     }
     out
 }

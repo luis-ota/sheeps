@@ -1,6 +1,6 @@
 [package]
 name = "sheeps"
-description = "Plano de controle, no terminal, para times de agentes autônomos (CLI/TUI)"
+description = "Terminal control plane for autonomous agent teams (CLI/TUI)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,15 +29,13 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tempfile = "3"
 thiserror = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 time = { workspace = true }
 ulid = { workspace = true }
 unicode-normalization = { workspace = true }
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

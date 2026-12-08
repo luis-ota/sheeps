@@ -11,6 +11,7 @@ mod input;
 mod model;
 mod paint;
 mod persist;
+mod team_brain;
 mod view;
 
 use std::io::{self, IsTerminal};
@@ -18,10 +19,12 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{self, Event};
+use crossterm::execute;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use crate::tui::theme::{ColorLevel, Palette};
 use crate::tui::{EmbeddedBackend, TerminalGuard};
@@ -128,6 +131,11 @@ fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
             return EXIT_FAILURE;
         }
     };
+    let cursor_style = if screen.motion {
+        SetCursorStyle::BlinkingBar
+    } else {
+        SetCursorStyle::SteadyBar
+    };
     let backend = EmbeddedBackend::new(io::stdout());
     let terminal = match Terminal::new(backend) {
         Ok(terminal) => terminal,
@@ -139,9 +147,11 @@ fn run_loop(mut screen: Screen, show_intro: bool) -> u8 {
             return EXIT_FAILURE;
         }
     };
+    let _ = execute!(io::stdout(), cursor_style);
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         event_loop(terminal, &mut screen, show_intro)
     }));
+    let _ = execute!(io::stdout(), SetCursorStyle::DefaultUserShape);
     drop(guard);
     match result {
         Ok(Ok(())) => EXIT_OK,
@@ -223,6 +233,26 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, screen: &mut Screen) -> Re
         .draw(|frame| {
             let area = frame.area();
             layout = view::draw_layout(screen, area, frame.buffer_mut());
+            if let Some(rect) = layout.composer_text_rect {
+                let wrap_width = usize::from(rect.width);
+                let (row, col) = screen.input.cursor_visual_pos(wrap_width);
+                let scroll = screen.input.scroll_offset().min(
+                    screen
+                        .input
+                        .visual_lines(wrap_width)
+                        .len()
+                        .saturating_sub(usize::from(rect.height)),
+                );
+                if let Some(row) = row
+                    .checked_sub(scroll)
+                    .filter(|row| *row < usize::from(rect.height))
+                {
+                    frame.set_cursor_position(Position::new(
+                        rect.x + col.min(wrap_width.saturating_sub(1)) as u16,
+                        rect.y + row as u16,
+                    ));
+                }
+            }
             snapshot = Some(frame.buffer_mut().clone());
         })
         .map_err(|error| format!("draw: {error}"))?;
@@ -231,9 +261,6 @@ fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, screen: &mut Screen) -> Re
     } else {
         screen.publish_frame(Rect::default(), layout.hits);
     }
-    terminal
-        .hide_cursor()
-        .map_err(|error| format!("cursor: {error}"))?;
     terminal
         .backend_mut()
         .flush()

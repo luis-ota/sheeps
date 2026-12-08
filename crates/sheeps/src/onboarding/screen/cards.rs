@@ -1,7 +1,6 @@
 //! Cards, option rows, the composer and overlays of the onboarding screen.
 
 use ratatui::layout::Rect;
-use ratatui::style::Modifier;
 
 use super::model::{Action, Detail, HitArea, PickerKind, Screen, Stage};
 use super::paint::{
@@ -16,8 +15,8 @@ use crate::text_editor::DEFAULT_MAX_VISIBLE_ROWS;
 pub(super) const CONFIRM_CARD_HEIGHT: u16 = 9;
 
 /// Height of the suggestion card for a given number of sheep.
-pub(super) fn proposal_height(sheep: usize) -> u16 {
-    (sheep + 6) as u16
+pub(super) fn proposal_height(sheep: usize, has_tools: bool) -> u16 {
+    (sheep + 6) as u16 + u16::from(has_tools)
 }
 
 /// The single source of truth for the vertical footprint of the interaction
@@ -39,6 +38,7 @@ impl CardMetrics {
                     .proposal()
                     .map(|proposal| proposal.sheep.len())
                     .unwrap_or(0),
+                !screen.ctx.draft.recommended_tools.is_empty(),
             ),
             Stage::Confirming | Stage::Creating => CONFIRM_CARD_HEIGHT,
             _ => 0,
@@ -54,7 +54,7 @@ impl CardMetrics {
             let wrap_width = width.saturating_sub(4).max(4);
             let max_rows = max_composer_rows.clamp(1, DEFAULT_MAX_VISIBLE_ROWS);
             let visible = screen.input.desired_height(wrap_width, max_rows);
-            visible as u16 + 1
+            visible as u16 + 3
         } else {
             0
         };
@@ -88,7 +88,8 @@ pub(super) fn proposal_card(
     let palette = canvas.palette;
     let width = card_width(canvas, x, width);
     let inner = width.saturating_sub(4);
-    let height = proposal_height(proposal.sheep.len());
+    let tools = &screen.ctx.draft.recommended_tools;
+    let height = proposal_height(proposal.sheep.len(), !tools.is_empty());
     let badge = format!("{} sheep", proposal.sheep.len());
     canvas.rounded_box(
         Rect::new(x, y, width, height),
@@ -123,6 +124,13 @@ pub(super) fn proposal_card(
         panel_tag(palette),
     );
     row += 1;
+    let name_width = proposal
+        .sheep
+        .iter()
+        .map(|sheep| sheep.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(9, usize::from(inner.saturating_sub(32).max(9))) as u16;
     for (index, sheep) in proposal.sheep.iter().enumerate() {
         let focused = index == screen.sheep_question;
         let hovered = screen.hover == Some(Action::SheepLine(index));
@@ -161,15 +169,14 @@ pub(super) fn proposal_card(
         };
         let right_edge = x + 2 + inner;
         let mut col = x + 4;
-        let name_col = format!("{:<9}", sheep.name);
         canvas.put_clipped(
             col,
             row,
-            right_edge.saturating_sub(col),
-            &name_col,
+            right_edge.saturating_sub(col).min(name_width),
+            &sheep.name,
             name_style,
         );
-        col = col.saturating_add(10);
+        col = col.saturating_add(name_width + 1);
         if col < right_edge {
             let tmpl_col = format!("{:<12}", sheep.template);
             canvas.put_clipped(
@@ -206,6 +213,16 @@ pub(super) fn proposal_card(
             rect: Rect::new(x + 2, row, inner, 1),
             action: Action::SheepLine(index),
         });
+        row += 1;
+    }
+    if !tools.is_empty() {
+        canvas.put_clipped(
+            x + 2,
+            row,
+            inner,
+            &format!("tools to set up  {}", tools.join(" · ")),
+            panel_muted(palette),
+        );
         row += 1;
     }
     row += 1;
@@ -447,33 +464,30 @@ pub(super) fn composer(
     let total_lines = lines.len().max(1);
     let desired_rows = screen.input.desired_height(wrap_width, max_rows);
 
+    let padding = u16::from(avail_h >= 4);
     let has_shortcut_bar = avail_h >= 2;
-    let actual_text_rows = if has_shortcut_bar {
-        desired_rows.min(usize::from(avail_h - 1)).max(1)
-    } else {
-        1
-    };
-    let total_h = if has_shortcut_bar {
-        (actual_text_rows as u16 + 1).min(avail_h)
-    } else {
-        1
-    };
+    let reserved = 2 * padding + u16::from(has_shortcut_bar);
+    let actual_text_rows = desired_rows.min(usize::from(avail_h - reserved));
+    let total_h = actual_text_rows as u16 + reserved;
+    let text_y = y + padding;
 
     let composer_rect = Rect::new(x, y, bar_w, total_h);
-    let composer_text_rect = Rect::new(text_x, y, text_w, actual_text_rows as u16);
+    let composer_text_rect = Rect::new(text_x, text_y, text_w, actual_text_rows as u16);
     canvas.fill_rect(composer_rect, panel_ink(palette));
 
     let scroll = screen
         .input
         .scroll_offset()
         .min(total_lines.saturating_sub(actual_text_rows));
-    let (cursor_row, cursor_col) = screen.input.cursor_visual_pos(wrap_width);
+    let (cursor_row, _) = screen.input.cursor_visual_pos(wrap_width);
     let selection = screen.input.selected_range();
     let ind_x = x + bar_w - 1;
 
+    for row in y..y + total_h {
+        canvas.put(x, row, "┃", panel_accent_bold(palette));
+    }
     for vis_row in 0..actual_text_rows {
-        let row_y = y + vis_row as u16;
-        canvas.put(x, row_y, "┃ ", panel_accent_bold(palette));
+        let row_y = text_y + vis_row as u16;
 
         if screen.input.is_empty() {
             if vis_row == 0 {
@@ -481,36 +495,21 @@ pub(super) fn composer(
                     text_x,
                     row_y,
                     text_w,
-                    "type your answer and press enter...",
+                    "message bento...",
                     panel_muted(palette),
                 );
             }
         } else if let Some(vline) = lines.get(scroll + vis_row) {
-            let abs_row = scroll + vis_row;
-            let mut rendered_len = 0usize;
             for (col_idx, ch) in vline.text.chars().enumerate().take(wrap_width) {
                 let char_offset = vline.start + col_idx;
                 let is_selected =
                     selection.is_some_and(|(start, end)| char_offset >= start && char_offset < end);
-                let is_cursor = abs_row == cursor_row && col_idx == cursor_col;
-                let style = if is_cursor {
-                    panel_ink(palette).add_modifier(Modifier::REVERSED)
-                } else if is_selected {
+                let style = if is_selected {
                     panel_selection(palette)
                 } else {
                     panel_ink(palette)
                 };
                 canvas.put(text_x + col_idx as u16, row_y, &ch.to_string(), style);
-                rendered_len = col_idx + 1;
-            }
-            if abs_row == cursor_row && cursor_col >= rendered_len {
-                let cursor_x = text_x.saturating_add((cursor_col as u16).min(text_w - 1));
-                canvas.put(
-                    cursor_x,
-                    row_y,
-                    " ",
-                    panel_accent_bold(palette).add_modifier(Modifier::REVERSED),
-                );
             }
         }
 
@@ -524,8 +523,7 @@ pub(super) fn composer(
     }
 
     if has_shortcut_bar {
-        let meta_y = y + actual_text_rows as u16;
-        canvas.put(x, meta_y, "┃ ", panel_muted(palette));
+        let meta_y = text_y + actual_text_rows as u16 + padding;
 
         let mut hint_budget = bar_w.saturating_sub(3);
         let right_meta = if let Some(toast) = &screen.toast {
