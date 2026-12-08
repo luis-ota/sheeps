@@ -382,7 +382,19 @@ mod tests {
                 "version": "0.1.22",
                 "core": {"id": "core-1", "name": "test-core"},
                 "framed": false,
-                "methods": ["hello", "events.subscribe"],
+                "methods": [
+                    "hello",
+                    "terminal.run",
+                    "terminal.get",
+                    "terminal.list",
+                    "terminal.send",
+                    "terminal.read",
+                    "terminal.wait",
+                    "terminal.interrupt",
+                    "terminal.kill",
+                    "terminal.label",
+                    "events.subscribe"
+                ],
                 "features": []
             }
         })
