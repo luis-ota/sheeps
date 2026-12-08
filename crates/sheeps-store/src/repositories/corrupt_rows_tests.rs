@@ -200,6 +200,17 @@ fn corrupt_event_outbox_and_idempotency_rows_return_corrupt() {
     disable_guards(&store);
 
     let run_id = RunId::from_ulid(Ulid::new());
+    let bot_id = BotId::from_ulid(Ulid::new());
+    store
+        .connection()
+        .execute(
+            "INSERT INTO runs(run_id, bot_id, bot_version, spec_hash, policy_version,
+                 acceptance_json, desired_state, observed_state, request_hash,
+                 created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, 1, ?3, 'v1', '{}', 'queued', 'queued', ?3, 1, 1)",
+            rusqlite::params![run_id.to_string(), bot_id.to_string(), "0".repeat(64)],
+        )
+        .unwrap();
     store
         .connection()
         .execute(
