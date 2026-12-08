@@ -337,8 +337,8 @@ impl ChatAdapter for HerdrChatAdapter {
         };
         match self.runtime.block_on(self.port.send(request)) {
             Ok(outcome) => {
-                self.sent.insert(envelope.nonce.clone(), outcome.turn);
                 if outcome.started == Some(true) {
+                    self.sent.insert(envelope.nonce.clone(), outcome.turn);
                     DeliveryReceipt::Accepted {
                         evidence: AckEvidence {
                             kind: AckKind::TurnStarted,
@@ -387,8 +387,15 @@ impl ChatAdapter for HerdrChatAdapter {
         };
         let record = match self.runtime.block_on(self.port.get(&terminal)) {
             Ok(record) => record,
-            // A missing terminal or a broken channel means the adapter can no
-            // longer observe this session; the turn must close immediately.
+            Err(
+                HerdrError::Transport(_)
+                | HerdrError::Unavailable(_)
+                | HerdrError::Timeout { .. }
+                | HerdrError::AmbiguousOperation { .. }
+                | HerdrError::ReconcileRequired(_),
+            ) => return AdapterObservation::State(TurnState::Unknown),
+            // A missing terminal or a non-transient error means the adapter can
+            // no longer observe this session; the turn must close immediately.
             Err(_) => return AdapterObservation::Lost,
         };
         if record.turn != expected_turn {

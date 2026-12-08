@@ -171,12 +171,21 @@ struct Pending {
     sender: oneshot::Sender<Result<Value, HerdrError>>,
 }
 
+/// Notification forwarded from the RPC reader to the event subscriber.
+#[derive(Debug, Clone)]
+pub(crate) struct RpcNotification {
+    /// JSON-RPC notification method (`event`, `heartbeat`, `missed`, ...).
+    pub(crate) method: String,
+    /// JSON-RPC notification parameters.
+    pub(crate) params: Value,
+}
+
 struct RpcInner {
     transport: Arc<dyn Transport>,
     pending: Mutex<HashMap<u64, Pending>>,
     write_lock: Mutex<()>,
-    notifications: mpsc::Sender<Value>,
-    notification_rx: std::sync::Mutex<Option<mpsc::Receiver<Value>>>,
+    notifications: mpsc::Sender<RpcNotification>,
+    notification_rx: std::sync::Mutex<Option<mpsc::Receiver<RpcNotification>>>,
     state: Mutex<ConnectionState>,
     next_id: AtomicU64,
 }
@@ -255,7 +264,7 @@ impl RpcConnection {
     }
 
     /// Takes the notifications channel. Can only be done once.
-    pub(crate) fn take_notifications(&self) -> Option<mpsc::Receiver<Value>> {
+    pub(crate) fn take_notifications(&self) -> Option<mpsc::Receiver<RpcNotification>> {
         self.inner
             .notification_rx
             .lock()
@@ -397,18 +406,30 @@ impl RpcConnection {
                     let _ = pending.sender.send(result);
                 }
                 InboundMessage::Notification { method, params } => {
-                    if let Err(_err) = inner.notifications.try_send(params) {
-                        warn!(%method, "notification queue full; reconciliation required");
-                        *inner.state.lock().await = ConnectionState::Lagged;
-                        Self::fail_pending(
-                            &inner,
-                            HerdrError::ReconcileRequired(
-                                "notification queue exceeded its capacity".into(),
-                            ),
-                        )
-                        .await;
-                        let _ = inner.transport.close().await;
-                        break;
+                    match inner
+                        .notifications
+                        .try_send(RpcNotification { method, params })
+                    {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            debug!("notification dropped; no active subscriber");
+                        }
+                        Err(mpsc::error::TrySendError::Full(notification)) => {
+                            warn!(
+                                method = %notification.method,
+                                "notification queue full; reconciliation required"
+                            );
+                            *inner.state.lock().await = ConnectionState::Lagged;
+                            Self::fail_pending(
+                                &inner,
+                                HerdrError::ReconcileRequired(
+                                    "notification queue exceeded its capacity".into(),
+                                ),
+                            )
+                            .await;
+                            let _ = inner.transport.close().await;
+                            break;
+                        }
                     }
                 }
             }
@@ -416,12 +437,17 @@ impl RpcConnection {
     }
 
     async fn handle_transport_failure(inner: &Arc<RpcInner>, err: HerdrError) {
+        let mut state = inner.state.lock().await;
+        if *state == ConnectionState::Closed {
+            return;
+        }
         let had_pending = !inner.pending.lock().await.is_empty();
-        *inner.state.lock().await = if had_pending {
+        *state = if had_pending {
             ConnectionState::Ambiguous
         } else {
             ConnectionState::Disconnected
         };
+        drop(state);
         let failure = if had_pending {
             HerdrError::AmbiguousOperation {
                 method: "inflight".into(),
@@ -558,7 +584,9 @@ mod tests {
 
         assert_eq!(first.await.unwrap().unwrap()["first"], true);
         assert_eq!(second.await.unwrap().unwrap()["second"], true);
-        assert_eq!(notifications.recv().await.unwrap()["seq"], 1);
+        let notification = notifications.recv().await.unwrap();
+        assert_eq!(notification.method, "event");
+        assert_eq!(notification.params["seq"], 1);
         connection.close().await;
     }
 
@@ -649,5 +677,79 @@ mod tests {
             other => panic!("unexpected error: {other:?}"),
         }
         connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn dropped_notification_receiver_does_not_close_connection() {
+        let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 1);
+        drop(connection.take_notifications());
+
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {"seq": 1}
+        }));
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "heartbeat",
+            "params": {"seq": 2}
+        }));
+
+        let request = {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                connection
+                    .request("terminal.list", json!({}), Duration::from_secs(5))
+                    .await
+            })
+        };
+
+        let sent = wait_sent(&transport, 1).await;
+        let id = request_id(&sent, "terminal.list");
+        transport.push_inbound(json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}}));
+        let result = request.await.unwrap().unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(connection.state().await, "ready");
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn full_notification_queue_marks_connection_lagged() {
+        let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 1);
+        let _notifications = connection.take_notifications().unwrap();
+
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {"seq": 1}
+        }));
+        transport.push_inbound(json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {"seq": 2}
+        }));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while connection.state().await != "lagged" {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("connection should transition to lagged");
+        connection.close().await;
+    }
+
+    #[tokio::test]
+    async fn close_preserves_closed_state_on_transport_eof() {
+        let transport = FakeTransport::new();
+        let transport_ref: Arc<dyn Transport> = Arc::new(transport.clone());
+        let connection = RpcConnection::new(transport_ref, 8);
+        connection.close().await;
+        tokio::task::yield_now().await;
+        assert_eq!(connection.state().await, "closed");
     }
 }

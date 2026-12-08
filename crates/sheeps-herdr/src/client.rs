@@ -24,7 +24,7 @@ use crate::model::{
     CancelOutcome, CancelPolicy, ChildrenMode, EventFilter, InterruptEffect, InterruptOutcome,
     LabelPatch, ReadRequest, RunOwnership, SHEEPS_MARKER, SPAWN_LABEL, SendOutcome, SendRequest,
     SpawnRequest, TerminalFilter, TerminalRead, TerminalRecord, TerminalRef, TerminalSnapshot,
-    WaitOutcome, WaitRequest, ensure_no_ownership_conflict,
+    TerminalState, WaitOutcome, WaitRequest, ensure_no_ownership_conflict,
 };
 use crate::rpc::wire;
 use crate::rpc::{
@@ -141,7 +141,7 @@ impl HerdrClient {
             match self.existing_connection().await? {
                 Some(connection) => match connection.state().await {
                     "ready" | "reconciling" => return Ok(capabilities),
-                    "ambiguous" | "lagged" => {
+                    "ambiguous" => {
                         return Err(HerdrError::ReconcileRequired(
                             "result of a previous operation is uncertain".into(),
                         ));
@@ -183,6 +183,7 @@ impl HerdrClient {
         }
         *self.capabilities.write().expect("capabilities lock") = None;
         self.aliases.write().expect("aliases lock").clear();
+        self.terminal_locks.lock().await.clear();
     }
 
     /// Negotiated capabilities, connecting if necessary.
@@ -307,6 +308,10 @@ impl HerdrClient {
             .entry(terminal.clone())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
+    }
+
+    async fn remove_terminal_lock(&self, terminal: &TerminalRef) {
+        self.terminal_locks.lock().await.remove(terminal);
     }
 
     async fn get_owned(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError> {
@@ -506,13 +511,26 @@ impl crate::HerdrPort for HerdrClient {
 
     async fn get(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError> {
         let address = self.resolve_address(terminal).await?;
-        let value = self
+        let value = match self
             .request(TERMINAL_GET, json!({"terminal": address}))
             .await
-            .map_err(|err| map_rpc_error(err, Some(terminal)))?;
+        {
+            Ok(value) => value,
+            Err(err) => {
+                let mapped = map_rpc_error(err, Some(terminal));
+                if matches!(mapped, HerdrError::UnknownTerminal(_)) {
+                    self.remove_terminal_lock(terminal).await;
+                }
+                return Err(mapped);
+            }
+        };
         let wire: wire::TerminalWire = serde_json::from_value(value)
             .map_err(|err| HerdrError::Internal(format!("invalid terminal.get: {err}")))?;
-        self.record_from_wire(wire)
+        let record = self.record_from_wire(wire)?;
+        if record.state != TerminalState::Live {
+            self.remove_terminal_lock(terminal).await;
+        }
+        Ok(record)
     }
 
     async fn list(&self, filter: TerminalFilter) -> Result<TerminalSnapshot, HerdrError> {
@@ -546,10 +564,19 @@ impl crate::HerdrPort for HerdrClient {
         if let Some(status) = request.if_status {
             params["if"] = json!(status.as_word());
         }
-        let value = self
-            .request(TERMINAL_SEND, params)
-            .await
-            .map_err(|err| map_rpc_error(err, Some(&request.terminal)))?;
+        let value = match self.request(TERMINAL_SEND, params).await {
+            Ok(value) => value,
+            Err(err) => {
+                let mapped = map_rpc_error(err, Some(&request.terminal));
+                if matches!(
+                    mapped,
+                    HerdrError::UnknownTerminal(_) | HerdrError::Finished
+                ) {
+                    self.remove_terminal_lock(&request.terminal).await;
+                }
+                return Err(mapped);
+            }
+        };
         let result: wire::SendResult = serde_json::from_value(value)
             .map_err(|err| HerdrError::Internal(format!("invalid terminal.send: {err}")))?;
         Ok(SendOutcome {
@@ -599,13 +626,29 @@ impl crate::HerdrPort for HerdrClient {
                 ChildrenMode::All => "all",
             });
         }
-        let value = self
-            .request(TERMINAL_WAIT, params)
-            .await
-            .map_err(|err| map_rpc_error(err, Some(&request.terminal)))?;
+        let value = match self.request(TERMINAL_WAIT, params).await {
+            Ok(value) => value,
+            Err(err) => {
+                let mapped = map_rpc_error(err, Some(&request.terminal));
+                if matches!(mapped, HerdrError::UnknownTerminal(_)) {
+                    self.remove_terminal_lock(&request.terminal).await;
+                }
+                return Err(mapped);
+            }
+        };
         let result: wire::WaitResult = serde_json::from_value(value)
             .map_err(|err| HerdrError::Internal(format!("invalid terminal.wait: {err}")))?;
         let outcome = self.wait_from_wire(result, &request.terminal)?;
+        if outcome.ended
+            && (outcome.exit_code.is_some()
+                || outcome.signal.is_some()
+                || matches!(
+                    outcome.reason.as_str(),
+                    "exited" | "killed" | "finished" | "lost"
+                ))
+        {
+            self.remove_terminal_lock(&request.terminal).await;
+        }
         if let Some(expected) = request.expected_turn {
             if outcome.turn != expected {
                 return Err(HerdrError::StatusMismatch(format!(
@@ -686,13 +729,27 @@ impl crate::HerdrPort for HerdrClient {
     async fn kill(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError> {
         self.get_owned(terminal).await?;
         let address = self.resolve_address(terminal).await?;
-        let value = self
+        let value = match self
             .request(TERMINAL_KILL, json!({"terminal": address}))
             .await
-            .map_err(|err| map_rpc_error(err, Some(terminal)))?;
+        {
+            Ok(value) => value,
+            Err(err) => {
+                let mapped = map_rpc_error(err, Some(terminal));
+                if matches!(
+                    mapped,
+                    HerdrError::UnknownTerminal(_) | HerdrError::Finished
+                ) {
+                    self.remove_terminal_lock(terminal).await;
+                }
+                return Err(mapped);
+            }
+        };
         let wire: wire::TerminalWire = serde_json::from_value(value)
             .map_err(|err| HerdrError::Internal(format!("invalid terminal.kill: {err}")))?;
-        self.record_from_wire(wire)
+        let record = self.record_from_wire(wire)?;
+        self.remove_terminal_lock(terminal).await;
+        Ok(record)
     }
 
     async fn cancel_tree(

@@ -46,7 +46,8 @@ impl StdioTransport {
             .envs(environment)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         let mut child = command
             .spawn()
             .map_err(|err| HerdrError::Unavailable(format!("could not start hc: {err}")))?;
@@ -146,7 +147,11 @@ impl Transport for StdioTransport {
     }
 
     async fn close(&self) -> Result<(), HerdrError> {
-        *self.stdin.lock().await = None;
+        if let Ok(mut stdin) =
+            tokio::time::timeout(Duration::from_millis(200), self.stdin.lock()).await
+        {
+            *stdin = None;
+        }
         let child = self.child.lock().expect("child lock poisoned").take();
         if let Some(mut child) = child {
             let _ = child.start_kill();
@@ -158,7 +163,40 @@ impl Transport for StdioTransport {
                 let _ = child.wait().await;
             }
         }
-        *self.stdout.lock().await = None;
+        if let Ok(mut stdout) =
+            tokio::time::timeout(Duration::from_millis(200), self.stdout.lock()).await
+        {
+            *stdout = None;
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn close_does_not_deadlock_when_recv_holds_stdout() {
+        let transport = Arc::new(
+            StdioTransport::spawn(
+                Path::new("sh"),
+                &[OsString::from("-c"), OsString::from("sleep 10")],
+                &BTreeMap::new(),
+                4096,
+            )
+            .expect("spawn sh"),
+        );
+
+        let reader = Arc::clone(&transport);
+        let recv_task = tokio::spawn(async move { reader.recv().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        tokio::time::timeout(Duration::from_secs(3), transport.close())
+            .await
+            .expect("close must not deadlock while recv holds stdout")
+            .expect("close succeeds");
+
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv_task).await;
     }
 }

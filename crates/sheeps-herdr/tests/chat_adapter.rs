@@ -34,6 +34,7 @@ struct FakeState {
     finished: bool,
     fail_spawn: bool,
     lost: bool,
+    get_error: Option<HerdrError>,
     turn: u64,
 }
 
@@ -115,9 +116,14 @@ impl HerdrPort for FakePort {
     }
 
     async fn get(&self, terminal: &TerminalRef) -> Result<TerminalRecord, HerdrError> {
-        if self.state.lock().unwrap().lost {
+        let state = self.state.lock().unwrap();
+        if let Some(err) = state.get_error.clone() {
+            return Err(err);
+        }
+        if state.lost {
             return Err(HerdrError::UnknownTerminal(terminal.clone()));
         }
+        drop(state);
         Ok(self.record())
     }
 
@@ -272,12 +278,19 @@ fn started_none_is_ambiguous_never_delivered() {
         adapter.send(&binding, &envelope()),
         DeliveryReceipt::Ambiguous { .. }
     ));
+    port.state.lock().unwrap().status = Some(TerminalStatus::Done);
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Unknown),
+        "ambiguous delivery must not be recorded in sent"
+    );
 }
 
 #[test]
 fn observation_does_not_invent_completion() {
     let port = FakePort::new();
     let mut adapter = adapter(port.clone());
+    port.state.lock().unwrap().started = Some(true);
     let binding = adapter.ensure_terminal(request()).unwrap();
     let _ = adapter.send(&binding, &envelope());
     port.state.lock().unwrap().status = Some(TerminalStatus::Working);
@@ -318,6 +331,7 @@ fn observation_requires_the_sent_nonce_and_turn() {
         AdapterObservation::State(TurnState::Unknown),
         "an observation without an accepted delivery proves nothing"
     );
+    port.state.lock().unwrap().started = Some(true);
     let _ = adapter.send(&binding, &envelope());
     assert_eq!(
         adapter.observe(&binding, "n_test"),
@@ -335,6 +349,7 @@ fn observation_requires_the_sent_nonce_and_turn() {
 fn exit_zero_is_not_success() {
     let port = FakePort::new();
     let mut adapter = adapter(port.clone());
+    port.state.lock().unwrap().started = Some(true);
     let binding = adapter.ensure_terminal(request()).unwrap();
     let _ = adapter.send(&binding, &envelope());
     {
@@ -353,6 +368,7 @@ fn exit_zero_is_not_success() {
 fn exit_without_a_code_is_still_an_exit() {
     let port = FakePort::new();
     let mut adapter = adapter(port.clone());
+    port.state.lock().unwrap().started = Some(true);
     let binding = adapter.ensure_terminal(request()).unwrap();
     let _ = adapter.send(&binding, &envelope());
     {
@@ -371,12 +387,37 @@ fn exit_without_a_code_is_still_an_exit() {
 fn a_missing_terminal_is_a_lost_observation() {
     let port = FakePort::new();
     let mut adapter = adapter(port.clone());
+    port.state.lock().unwrap().started = Some(true);
     let binding = adapter.ensure_terminal(request()).unwrap();
     let _ = adapter.send(&binding, &envelope());
     port.state.lock().unwrap().lost = true;
     assert_eq!(
         adapter.observe(&binding, "n_test"),
         AdapterObservation::Lost
+    );
+}
+
+#[test]
+fn transient_get_errors_do_not_report_lost() {
+    let port = FakePort::new();
+    let mut adapter = adapter(port.clone());
+    port.state.lock().unwrap().started = Some(true);
+    let binding = adapter.ensure_terminal(request()).unwrap();
+    let _ = adapter.send(&binding, &envelope());
+
+    port.state.lock().unwrap().get_error = Some(HerdrError::Timeout {
+        method: "terminal.get".into(),
+        request_id: 1,
+    });
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Unknown)
+    );
+
+    port.state.lock().unwrap().get_error = Some(HerdrError::Transport("eof".into()));
+    assert_eq!(
+        adapter.observe(&binding, "n_test"),
+        AdapterObservation::State(TurnState::Unknown)
     );
 }
 
