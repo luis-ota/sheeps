@@ -1,6 +1,6 @@
 [package]
 name = "sheeps-store"
-description = "Persistência local (SQLite WAL) do Sheeps — fonte de verdade de desejos, histórico e auditoria"
+description = "Sheeps local persistence (SQLite WAL) — source of truth for desired state, history, and audit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

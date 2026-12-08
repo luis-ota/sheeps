@@ -15,6 +15,8 @@ mod chat_sessions;
 mod chat_support;
 mod chat_timeline;
 mod chat_turn;
+#[cfg(test)]
+mod corrupt_rows_tests;
 mod events;
 mod leases;
 mod runs;

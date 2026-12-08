@@ -8,6 +8,7 @@ use super::{
     require_row, validate_optional_text,
 };
 use crate::StoreError;
+use crate::error::corrupt_row;
 use crate::idempotency::run_idempotent;
 use crate::model::{
     BindTerminalCommand, CreateRunCommand, EventInput, FinishAttemptCommand, NewRun, OutboxDraft,
@@ -25,35 +26,31 @@ const RUN_COLUMNS: &str = "run_id, bot_id, bot_version, thread_id, task_id, spec
 
 fn map_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
     Ok(RunRecord {
-        run_id: parse_run_id(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        bot_id: parse_bot_id(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        run_id: parse_run_id(&row.get::<_, String>(0)?).map_err(corrupt_row)?,
+        bot_id: parse_bot_id(&row.get::<_, String>(1)?).map_err(corrupt_row)?,
         bot_version: row.get(2)?,
         thread_id: row
             .get::<_, Option<String>>(3)?
             .map(|raw| parse_ulid(&raw))
             .transpose()
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         task_id: row
             .get::<_, Option<String>>(4)?
             .map(|raw| parse_ulid(&raw))
             .transpose()
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         spec_hash: crate::validation::Sha256Hash::parse(&row.get::<_, String>(5)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         policy_version: row.get(6)?,
         acceptance: crate::validation::parse_json(&row.get::<_, String>(7)?, "acceptance")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        desired_state: parse_run_state(&row.get::<_, String>(8)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        observed_state: parse_run_state(&row.get::<_, String>(9)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
+        desired_state: parse_run_state(&row.get::<_, String>(8)?).map_err(corrupt_row)?,
+        observed_state: parse_run_state(&row.get::<_, String>(9)?).map_err(corrupt_row)?,
         attempt_count: row.get(10)?,
         idempotency_scope: row.get(11)?,
         idempotency_key: row.get(12)?,
         request_hash: crate::validation::Sha256Hash::parse(&row.get::<_, String>(13)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         created_at_ms: row.get(14)?,
         updated_at_ms: row.get(15)?,
         started_at_ms: row.get(16)?,
@@ -61,8 +58,7 @@ fn map_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         exit_code: row.get(18)?,
         error_code: row.get(19)?,
         error_message_redacted: row.get(20)?,
-        outcome: super::optional_json(row.get(21)?, "outcome")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        outcome: super::optional_json(row.get(21)?, "outcome").map_err(corrupt_row)?,
     })
 }
 
@@ -367,15 +363,11 @@ impl Store {
 
 fn map_attempt(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunAttemptRecord> {
     Ok(RunAttemptRecord {
-        attempt_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        run_id: parse_run_id(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        attempt_id: parse_ulid(&row.get::<_, String>(0)?).map_err(corrupt_row)?,
+        run_id: parse_run_id(&row.get::<_, String>(1)?).map_err(corrupt_row)?,
         attempt_no: row.get(2)?,
-        desired_state: parse_run_state(&row.get::<_, String>(3)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        observed_state: parse_run_state(&row.get::<_, String>(4)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        desired_state: parse_run_state(&row.get::<_, String>(3)?).map_err(corrupt_row)?,
+        observed_state: parse_run_state(&row.get::<_, String>(4)?).map_err(corrupt_row)?,
         started_at_ms: row.get(5)?,
         finished_at_ms: row.get(6)?,
         exit_code: row.get(7)?,
@@ -538,16 +530,14 @@ fn finish_attempt_tx(
 
 fn map_binding(row: &rusqlite::Row<'_>) -> rusqlite::Result<TerminalBindingRecord> {
     Ok(TerminalBindingRecord {
-        binding_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        attempt_id: parse_ulid(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        binding_id: parse_ulid(&row.get::<_, String>(0)?).map_err(corrupt_row)?,
+        attempt_id: parse_ulid(&row.get::<_, String>(1)?).map_err(corrupt_row)?,
         core_id: row.get(2)?,
         core_instance_id: row.get(3)?,
         machine_id: row.get(4)?,
         terminal_id: row.get(5)?,
         labels: crate::validation::parse_json(&row.get::<_, String>(6)?, "labels")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         observed_status: row.get(7)?,
         bound_at_ms: row.get(8)?,
         released_at_ms: row.get(9)?,

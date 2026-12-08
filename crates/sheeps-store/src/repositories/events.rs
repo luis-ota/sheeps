@@ -21,12 +21,10 @@ fn kind_text(kind: EventKind) -> &'static str {
 }
 
 fn map_stored_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
-    let event_id =
-        parse_ulid(&row.get::<_, String>(1)?).map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
-    let kind = parse_event_kind(&row.get::<_, String>(4)?)
-        .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+    let event_id = parse_ulid(&row.get::<_, String>(1)?).map_err(crate::error::corrupt_row)?;
+    let kind = parse_event_kind(&row.get::<_, String>(4)?).map_err(crate::error::corrupt_row)?;
     let payload = parse_json(&row.get::<_, String>(5)?, "event payload")
-        .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?;
+        .map_err(crate::error::corrupt_row)?;
     Ok(StoredEvent {
         seq: row.get(0)?,
         event: StoredDomainEvent {
@@ -38,12 +36,12 @@ fn map_stored_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredEvent> {
             .get::<_, Option<String>>(2)?
             .map(|raw| parse_run_id(&raw))
             .transpose()
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         attempt_id: row
             .get::<_, Option<String>>(3)?
             .map(|raw| parse_ulid(&raw))
             .transpose()
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         occurred_at_ms: row.get(7)?,
         actor: row.get(8)?,
         correlation_id: row.get(9)?,
@@ -255,17 +253,15 @@ fn parse_decision(raw: &str) -> Result<AuditDecision, StoreError> {
 fn map_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEventRecord> {
     Ok(AuditEventRecord {
         seq: row.get(0)?,
-        event_id: parse_ulid(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        event_id: parse_ulid(&row.get::<_, String>(1)?).map_err(crate::error::corrupt_row)?,
         actor: row.get(2)?,
         action: row.get(3)?,
         resource_type: row.get(4)?,
         resource_id: row.get(5)?,
-        decision: parse_decision(&row.get::<_, String>(6)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        decision: parse_decision(&row.get::<_, String>(6)?).map_err(crate::error::corrupt_row)?,
         policy_version: row.get(7)?,
         payload: parse_json(&row.get::<_, String>(8)?, "audit payload")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(crate::error::corrupt_row)?,
         correlation_id: row.get(10)?,
         occurred_at_ms: row.get(11)?,
     })

@@ -3,13 +3,13 @@ use sheeps_core::ids::BotId;
 
 use super::{find_optional, page_limit, parse_bot_id, require_row, validate_optional_text};
 use crate::StoreError;
+use crate::error::corrupt_row;
 use crate::model::{BotRecord, BotVersionRecord, NewBot, NewBotVersion};
 use crate::validation::{json_text, validate_text, validate_timestamp};
 
 fn map_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotRecord> {
     Ok(BotRecord {
-        bot_id: parse_bot_id(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        bot_id: parse_bot_id(&row.get::<_, String>(0)?).map_err(corrupt_row)?,
         name: row.get(1)?,
         role: row.get(2)?,
         provider: row.get(3)?,
@@ -23,20 +23,19 @@ fn map_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotRecord> {
 
 fn map_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotVersionRecord> {
     Ok(BotVersionRecord {
-        bot_id: parse_bot_id(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        bot_id: parse_bot_id(&row.get::<_, String>(0)?).map_err(corrupt_row)?,
         version: row.get(1)?,
         spec: crate::validation::parse_json(&row.get::<_, String>(2)?, "spec")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         spec_hash: crate::validation::Sha256Hash::parse(&row.get::<_, String>(3)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         policy_snapshot: crate::validation::parse_json(
             &row.get::<_, String>(4)?,
             "policy_snapshot",
         )
-        .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        .map_err(corrupt_row)?,
         policy_hash: crate::validation::Sha256Hash::parse(&row.get::<_, String>(5)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         created_at_ms: row.get(6)?,
     })
 }

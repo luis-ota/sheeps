@@ -23,8 +23,12 @@ Migration 0013 (`0013_web_accounting.sql`) creates the web accounting tables on
 upgrade. `StoreAccounting` never creates them: it refuses a database where they
 are absent.
 
-Migration 0014 (`0014_chat_sheep_identity.sql`) is the latest. It adds the
-nullable `chat_sessions.sheep_bot_id` column, a ULID checked by `CHECK`, and a
-trigger that forbids changing or clearing a pinned value. The pin is written
-only by the chat coordinator, once. No command in this repository creates rows
-in `bots` yet, so no session gets a pin until a producer does.
+Migration 0014 (`0014_chat_sheep_identity.sql`) adds the nullable
+`chat_sessions.sheep_bot_id` column, a ULID checked by `CHECK`, and a trigger
+that forbids changing or clearing a pinned value. The pin is written only by the
+chat coordinator, once. No command in this repository creates rows in `bots`
+yet, so no session gets a pin until a producer does.
+
+Migration 0015 (`0015_wait_auto_continue.sql`) is the latest (`SCHEMA_VERSION = 15`).
+It adds `wait_ticket.auto_continue_once` (`INTEGER NOT NULL DEFAULT 0`,
+constrained to `0` or `1`) as a per-wait one-shot auto-continue opt-in.

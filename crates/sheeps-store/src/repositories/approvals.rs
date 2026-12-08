@@ -3,6 +3,7 @@ use rusqlite::Connection;
 use super::events::insert_event;
 use super::{find_optional, parse_run_id, parse_ulid, require_row};
 use crate::StoreError;
+use crate::error::corrupt_row;
 use crate::model::{ApprovalRecord, ApprovalState, DecideApprovalCommand, NewApproval};
 use crate::outbox::insert_draft;
 use crate::repositories::validate_optional_text;
@@ -32,17 +33,14 @@ fn parse_state(raw: &str) -> Result<ApprovalState, StoreError> {
 
 fn map_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRecord> {
     Ok(ApprovalRecord {
-        approval_id: parse_ulid(&row.get::<_, String>(0)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
-        run_id: parse_run_id(&row.get::<_, String>(1)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        approval_id: parse_ulid(&row.get::<_, String>(0)?).map_err(corrupt_row)?,
+        run_id: parse_run_id(&row.get::<_, String>(1)?).map_err(corrupt_row)?,
         action: row.get(2)?,
         payload: crate::validation::parse_json(&row.get::<_, String>(3)?, "approval payload")
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+            .map_err(corrupt_row)?,
         policy_version: row.get(4)?,
         requested_by: row.get(5)?,
-        state: parse_state(&row.get::<_, String>(6)?)
-            .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
+        state: parse_state(&row.get::<_, String>(6)?).map_err(corrupt_row)?,
         requested_at_ms: row.get(7)?,
         expires_at_ms: row.get(8)?,
         decided_by: row.get(9)?,
