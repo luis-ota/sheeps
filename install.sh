@@ -494,9 +494,22 @@ stop_anim
 phase 'extracting sheeps'
 tar -tzf "$tmp/download" > "$tmp/members" 2> /dev/null || fail 'cannot list the archive'
 grep -Fxq sheeps "$tmp/members" || fail 'archive does not contain sheeps'
-# The release is one binary. Any other member, even one that is never
-# extracted, means the archive is not the one this installer expects.
-if grep -Fxvq sheeps "$tmp/members"; then fail 'archive has members other than sheeps'; fi
+# The release ships sheeps plus optional LICENSE and README.md. Any other
+# member, path traversal, or duplicate entry means the archive is not the one
+# this installer expects.
+awk '
+  $0 == "sheeps" || $0 == "LICENSE" || $0 == "README.md" {
+    if (seen[$0]++) exit 2
+    next
+  }
+  { exit 1 }
+' "$tmp/members" || {
+  rc=$?
+  case $rc in
+    2) fail 'archive has duplicate members' ;;
+    *) fail 'archive has unexpected members' ;;
+  esac
+}
 mkdir "$tmp/extract" || fail 'cannot create a temporary directory for extraction'
 tar -xzf "$tmp/download" -C "$tmp/extract" sheeps 2> /dev/null || fail 'cannot extract sheeps from archive'
 bin=$tmp/extract/sheeps

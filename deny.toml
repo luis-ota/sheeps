@@ -1,5 +1,5 @@
-# cargo-deny — configuração básica de scaffold (docs/engineering/foundation.md §12).
-# Uso: `cargo deny check advisories bans licenses sources`
+# cargo-deny — basic scaffold configuration (docs/engineering/foundation.md §12).
+# Usage: `cargo deny check advisories bans licenses sources`
 
 [graph]
 all-features = true
