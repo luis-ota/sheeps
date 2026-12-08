@@ -178,18 +178,22 @@ impl<'a> DomainService<'a> {
         }
         run.validate()?;
         attempt.bind_terminal(terminal)?;
-        let event_id = self.ids.event_id()?;
-        let meta = EventMeta {
-            event_id,
+        let attempt_meta = EventMeta {
+            event_id: self.ids.event_id()?,
             occurred_at: now,
             correlation_id,
         };
-        let mut attempt_event = attempt.start(run.bot_id, now, meta)?;
+        let mut attempt_event = attempt.start(run.bot_id, now, attempt_meta)?;
         attempt_event = attempt_event.with_policy(run.policy_version());
+        let run_meta = EventMeta {
+            event_id: self.ids.event_id()?,
+            occurred_at: now,
+            correlation_id,
+        };
         let run_event = run.start_attempt(
             attempt_id,
             crate::model::ReasonCode::new("attempt_started")?,
-            meta,
+            run_meta,
         )?;
         run.validate()?;
         attempt.validate()?;
@@ -261,15 +265,19 @@ impl<'a> DomainService<'a> {
             policy_version: run.policy_version(),
             scope,
         };
-        let event_id = self.ids.event_id()?;
-        let meta = EventMeta {
-            event_id,
+        let approval_meta = EventMeta {
+            event_id: self.ids.event_id()?,
             occurred_at: now,
             correlation_id,
         };
         let (approval, approval_event) =
-            Approval::request(approval_id, request, now, ttl_ms, meta)?;
-        let run_event = run.begin_approval(approval.id, meta)?;
+            Approval::request(approval_id, request, now, ttl_ms, approval_meta)?;
+        let run_meta = EventMeta {
+            event_id: self.ids.event_id()?,
+            occurred_at: now,
+            correlation_id,
+        };
+        let run_event = run.begin_approval(approval.id, run_meta)?;
         run.validate()?;
         approval.validate()?;
         tx.save_approval(&approval)?;
@@ -298,23 +306,27 @@ impl<'a> DomainService<'a> {
             .load_run(approval.run_id)?
             .ok_or_else(|| DomainError::not_found("run", approval.run_id))?;
         approval.validate()?;
-        let event_id = self.ids.event_id()?;
-        let meta = EventMeta {
-            event_id,
+        let decision_meta = EventMeta {
+            event_id: self.ids.event_id()?,
             occurred_at: now,
             correlation_id,
         };
-        let decision_event = approval.decide(actor, decision, reason, now, meta)?;
+        let decision_event = approval.decide(actor, decision, reason, now, decision_meta)?;
         run.validate()?;
+        let run_meta = EventMeta {
+            event_id: self.ids.event_id()?,
+            occurred_at: now,
+            correlation_id,
+        };
         if decision_event.kind() == crate::events::EventKind::ApprovalExpired {
             let run_event = run.transition(
                 RunState::BlockedHuman,
                 crate::model::ReasonCode::new("approval_expired")?,
-                meta,
+                run_meta,
             )?;
             tx.append_events(&[decision_event, run_event])?;
         } else {
-            let run_event = run.resolve_approval(meta)?;
+            let run_event = run.resolve_approval(run_meta)?;
             tx.append_events(&[decision_event, run_event])?;
         }
         approval.validate()?;
