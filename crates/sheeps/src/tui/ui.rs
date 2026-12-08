@@ -1530,7 +1530,7 @@ fn draw_settings(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<Hit
         ]),
         Line::from(vec![
             Span::styled("override:    ", p.muted()),
-            Span::styled("env sheeps_leader or [ui] leader", p.panel()),
+            Span::styled("SHEEPS_LEADER or [ui] leader", p.panel()),
         ]),
         Line::from(vec![
             Span::styled("config file: ", p.muted()),

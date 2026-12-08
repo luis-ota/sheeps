@@ -211,7 +211,20 @@ fn run_with_runtime_intro(
         run_loop(terminal, runtime, options, allow_intro)
     }));
     drop(guard);
-    result.map_err(|_| "the tui panicked; the terminal was restored".to_owned())?
+    result.map_err(|payload| {
+        let message = panic_payload_message(&*payload);
+        format!("the tui panicked ({message}); the terminal was restored")
+    })?
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic payload".to_owned()
+    }
 }
 
 fn run_loop<B: Backend>(
@@ -379,9 +392,6 @@ fn forward_intro_event(app: &mut App, event: Option<Event>) {
 }
 
 pub(crate) fn intro_enabled() -> bool {
-    if std::env::args().any(|arg| arg == "--no-intro") {
-        return false;
-    }
     if std::env::var_os("SHEEPS_NO_INTRO").is_some() {
         return false;
     }
@@ -409,6 +419,19 @@ mod intro_config_tests {
         assert!(!super::intro_config_value("intro = false"));
         assert!(super::intro_config_value("intro = true"));
         assert!(super::intro_config_value(""));
+    }
+
+    #[test]
+    fn panic_payload_message_extracts_str_string_and_fallback() {
+        assert_eq!(super::panic_payload_message(&"boom"), "boom");
+        assert_eq!(
+            super::panic_payload_message(&String::from("owned boom")),
+            "owned boom"
+        );
+        assert_eq!(
+            super::panic_payload_message(&42_i32),
+            "unknown panic payload"
+        );
     }
 }
 

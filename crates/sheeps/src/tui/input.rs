@@ -245,7 +245,7 @@ impl GestureNormalizer {
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                let (pressed_target, pressed_position) = self.pressed.take()?;
+                let (pressed_target, pressed_position) = self.pressed.clone()?;
                 self.last_click = None;
                 (pressed_position != position).then_some(Gesture::Drag {
                     target: pressed_target,
@@ -617,6 +617,49 @@ mod tests {
         assert_eq!(
             normalizer.normalize(InputEvent::Tick, &hits, start + Duration::from_secs(1)),
             Some(Gesture::Tick)
+        );
+    }
+
+    #[test]
+    fn multi_event_drag_keeps_emitting_until_release() {
+        let mut hits = HitMap::default();
+        hits.publish(vec![HitArea {
+            rect: Rect::new(20, 0, 1, 20),
+            target: HitTarget::SidebarDivider,
+            layer: HitLayer::Main,
+        }]);
+        let mut normalizer = GestureNormalizer::default();
+        let start = Instant::now();
+        normalizer.normalize(
+            InputEvent::Mouse(mouse(MouseEventKind::Down(MouseButton::Left), 20, 5)),
+            &hits,
+            start,
+        );
+        for x in [21_u16, 23, 26] {
+            assert_eq!(
+                normalizer.normalize(
+                    InputEvent::Mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, 5)),
+                    &hits,
+                    start,
+                ),
+                Some(Gesture::Drag {
+                    target: HitTarget::SidebarDivider,
+                    position: Position::new(x, 5),
+                })
+            );
+        }
+        normalizer.normalize(
+            InputEvent::Mouse(mouse(MouseEventKind::Up(MouseButton::Left), 26, 5)),
+            &hits,
+            start,
+        );
+        assert_eq!(
+            normalizer.normalize(
+                InputEvent::Mouse(mouse(MouseEventKind::Drag(MouseButton::Left), 27, 5)),
+                &hits,
+                start,
+            ),
+            None
         );
     }
 
