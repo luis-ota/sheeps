@@ -62,6 +62,8 @@ pub use runtime::{
     CoordinatorApi, DisabledRuntime, Fence, PersistedRun, RuntimePortInvoker, SheepRegistry,
     SheepSpec, StoreCoordinator, SystemClock,
 };
-pub use server::{ListenerPolicy, ServerConfig, ServerState, WebhookReceipt, serve};
+pub use server::{
+    ListenerPolicy, ServerConfig, ServerState, WebhookReceipt, serve, serve_with_shutdown,
+};
 pub use store::{EdgeBackend, ServerStore};
 pub use worker::TickReport;
