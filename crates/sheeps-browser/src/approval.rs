@@ -10,17 +10,20 @@
 //! for typed `ActionPayload` variants and has no browser variant yet. Until it
 //! does, this in-memory ledger is the source of truth for browser approvals.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 use sheeps_core::hash::ContentHash;
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_core::time::Timestamp;
+use sheeps_store::{SetSetting, Store};
 use ulid::Ulid;
 
 use crate::authorization::{ApprovalProof, ApprovalRequest};
 use crate::error::{BrowserError, BrowserResult};
+use crate::gateway::StepUpVerifier;
 
 /// How long a spent or expired request stays inspectable.
 const RETENTION_MS: u64 = 60 * 60 * 1000;
@@ -69,6 +72,121 @@ impl ApprovalKey {
         outer.update(outer_pad);
         outer.update(inner);
         ContentHash::from_bytes(outer.finalize().into())
+    }
+
+    /// Load a persistent 32-byte approval key from `store`, or generate and
+    /// persist one if absent.
+    pub fn load_or_create(store: &Arc<Mutex<Store>>) -> BrowserResult<Self> {
+        const KEY: &str = "browser.approval_key";
+        let mut guard = store
+            .lock()
+            .map_err(|_| BrowserError::Unavailable("approval_key_store"))?;
+        if let Some(record) = guard
+            .get_setting(KEY)
+            .map_err(|_| BrowserError::Unavailable("approval_key_store"))?
+        {
+            let hex = record
+                .value
+                .as_str()
+                .ok_or(BrowserError::Unavailable("approval_key_store"))?;
+            let parsed = ContentHash::from_hex(hex)
+                .map_err(|_| BrowserError::Unavailable("approval_key_store"))?;
+            return Ok(Self(*parsed.as_bytes()));
+        }
+        let generated = Self::ephemeral();
+        let hex = ContentHash::from_bytes(generated.0).to_string();
+        guard
+            .set_setting(SetSetting {
+                key: KEY.to_owned(),
+                value: serde_json::Value::String(hex),
+                updated_at_ms: 0,
+            })
+            .map_err(|_| BrowserError::Unavailable("approval_key_store"))?;
+        Ok(generated)
+    }
+}
+
+/// HMAC-backed single-use `StepUpVerifier` for `a3` approvals.
+///
+/// Verifies assertions of the form `<nonce>:<mac_hex>` signed by the
+/// injected [`ApprovalKey`] and bound to `(human, bot, run, op_hash, nonce)`.
+pub struct SignedStepUpVerifier {
+    key: ApprovalKey,
+    consumed_ops: BTreeSet<ContentHash>,
+    consumed_assertions: BTreeSet<String>,
+}
+
+impl SignedStepUpVerifier {
+    /// Construct a verifier using the coordinator's persistent [`ApprovalKey`].
+    pub fn new(key: ApprovalKey) -> Self {
+        Self {
+            key,
+            consumed_ops: BTreeSet::new(),
+            consumed_assertions: BTreeSet::new(),
+        }
+    }
+
+    /// Mint a signed single-use assertion for a human step-up confirmation.
+    pub fn issue_assertion(
+        key: &ApprovalKey,
+        human: &str,
+        bot: BotId,
+        run: RunId,
+        op_hash: ContentHash,
+        nonce: &str,
+    ) -> String {
+        let payload = Self::payload(human, bot, run, op_hash, nonce);
+        let mac = key.mac(&payload);
+        format!("{nonce}:{mac}")
+    }
+
+    fn payload(human: &str, bot: BotId, run: RunId, op_hash: ContentHash, nonce: &str) -> Vec<u8> {
+        let mut material = Vec::new();
+        material.extend_from_slice(b"sheeps-step-up-v1");
+        for part in [
+            human.as_bytes(),
+            bot.as_ulid().to_string().as_bytes(),
+            run.as_ulid().to_string().as_bytes(),
+            op_hash.as_bytes(),
+            nonce.as_bytes(),
+        ] {
+            material.extend_from_slice(&(part.len() as u64).to_le_bytes());
+            material.extend_from_slice(part);
+        }
+        material
+    }
+}
+
+impl StepUpVerifier for SignedStepUpVerifier {
+    fn verify(
+        &mut self,
+        human: &str,
+        bot: BotId,
+        run: RunId,
+        op_hash: ContentHash,
+        assertion: &str,
+        _now: Timestamp,
+    ) -> BrowserResult<()> {
+        let Some((nonce, mac_hex)) = assertion.split_once(':') else {
+            return Err(BrowserError::ApprovalMismatch);
+        };
+        if nonce.is_empty()
+            || self.consumed_ops.contains(&op_hash)
+            || self.consumed_assertions.contains(assertion)
+        {
+            return Err(BrowserError::ApprovalMismatch);
+        }
+        let expected_mac = self
+            .key
+            .mac(&Self::payload(human, bot, run, op_hash, nonce));
+        let provided_mac =
+            ContentHash::from_hex(mac_hex).map_err(|_| BrowserError::ApprovalMismatch)?;
+        if expected_mac != provided_mac {
+            return Err(BrowserError::ApprovalMismatch);
+        }
+        self.consumed_ops.insert(op_hash);
+        self.consumed_assertions.insert(assertion.to_owned());
+        Ok(())
     }
 }
 

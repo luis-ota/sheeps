@@ -730,16 +730,13 @@ pub(crate) fn capture_outcome(
     page_digest: ContentHash,
 ) -> CaptureOutcome {
     let budget = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    let clean = sanitize_text(&capture.text, budget);
+    let sanitized = crate::capture::sanitize_capture(&capture.text);
+    let clean = sanitize_text(&sanitized.text, budget);
     CaptureOutcome {
         text: OpaqueText::new(clean.text),
         bytes: clean.bytes,
         truncated: clean.truncated || capture.truncated,
-        redactions: capture
-            .redactions
-            .iter()
-            .map(|name| sanitize_text(name, 64).text)
-            .collect(),
+        redactions: sanitized.redactions,
         origin,
         page_digest,
     }
@@ -763,10 +760,13 @@ mod tests {
                     id: id.into(),
                     kind: "chromium".into(),
                     connected,
+                    profile_dir: None,
+                    pid: None,
                 })
                 .collect(),
             extension_protocol: None,
             next_step: None,
+            profile_dir: None,
         }
     }
 

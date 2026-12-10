@@ -359,7 +359,10 @@ impl BrowserRuntime {
         approval_key: ApprovalKey,
         profile_files: ProfileFiles,
         grants: Arc<StoreGrantRepository>,
-    ) -> Self {
+    ) -> BrowserResult<Self> {
+        let auth_store = Box::new(crate::profile::StoreProfileAuthStore::new(
+            grants.store().clone(),
+        ));
         let gateway = BrowserGateway::new(
             adapter,
             artifacts,
@@ -368,8 +371,9 @@ impl BrowserRuntime {
             durable_audit,
             approval_key,
         )
-        .with_profile_files(profile_files);
-        Self::new(gateway, Box::new(GrantSessionPort::new(grants)))
+        .with_profile_files(profile_files)
+        .with_profile_auth_store(auth_store)?;
+        Ok(Self::new(gateway, Box::new(GrantSessionPort::new(grants))))
     }
 
     /// Tools visible to this principal, with effective `a0`–`a3` classes.
@@ -426,6 +430,15 @@ impl BrowserRuntime {
     /// Never expose this mutable handle to a model-facing bridge.
     pub fn gateway_mut(&mut self) -> &mut BrowserGateway {
         &mut self.gateway
+    }
+
+    /// Inject the operator's local step-up verifier for `a3` approvals.
+    pub fn with_step_up_verifier(
+        mut self,
+        verifier: Box<dyn crate::gateway::StepUpVerifier>,
+    ) -> Self {
+        self.gateway = self.gateway.with_step_up_verifier(verifier);
+        self
     }
 
     /// Finish a run after the session port has revoked its grants.

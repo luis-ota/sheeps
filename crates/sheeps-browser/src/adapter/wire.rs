@@ -19,8 +19,8 @@ use crate::adapter::{
     AdapterAction, AdapterActionResult, AdapterCapture, AdapterOpen, AdapterPage,
     AdapterScreenshot, AdapterSnapshot, AdapterText, AdapterWait, BrowseAdapter, BrowseStatus,
     BrowserSummary, HandoffOutcome, HandoffStatus, HandoffTicket, OBSERVE_ITEMS, ScreenshotFormat,
-    WaitCondition, action_arguments, capture_from_value, digest_page, page_of, tab_from_value,
-    text_value,
+    WaitCondition, action_arguments, capture_from_value, digest_page, page_of,
+    readback_profile_dir, tab_from_value, text_value,
 };
 use crate::error::{BrowserError, BrowserResult};
 use crate::session::BrowseTab;
@@ -83,6 +83,21 @@ pub trait Wire: Send + Sync + 'static {
     /// Version learned during the handshake, if the wire has one.
     fn version(&self) -> String {
         String::new()
+    }
+
+    /// Whether this wire has verified dedicated per-profile browser isolation.
+    fn profile_isolation_proven(&self, _profile: &crate::profile::ProfileBinding) -> bool {
+        false
+    }
+
+    /// Readback-verify that an opened tab's reported profile directory matches
+    /// the isolated profile directory owned by the gateway.
+    fn verify_open_profile(
+        &self,
+        _profile_dir: &Path,
+        _reported_dir: Option<&str>,
+    ) -> BrowserResult<()> {
+        Ok(())
     }
 }
 
@@ -167,6 +182,11 @@ fn parse_browsers(value: &Value) -> Vec<BrowserSummary> {
                             .get("connected")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
+                        profile_dir: readback_profile_dir(item),
+                        pid: item
+                            .get("pid")
+                            .and_then(Value::as_u64)
+                            .and_then(|pid| u32::try_from(pid).ok()),
                     })
                 })
                 .collect()
@@ -222,6 +242,10 @@ fn wait_arguments(tab: BrowseTab, condition: &WaitCondition, timeout_ms: u64) ->
 }
 
 impl<W: Wire> BrowseAdapter for WireAdapter<W> {
+    fn profile_isolation_proven(&self, profile: &crate::profile::ProfileBinding) -> bool {
+        self.wire.profile_isolation_proven(profile)
+    }
+
     fn status(&self) -> BrowserResult<BrowseStatus> {
         let value = self.read("status", json!({}))?;
         // A missing flag is "not connected", never "connected".
@@ -262,25 +286,37 @@ impl<W: Wire> BrowseAdapter for WireAdapter<W> {
                 .get("nextStep")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            profile_dir: readback_profile_dir(&value),
         })
     }
 
     fn open(&self, request: &AdapterOpen) -> BrowserResult<AdapterPage> {
-        let value = self.mutate(
-            "navigate",
-            "navigate",
-            json!({
-                "url": request.url,
-                "group": request.group,
-                "readOnly": request.read_only,
-                "allowedOrigins": request.allowed_origins,
-                "browser": request.browser_id
-            }),
-            None,
-            CALL_DEADLINE,
-        )?;
+        let mut arguments = json!({
+            "url": request.url,
+            "group": request.group,
+            "readOnly": request.read_only,
+            "allowedOrigins": request.allowed_origins,
+            "browser": request.browser_id
+        });
+        if !request.profile_dir.as_os_str().is_empty() {
+            if let Some(obj) = arguments.as_object_mut() {
+                obj.insert(
+                    "profileDir".to_owned(),
+                    Value::String(request.profile_dir.to_string_lossy().into_owned()),
+                );
+            }
+        }
+        let value = self.mutate("navigate", "navigate", arguments, None, CALL_DEADLINE)?;
         let tab = tab_from_value(&value, "navigate")?;
-        Ok(page_of(&value, tab))
+        let page = page_of(&value, tab);
+        if let Err(error) = self
+            .wire
+            .verify_open_profile(&request.profile_dir, page.profile_dir.as_deref())
+        {
+            let _ = self.close_tab(page.tab);
+            return Err(error);
+        }
+        Ok(page)
     }
 
     fn snapshot(&self, tab: BrowseTab, max_items: u16) -> BrowserResult<AdapterSnapshot> {
@@ -801,6 +837,7 @@ mod tests {
                 group: "run".into(),
                 allowed_origins: vec!["https://example.com".into()],
                 browser_id: "chrome".into(),
+                profile_dir: std::path::PathBuf::new(),
             })
             .unwrap_err();
         assert!(matches!(error, BrowserError::AdapterFailure { .. }));

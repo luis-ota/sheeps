@@ -8,6 +8,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +18,10 @@ use serde_json::{Value, json};
 use crate::adapter::wire::{
     CALL_DEADLINE, FIXED_TEXT_EXPRESSION, Wire, WireAdapter, WireFailure, WireResult,
 };
-use crate::adapter::{indicates_tab_gone, is_public_primitive, restrict_environment};
+use crate::adapter::{
+    BrowseAdapter, indicates_tab_gone, is_public_primitive, restrict_environment,
+    verify_profile_dir,
+};
 use crate::error::{BrowserError, BrowserResult};
 use crate::session::BrowseTab;
 
@@ -181,6 +185,7 @@ fn read_capped<R: Read>(reader: Option<R>, cap: usize) -> (String, bool) {
 pub struct CliWire<R: CommandRunner> {
     program: PathBuf,
     runner: R,
+    isolated_profile: Mutex<Option<(PathBuf, Option<String>)>>,
 }
 
 /// The CLI adapter is the generic adapter over [`CliWire`].
@@ -192,7 +197,56 @@ impl<R: CommandRunner> WireAdapter<CliWire<R>> {
         WireAdapter::with_wire(CliWire {
             program: program.into(),
             runner,
+            isolated_profile: Mutex::new(None),
         })
+    }
+
+    /// Build a CLI adapter and verify dedicated `0700` per-profile isolation
+    /// and Browse `0.1.5` contract via `status` readback.
+    pub fn connect_isolated(
+        program: impl Into<PathBuf>,
+        runner: R,
+        profile_dir: &Path,
+    ) -> BrowserResult<Self> {
+        let adapter = Self::new(program, runner);
+        adapter.verify_profile_isolation(profile_dir)?;
+        Ok(adapter)
+    }
+
+    /// Verify that `profile_dir` is a dedicated `0700` directory and that
+    /// Browse's live status readback reports the same directory.
+    pub fn verify_profile_isolation(&self, profile_dir: &Path) -> BrowserResult<()> {
+        let canonical = verify_profile_dir(profile_dir)?;
+        let status = self.status()?;
+        crate::detect::check_version(&status.version)?;
+        if !status.connected {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
+        let matching_browser = status.browsers.iter().find(|browser| {
+            browser.connected
+                && browser
+                    .profile_dir
+                    .as_deref()
+                    .and_then(|dir| std::fs::canonicalize(dir).ok())
+                    .is_some_and(|dir| dir == canonical)
+        });
+        let top_level_matches = status
+            .profile_dir
+            .as_deref()
+            .and_then(|dir| std::fs::canonicalize(dir).ok())
+            .is_some_and(|dir| dir == canonical);
+        if matching_browser.is_none() && !top_level_matches {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
+        *self
+            .wire()
+            .isolated_profile
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some((
+            canonical,
+            matching_browser.map(|browser| browser.id.clone()),
+        ));
+        Ok(())
     }
 
     /// Binary used by this adapter.
@@ -219,6 +273,14 @@ impl<R: CommandRunner> CliWire<R> {
             )));
         }
         let mut argv = vec![tool.to_owned()];
+        if let Some((ref dir, _)) = *self
+            .isolated_profile
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+        {
+            argv.push("--profile-dir".to_owned());
+            argv.push(dir.to_string_lossy().into_owned());
+        }
         if let Some(path) = output {
             argv.push("--path".to_owned());
             argv.push(path.to_string_lossy().into_owned());
@@ -288,6 +350,23 @@ impl<R: CommandRunner> Wire for CliWire<R> {
 
     fn supports(&self, primitive: &str) -> bool {
         is_public_primitive(primitive)
+    }
+
+    fn profile_isolation_proven(&self, profile: &crate::profile::ProfileBinding) -> bool {
+        let guard = self
+            .isolated_profile
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some((ref dir, ref bound_browser)) = *guard else {
+            return false;
+        };
+        if verify_profile_dir(dir).is_err() {
+            return false;
+        }
+        match (bound_browser.as_deref(), profile.browser_id()) {
+            (Some(bound), Some(requested)) => bound == requested,
+            _ => true,
+        }
     }
 }
 
@@ -433,6 +512,7 @@ mod tests {
                 group: "run".into(),
                 allowed_origins: vec!["https://example.com".into()],
                 browser_id: "chrome-1".into(),
+                profile_dir: PathBuf::new(),
             })
             .unwrap_err();
         assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
@@ -456,6 +536,7 @@ mod tests {
                     group: "run".into(),
                     allowed_origins: vec!["https://example.com".into()],
                     browser_id: "chrome-1".into(),
+                    profile_dir: PathBuf::new(),
                 })
                 .unwrap_err();
             assert_eq!(error, BrowserError::Unavailable("cli_argv_secret"));
@@ -685,5 +766,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(output.stdout.trim(), "clean");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_connect_isolated_verifies_0700_dir_and_readback() {
+        use std::os::unix::fs::PermissionsExt;
+        use ulid::Ulid;
+
+        let dir = std::env::temp_dir().join(format!("sheeps-cli-iso-{}", Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let status_json = format!(
+            r#"{{"version":"0.1.5","connected":true,"browsers":[{{"id":"cli-chrome","connected":true,"profileDir":"{}"}}]}}"#,
+            dir.display()
+        );
+        let runner = FakeRunner::new(&status_json);
+        let adapter = CliBrowseAdapter::connect_isolated("/usr/bin/browse", runner, &dir).unwrap();
+        let bot = sheeps_core::ids::BotId::from_ulid(Ulid::new());
+        let run = sheeps_core::ids::RunId::from_ulid(Ulid::new());
+        let binding = crate::profile::ProfileBinding::new(
+            crate::profile::ProfileId::for_run(run),
+            crate::profile::ProfileKind::EphemeralRun,
+            Some(bot),
+            "ws",
+            crate::profile::DataClass::Public,
+            false,
+            false,
+        )
+        .unwrap()
+        .with_browser("cli-chrome");
+        assert!(adapter.profile_isolation_proven(&binding));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -61,6 +61,10 @@ pub struct BrowserSummary {
     pub kind: String,
     /// Whether the extension is connected.
     pub connected: bool,
+    /// Storage directory reported by Browse, when available.
+    pub profile_dir: Option<String>,
+    /// Dedicated browser process id reported by Browse, when available.
+    pub pid: Option<u32>,
 }
 
 /// Relay and extension status.
@@ -77,6 +81,8 @@ pub struct BrowseStatus {
     /// Browse's own operator guidance. Backend/diagnostic only: it is never
     /// surfaced through a bot-facing outcome.
     pub next_step: Option<String>,
+    /// Storage directory reported by Browse at status level, when available.
+    pub profile_dir: Option<String>,
 }
 
 /// Request to open a tab.
@@ -92,6 +98,8 @@ pub struct AdapterOpen {
     pub allowed_origins: Vec<String>,
     /// Browse browser id, already verified against live status.
     pub browser_id: String,
+    /// Dedicated `0700` per-profile storage directory owned by the gateway.
+    pub profile_dir: PathBuf,
 }
 
 /// Outline items requested for every page-identity snapshot.
@@ -119,6 +127,8 @@ pub struct AdapterPage {
     pub title: String,
     /// Challenge text detected by Browse, if any.
     pub challenge: Option<String>,
+    /// Storage directory reported by Browse for this tab, when available.
+    pub profile_dir: Option<String>,
 }
 
 /// Snapshot outline and the single page digest derived from it.
@@ -520,7 +530,40 @@ pub(crate) fn page_of(value: &Value, tab: BrowseTab) -> AdapterPage {
             .unwrap_or_default()
             .to_owned(),
         challenge: challenge_from_value(value),
+        profile_dir: readback_profile_dir(value),
     }
+}
+
+/// Read a reported storage directory from a Browse JSON payload.
+pub(crate) fn readback_profile_dir(value: &Value) -> Option<String> {
+    value
+        .get("profileDir")
+        .or_else(|| value.get("userDataDir"))
+        .or_else(|| value.get("storageDir"))
+        .and_then(Value::as_str)
+        .filter(|dir| !dir.is_empty())
+        .map(str::to_owned)
+}
+
+/// Verify that `path` is an existing, non-symlink directory with `0700`
+/// permissions (on Unix) and return its canonical path.
+pub(crate) fn verify_profile_dir(path: &Path) -> BrowserResult<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return Err(BrowserError::Unavailable("profile_dir_unverified"));
+    }
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| BrowserError::Unavailable("profile_dir_unverified"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(BrowserError::Unavailable("profile_dir_unverified"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if (metadata.permissions().mode() & 0o777) != 0o700 {
+            return Err(BrowserError::Unavailable("profile_dir_permissions"));
+        }
+    }
+    std::fs::canonicalize(path).map_err(|_| BrowserError::Unavailable("profile_dir_unverified"))
 }
 
 /// Read a tab id without truncating a value that does not fit in `u32`.

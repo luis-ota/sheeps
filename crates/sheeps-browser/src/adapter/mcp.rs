@@ -11,7 +11,7 @@
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -25,8 +25,8 @@ use crate::adapter::wire::{
     CALL_DEADLINE, FIXED_TEXT_EXPRESSION, Wire, WireAdapter, WireFailure, WireResult,
 };
 use crate::adapter::{
-    REQUIRED_PRIMITIVES, content_text, indicates_tab_gone, is_public_primitive,
-    restrict_environment,
+    BrowseAdapter, REQUIRED_PRIMITIVES, content_text, indicates_tab_gone, is_public_primitive,
+    restrict_environment, verify_profile_dir,
 };
 use crate::error::{BrowserError, BrowserResult};
 use crate::session::BrowseTab;
@@ -161,6 +161,19 @@ impl StdioMcpTransport {
             lines,
         })
     }
+
+    /// Spawn `program` bound to a verified `0700` per-profile directory.
+    pub fn spawn_for_profile(
+        program: &Path,
+        args: &[String],
+        profile_dir: &Path,
+    ) -> BrowserResult<Self> {
+        let verified = verify_profile_dir(profile_dir)?;
+        let mut isolated_args = args.to_vec();
+        isolated_args.push("--profile-dir".to_owned());
+        isolated_args.push(verified.to_string_lossy().into_owned());
+        Self::spawn(program, &isolated_args)
+    }
 }
 
 impl McpTransport for StdioMcpTransport {
@@ -221,12 +234,19 @@ fn terminate(child: &mut Child) {
     let _ = child.wait();
 }
 
+#[derive(Debug, Clone)]
+struct VerifiedProfile {
+    dir: PathBuf,
+    browser_id: Option<String>,
+}
+
 /// MCP JSON-RPC wire that filters the Browse catalog.
 pub struct McpWire<T: McpTransport> {
     transport: Mutex<T>,
     next_id: AtomicU64,
     tools: BTreeSet<String>,
     version: String,
+    isolated_profile: Mutex<Option<VerifiedProfile>>,
 }
 
 /// The MCP adapter is the generic adapter over [`McpWire`].
@@ -236,6 +256,51 @@ impl<T: McpTransport> WireAdapter<McpWire<T>> {
     /// Perform the MCP handshake and load the filtered catalog.
     pub fn connect(transport: T) -> BrowserResult<Self> {
         Ok(WireAdapter::with_wire(McpWire::connect(transport)?))
+    }
+
+    /// Connect and verify dedicated `0700` per-profile isolation via status
+    /// readback against Browse.
+    pub fn connect_isolated(transport: T, profile_dir: &Path) -> BrowserResult<Self> {
+        let adapter = Self::connect(transport)?;
+        adapter.verify_profile_isolation(profile_dir)?;
+        Ok(adapter)
+    }
+
+    /// Verify that `profile_dir` is a dedicated `0700` directory and that
+    /// Browse's live status readback reports the same directory.
+    pub fn verify_profile_isolation(&self, profile_dir: &Path) -> BrowserResult<()> {
+        let canonical = verify_profile_dir(profile_dir)?;
+        let status = self.status()?;
+        crate::detect::check_version(&status.version)?;
+        if !status.connected {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
+        let matching_browser = status.browsers.iter().find(|browser| {
+            browser.connected
+                && browser
+                    .profile_dir
+                    .as_deref()
+                    .and_then(|dir| std::fs::canonicalize(dir).ok())
+                    .is_some_and(|dir| dir == canonical)
+        });
+        let top_level_matches = status
+            .profile_dir
+            .as_deref()
+            .and_then(|dir| std::fs::canonicalize(dir).ok())
+            .is_some_and(|dir| dir == canonical);
+        if matching_browser.is_none() && !top_level_matches {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
+        let verified = VerifiedProfile {
+            dir: canonical,
+            browser_id: matching_browser.map(|browser| browser.id.clone()),
+        };
+        *self
+            .wire()
+            .isolated_profile
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(verified);
+        Ok(())
     }
 
     /// Filtered tool names; `eval` and friends are never present.
@@ -257,6 +322,7 @@ impl<T: McpTransport> McpWire<T> {
             next_id: AtomicU64::new(0),
             tools: BTreeSet::new(),
             version: String::new(),
+            isolated_profile: Mutex::new(None),
         };
         let initialized = wire
             .request(
@@ -457,6 +523,29 @@ impl<T: McpTransport> Wire for McpWire<T> {
                 "mcp_primitive",
             )));
         }
+        if primitive == "navigate" {
+            let guard = self
+                .isolated_profile
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let Some(verified) = guard.as_ref() {
+                let raw_dir = arguments
+                    .get("profileDir")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        WireFailure::before_send(BrowserError::Unavailable(
+                            "profile_dir_unverified",
+                        ))
+                    })?;
+                let canonical =
+                    verify_profile_dir(Path::new(raw_dir)).map_err(WireFailure::before_send)?;
+                if canonical != verified.dir {
+                    return Err(WireFailure::before_send(BrowserError::Unavailable(
+                        "profile_isolation_unproven",
+                    )));
+                }
+            }
+        }
         if let (Some(path), Some(object)) = (output, arguments.as_object_mut()) {
             object.insert("path".to_owned(), json!(path.to_string_lossy()));
         }
@@ -489,6 +578,49 @@ impl<T: McpTransport> Wire for McpWire<T> {
 
     fn version(&self) -> String {
         self.version.clone()
+    }
+
+    fn profile_isolation_proven(&self, profile: &crate::profile::ProfileBinding) -> bool {
+        let guard = self
+            .isolated_profile
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(verified) = guard.as_ref() else {
+            return false;
+        };
+        if verify_profile_dir(&verified.dir).is_err() {
+            return false;
+        }
+        match (verified.browser_id.as_deref(), profile.browser_id()) {
+            (Some(bound), Some(requested)) => bound == requested,
+            _ => true,
+        }
+    }
+
+    fn verify_open_profile(
+        &self,
+        profile_dir: &Path,
+        reported_dir: Option<&str>,
+    ) -> BrowserResult<()> {
+        let guard = self
+            .isolated_profile
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(verified) = guard.as_ref() else {
+            return Ok(());
+        };
+        let canonical = verify_profile_dir(profile_dir)?;
+        if canonical != verified.dir {
+            return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+        }
+        if let Some(raw) = reported_dir {
+            let reported = std::fs::canonicalize(raw)
+                .map_err(|_| BrowserError::Unavailable("profile_isolation_unproven"))?;
+            if reported != verified.dir {
+                return Err(BrowserError::Unavailable("profile_isolation_unproven"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -709,6 +841,7 @@ mod tests {
                 group: "run".into(),
                 allowed_origins: vec!["https://example.com".into()],
                 browser_id: "chrome".into(),
+                profile_dir: PathBuf::new(),
             })
             .unwrap_err();
         assert!(matches!(error, BrowserError::AdapterFailure { .. }));
@@ -834,11 +967,101 @@ mod tests {
             next_id: AtomicU64::new(0),
             tools: BTreeSet::new(),
             version: String::new(),
+            isolated_profile: Mutex::new(None),
         };
         let failure = wire
             .request("tools/call", json!({}), Duration::from_secs(1))
             .unwrap_err();
         assert_eq!(failure.error, BrowserError::AmbiguousResult("mcp_write"));
         assert!(failure.sent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connect_isolated_verifies_0700_profile_dir_and_readback() {
+        use std::os::unix::fs::PermissionsExt;
+        use ulid::Ulid;
+
+        let dir = std::env::temp_dir().join(format!("sheeps-mcp-iso-{}", Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let listing = manifest(&[]);
+        let status_reply = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"result":{{"structuredContent":{{"version":"0.1.5","connected":true,"browsers":[{{"id":"chrome-iso","kind":"chromium","connected":true,"profileDir":"{}","pid":4242}}]}}}}}}"#,
+            dir.display()
+        );
+        let nav_reply = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"result":{{"structuredContent":{{"tab":7,"browserId":"chrome-iso","url":"https://example.com","title":"Example","profileDir":"{}"}}}}}}"#,
+            dir.display()
+        );
+        let transport =
+            ScriptedTransport::new(vec![HANDSHAKE, &listing, &status_reply, &nav_reply]);
+        let adapter = McpBrowseAdapter::connect_isolated(transport, &dir).unwrap();
+        let bot = sheeps_core::ids::BotId::from_ulid(Ulid::new());
+        let run = sheeps_core::ids::RunId::from_ulid(Ulid::new());
+        let binding = crate::profile::ProfileBinding::new(
+            crate::profile::ProfileId::for_run(run),
+            crate::profile::ProfileKind::EphemeralRun,
+            Some(bot),
+            "ws",
+            crate::profile::DataClass::Public,
+            false,
+            false,
+        )
+        .unwrap()
+        .with_browser("chrome-iso");
+        assert!(adapter.profile_isolation_proven(&binding));
+
+        let page = adapter
+            .open(&AdapterOpen {
+                url: "https://example.com".into(),
+                read_only: true,
+                group: "run".into(),
+                allowed_origins: vec!["https://example.com".into()],
+                browser_id: "chrome-iso".into(),
+                profile_dir: dir.clone(),
+            })
+            .unwrap();
+        assert_eq!(page.tab.value(), 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn connect_isolated_rejects_non_0700_or_mismatched_readback() {
+        use std::os::unix::fs::PermissionsExt;
+        use ulid::Ulid;
+
+        let dir = std::env::temp_dir().join(format!("sheeps-mcp-bad-{}", Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listing = manifest(&[]);
+        let transport = ScriptedTransport::new(vec![HANDSHAKE, &listing]);
+        assert_eq!(
+            McpBrowseAdapter::connect_isolated(transport, &dir)
+                .err()
+                .unwrap(),
+            BrowserError::Unavailable("profile_dir_permissions")
+        );
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let other = std::env::temp_dir().join(format!("sheeps-mcp-other-{}", Ulid::new()));
+        std::fs::create_dir_all(&other).unwrap();
+        let status_reply = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"result":{{"structuredContent":{{"version":"0.1.5","connected":true,"browsers":[{{"id":"chrome-iso","connected":true,"profileDir":"{}"}}]}}}}}}"#,
+            other.display()
+        );
+        let transport = ScriptedTransport::new(vec![HANDSHAKE, &listing, &status_reply]);
+        assert_eq!(
+            McpBrowseAdapter::connect_isolated(transport, &dir)
+                .err()
+                .unwrap(),
+            BrowserError::Unavailable("profile_isolation_unproven")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 }
