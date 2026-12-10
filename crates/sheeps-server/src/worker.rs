@@ -65,6 +65,7 @@ pub fn tick<P: SheepInvoker>(
     if invoker.ready().is_err() {
         return Ok(report);
     }
+    let _ = invoker.reconcile(now_ms)?;
     let claimed = {
         let mut store = state.lock_store()?;
         queue::claim(
@@ -100,38 +101,69 @@ pub fn tick<P: SheepInvoker>(
         return Ok(report);
     }
 
-    let Some(automation) = state.automations.get(&lease.item.automation_id) else {
-        fail(
-            state,
-            &work_item_id,
-            &owner,
-            fence,
-            "target_unresolved",
-            false,
-            now_ms,
-        )?;
-        return Ok(report);
-    };
-    let Some(sheep) = state.sheep.get(&lease.item.workspace_id, &automation.sheep) else {
-        fail(
-            state,
-            &work_item_id,
-            &owner,
-            fence,
-            "target_unresolved",
-            false,
-            now_ms,
-        )?;
-        return Ok(report);
-    };
     let payload = lease.item.payload()?;
-    let task = payload
-        .get("prompt_template")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| automation.prompt_template.clone());
-    let digest = sheep.action_digest(&automation.automation_id, &task);
-    let needs_approval = automation.requires_approval || sheep.fence == Fence::Act;
+    let (sheep_name, task, base_requires_approval) =
+        if let Some(automation) = state.automations.get(&lease.item.automation_id) {
+            let task = payload
+                .get("prompt_template")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| automation.prompt_template.clone());
+            (automation.sheep.clone(), task, automation.requires_approval)
+        } else if lease.item.kind == "manual" {
+            let Some(sheep_name) = payload
+                .get("sheep")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+            else {
+                fail(
+                    state,
+                    &work_item_id,
+                    &owner,
+                    fence,
+                    "target_unresolved",
+                    false,
+                    now_ms,
+                )?;
+                return Ok(report);
+            };
+            let task = payload
+                .get("task")
+                .or_else(|| payload.get("prompt_template"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default();
+            let requires_approval = payload
+                .get("requires_approval")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            (sheep_name, task, requires_approval)
+        } else {
+            fail(
+                state,
+                &work_item_id,
+                &owner,
+                fence,
+                "target_unresolved",
+                false,
+                now_ms,
+            )?;
+            return Ok(report);
+        };
+    let Some(sheep) = state.sheep.get(&lease.item.workspace_id, &sheep_name) else {
+        fail(
+            state,
+            &work_item_id,
+            &owner,
+            fence,
+            "target_unresolved",
+            false,
+            now_ms,
+        )?;
+        return Ok(report);
+    };
+    let digest = sheep.action_digest(&lease.item.automation_id, &task);
+    let needs_approval = base_requires_approval || sheep.fence == Fence::Act;
 
     if needs_approval {
         match lease.item.approval_id.as_deref() {
@@ -144,13 +176,13 @@ pub fn tick<P: SheepInvoker>(
                         work_item_id: &work_item_id,
                         lease_owner: &lease.owner,
                         fencing_token: lease.fencing_token,
-                        requester: &automation.sheep,
+                        requester: &sheep_name,
                         action_digest: &digest,
                         summary: &format!(
                             "{sheep} · {fence} · edit {automation}",
                             sheep = sheep.name,
                             fence = sheep.fence.as_str(),
-                            automation = automation.automation_id
+                            automation = lease.item.automation_id
                         ),
                         ttl_ms: state.config.approval_ttl_ms,
                     },
@@ -206,7 +238,7 @@ pub fn tick<P: SheepInvoker>(
 
     let request = InvocationRequest {
         workspace_id: lease.item.workspace_id.clone(),
-        automation_id: automation.automation_id.clone(),
+        automation_id: lease.item.automation_id.clone(),
         work_item_id: work_item_id.clone(),
         sheep: sheep.clone(),
         task,
@@ -226,22 +258,33 @@ pub fn tick<P: SheepInvoker>(
                 Some("invocation_started"),
                 now_ms,
             )?;
-            wake::publish(
+            let event_payload = serde_json::json!({
+                "run_id": &receipt.run_id,
+                "work_item_id": &work_item_id,
+                "automation_id": &lease.item.automation_id,
+                "status": &receipt.status,
+            });
+            let published = wake::publish(
                 &mut store,
                 EventInput {
                     workspace_id: &lease.item.workspace_id,
                     kind: "run.started",
                     aggregate_id: &receipt.run_id,
-                    payload: &serde_json::json!({
-                        "run_id": &receipt.run_id,
-                        "work_item_id": &work_item_id,
-                        "automation_id": &automation.automation_id,
-                        "status": &receipt.status,
-                    }),
+                    payload: &event_payload,
                     occurred_at_ms: now_ms,
                 },
                 &[],
             )?;
+            drop(store);
+            state.broadcast_event(crate::server::StreamEvent {
+                workspace_id: lease.item.workspace_id.clone(),
+                seq: published.workspace_seq,
+                event_id: published.event_id,
+                kind: "run.started".to_owned(),
+                aggregate_id: receipt.run_id.clone(),
+                payload: event_payload,
+                occurred_at_ms: now_ms,
+            });
             report.run_id = Some(receipt.run_id);
         }
         Ok(receipt) => {

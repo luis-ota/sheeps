@@ -110,6 +110,10 @@ pub enum ServerError {
     #[error("method not allowed")]
     MethodNotAllowed,
 
+    /// SSE or event cursor is behind retention.
+    #[error("cursor expired")]
+    CursorExpired,
+
     /// Internal failure with no public detail.
     #[error("internal error")]
     Internal,
@@ -153,6 +157,7 @@ impl ServerError {
             Self::Unavailable | Self::Runtime(_) => "E_UNAVAILABLE",
             Self::ShellForbidden => "E_SHELL_FORBIDDEN",
             Self::Conflict(_) => "E_CONFLICT",
+            Self::CursorExpired => "E_CURSOR_EXPIRED",
             Self::MethodNotAllowed => "E_BAD_REQUEST",
             Self::Internal | Self::Store(_) | Self::Io(_) => "E_INTERNAL",
         }
@@ -180,6 +185,7 @@ impl ServerError {
             | Self::FenceDenied
             | Self::Deadline
             | Self::Conflict(_) => 409,
+            Self::CursorExpired => 410,
             Self::MethodNotAllowed => 405,
             Self::ApprovalRequired => 202,
             Self::Unavailable | Self::Runtime(_) => 503,
@@ -212,6 +218,7 @@ impl ServerError {
             Self::ApprovalHumanOnly => "approval requires a local human session",
             Self::ShellForbidden => "shell execution is not available",
             Self::NotFound(_) => "not found",
+            Self::CursorExpired => "cursor expired",
             _ => self.code(),
         }
     }

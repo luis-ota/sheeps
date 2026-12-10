@@ -5,8 +5,17 @@
 //! later, in the durable queue.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use rusqlite::OptionalExtension;
+use sheeps_core::ids::{BotId, RunId};
+use sheeps_core::model::{ActorId, HumanId, IdempotencyKey, NewRun, RunTrigger};
+use sheeps_core::ports::{Clock, UlidIdGenerator};
 use sheeps_core::secret::SecretValue;
+use sheeps_core::service::{DomainService, RunCreation};
+use sheeps_store::DomainStore;
+use tokio::net::TcpStream;
+use tokio::sync::broadcast;
 
 use crate::auth::{Principal, TokenRegistry, require_workspace};
 use crate::automation::{AutomationRegistry, json_depth_ok};
@@ -14,8 +23,11 @@ use crate::crypto::{constant_time_eq, token_hash};
 use crate::error::{ServerError, ServerResult};
 use crate::hooks::{HookRegistry, VerifiedHook};
 use crate::http::{Headers, Request, Response};
+use crate::runtime::SystemClock;
 use crate::store::approvals::{ApprovalDecision, ApprovalRecord, HumanPrincipal};
-use crate::store::{ServerStore, Table, deliveries, new_id, now_ms};
+use crate::store::audit::{self, AuditDecision, AuditEntry};
+use crate::store::queue::{self, NewWorkItem};
+use crate::store::{ServerStore, Table, deliveries, new_id, now_ms, wake};
 
 /// Edge and worker configuration.
 #[derive(Debug, Clone)]
@@ -31,6 +43,15 @@ pub struct ServerConfig {
     pub allow_local_approvals: bool,
     /// Items materialized per tick.
     pub tick_limit: u32,
+    /// Broadcast ring buffer capacity for live SSE subscribers.
+    pub sse_broadcast_capacity: usize,
+    /// SSE heartbeat comment interval in milliseconds.
+    pub sse_heartbeat_ms: u64,
+    /// SSE idle connection close timeout in milliseconds.
+    pub sse_idle_timeout_ms: u64,
+    /// Maximum sequence lag behind head before returning `E_CURSOR_EXPIRED`
+    /// (`0` disables the count-based retention check).
+    pub sse_retention_window: i64,
 }
 
 impl Default for ServerConfig {
@@ -41,6 +62,10 @@ impl Default for ServerConfig {
             approval_ttl_ms: 15 * 60_000,
             allow_local_approvals: false,
             tick_limit: 50,
+            sse_broadcast_capacity: 256,
+            sse_heartbeat_ms: 15_000,
+            sse_idle_timeout_ms: 300_000,
+            sse_retention_window: 10_000,
         }
     }
 }
@@ -124,19 +149,63 @@ fn is_healthz(request: &Request) -> bool {
 }
 
 fn is_workspace_token_route(request: &Request) -> bool {
-    if request.method != "GET" {
-        return false;
-    }
     let segments: Vec<&str> = request
         .path
         .trim_start_matches('/')
         .split('/')
         .filter(|part| !part.is_empty())
         .collect();
-    matches!(
-        segments.as_slice(),
-        ["v1", "deliveries", _] | ["v1", "events"] | ["v1", "approvals"]
-    )
+    match request.method.as_str() {
+        "GET" => matches!(
+            segments.as_slice(),
+            ["v1", "deliveries", _]
+                | ["v1", "events"]
+                | ["v1", "events", "stream"]
+                | ["v1", "approvals"]
+                | ["v1", "runs", _]
+                | ["v1", "runs", _, "events"]
+                | ["v1", "runs", _, "result"]
+        ),
+        "POST" => matches!(
+            segments.as_slice(),
+            ["v1", "runs"] | ["v1", "runs", _, "cancel"]
+        ),
+        _ => false,
+    }
+}
+
+/// Event broadcast to live SSE subscribers.
+#[derive(Debug, Clone)]
+pub struct StreamEvent {
+    /// Owning workspace.
+    pub workspace_id: String,
+    /// Per-workspace sequence number.
+    pub seq: i64,
+    /// Event id.
+    pub event_id: String,
+    /// Event kind.
+    pub kind: String,
+    /// Originating aggregate id (e.g. `run_id`).
+    pub aggregate_id: String,
+    /// Redacted JSON payload.
+    pub payload: serde_json::Value,
+    /// Occurrence timestamp in milliseconds.
+    pub occurred_at_ms: i64,
+}
+
+impl StreamEvent {
+    /// Encodes the event as an SSE frame (`id: <ws>:<seq>`, `event:`, `data:`).
+    pub fn to_sse_bytes(&self) -> Vec<u8> {
+        let data = serde_json::json!({
+            "seq": self.seq,
+            "event_id": &self.event_id,
+            "kind": &self.kind,
+            "aggregate_id": &self.aggregate_id,
+            "payload": &self.payload,
+            "occurred_at_ms": self.occurred_at_ms,
+        });
+        crate::http::format_sse_event(&self.workspace_id, self.seq, &self.kind, &data)
+    }
 }
 
 /// Shared edge state.
@@ -147,6 +216,7 @@ pub struct ServerState {
     pub(crate) automations: AutomationRegistry,
     pub(crate) sheep: crate::runtime::SheepRegistry,
     pub(crate) config: ServerConfig,
+    pub(crate) events_tx: broadcast::Sender<StreamEvent>,
 }
 
 impl std::fmt::Debug for ServerState {
@@ -179,6 +249,7 @@ impl ServerState {
         sheep: crate::runtime::SheepRegistry,
         config: ServerConfig,
     ) -> Self {
+        let (events_tx, _) = broadcast::channel(config.sse_broadcast_capacity.max(1));
         Self {
             store: Mutex::new(store),
             hooks,
@@ -186,7 +257,49 @@ impl ServerState {
             automations,
             sheep,
             config,
+            events_tx,
         }
+    }
+
+    /// Broadcasts an already committed event to live SSE subscribers.
+    pub fn broadcast_event(&self, event: StreamEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
+    /// Publishes an event to `automation_events` and broadcasts it to live SSE
+    /// subscribers.
+    pub fn publish_event(
+        &self,
+        workspace_id: &str,
+        kind: &str,
+        aggregate_id: &str,
+        payload: &serde_json::Value,
+        occurred_at_ms: i64,
+    ) -> ServerResult<wake::PublishedEvent> {
+        let published = {
+            let mut store = self.lock_store()?;
+            wake::publish(
+                &mut store,
+                wake::EventInput {
+                    workspace_id,
+                    kind,
+                    aggregate_id,
+                    payload,
+                    occurred_at_ms,
+                },
+                &[],
+            )?
+        };
+        self.broadcast_event(StreamEvent {
+            workspace_id: workspace_id.to_owned(),
+            seq: published.workspace_seq,
+            event_id: published.event_id.clone(),
+            kind: kind.to_owned(),
+            aggregate_id: aggregate_id.to_owned(),
+            payload: payload.clone(),
+            occurred_at_ms,
+        });
+        Ok(published)
     }
 
     pub(crate) fn lock_store(&self) -> ServerResult<std::sync::MutexGuard<'_, ServerStore>> {
@@ -478,12 +591,651 @@ impl ServerState {
             ("POST", ["v1", "approvals", approval_id, "decision"]) => {
                 self.local_approval(request, approval_id, now_ms)
             }
-            ("POST", ["v1", "runs"]) => Err(ServerError::NotFound("run api")),
-            (_, ["v1", "hooks", _]) | (_, ["v1", "deliveries", _]) => {
-                Err(ServerError::MethodNotAllowed)
+            ("POST", ["v1", "runs"]) => self.create_run(request, now_ms),
+            ("GET", ["v1", "runs", run_id]) => self.get_run(request, run_id),
+            ("GET", ["v1", "runs", run_id, "result"]) => self.get_run_result(request, run_id),
+            ("POST", ["v1", "runs", run_id, "cancel"]) => self.cancel_run(request, run_id, now_ms),
+            ("GET", ["v1", "events", "stream"]) | ("GET", ["v1", "runs", _, "events"]) => {
+                Err(ServerError::BadRequest("sse requires streaming connection"))
             }
+            (_, ["v1", "hooks", _])
+            | (_, ["v1", "deliveries", _])
+            | (_, ["v1", "runs"])
+            | (_, ["v1", "runs", _])
+            | (_, ["v1", "runs", _, "result"])
+            | (_, ["v1", "runs", _, "cancel"])
+            | (_, ["v1", "runs", _, "events"])
+            | (_, ["v1", "events", "stream"]) => Err(ServerError::MethodNotAllowed),
             _ => Err(ServerError::NotFound("route")),
         }
+    }
+
+    fn create_run(&self, request: &Request, now_ms: i64) -> ServerResult<Response> {
+        if !request.query.is_empty() {
+            return Err(ServerError::BadRequest("query not allowed"));
+        }
+        if !request.is_json() {
+            return Err(ServerError::UnsupportedMediaType);
+        }
+        let principal = self
+            .tokens
+            .authenticate(request.headers.get("authorization"))?;
+        principal.require_run_create()?;
+        let workspace_id = principal
+            .workspace_id()
+            .ok_or(ServerError::WorkspaceMismatch)?
+            .to_owned();
+        let idempotency_key = request
+            .headers
+            .get("idempotency-key")
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+            })
+            .ok_or(ServerError::BadRequest("missing idempotency-key"))?
+            .to_owned();
+
+        let body: serde_json::Value = serde_json::from_slice(&request.body)
+            .map_err(|_| ServerError::BadRequest("invalid json body"))?;
+        if !json_depth_ok(&body, 16) {
+            return Err(ServerError::BadRequest("json limits exceeded"));
+        }
+        if let Some(body_ws) = body.get("workspace_id").and_then(serde_json::Value::as_str) {
+            require_workspace(&principal, body_ws)?;
+        }
+        let sheep_name = body
+            .get("sheep")
+            .or_else(|| body.get("bot"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 200)
+            .ok_or(ServerError::BadRequest("missing sheep"))?
+            .to_owned();
+        let task = body
+            .get("task")
+            .or_else(|| body.get("prompt"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 65_536)
+            .ok_or(ServerError::BadRequest("missing task"))?
+            .to_owned();
+        let requires_approval = body
+            .get("requires_approval")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let automation_id = body
+            .get("automation_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .unwrap_or("manual")
+            .to_owned();
+
+        let sheep = self
+            .sheep
+            .get(&workspace_id, &sheep_name)
+            .ok_or(ServerError::NotFound("sheep"))?
+            .clone();
+        let body_sha256 = crate::crypto::sha256_hex(&request.body);
+        let dedupe_key = format!("api:{idempotency_key}");
+        let run_idem_key_str = format!("api:{workspace_id}:{idempotency_key}");
+        let run_idem_key = IdempotencyKey::new(run_idem_key_str.clone())
+            .map_err(|_| ServerError::BadRequest("invalid idempotency-key"))?;
+
+        let (run_id_str, work_item_id, duplicate, event_payload) = {
+            let mut store = self.lock_store()?;
+            let existing_wi: Option<(String, String, String)> = store
+                .connection()
+                .query_row(
+                    "SELECT work_item_id, state, payload_json
+                     FROM work_items
+                     WHERE workspace_id = ?1 AND kind = 'manual' AND dedupe_key = ?2
+                     ORDER BY created_at_ms DESC LIMIT 1",
+                    rusqlite::params![workspace_id, dedupe_key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((wi_id, wi_state, payload_json)) = existing_wi {
+                let existing_payload: serde_json::Value =
+                    serde_json::from_str(&payload_json).unwrap_or(serde_json::Value::Null);
+                if existing_payload
+                    .get("body_sha256")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(body_sha256.as_str())
+                {
+                    return Err(ServerError::IdempotencyConflict);
+                }
+                let run_id = existing_payload
+                    .get("run_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                return Ok(Response::json(
+                    200,
+                    &serde_json::json!({
+                        "run_id": run_id,
+                        "work_item_id": wi_id,
+                        "state": wi_state,
+                        "duplicate": true,
+                        "poll": format!("/v1/runs/{run_id}"),
+                        "events_url": format!("/v1/runs/{run_id}/events"),
+                    }),
+                ));
+            }
+
+            let bot_raw: Option<String> = store
+                .connection()
+                .query_row(
+                    "SELECT bot_id FROM bots WHERE name = ?1 AND archived_at_ms IS NULL",
+                    [&sheep.name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let bot_id = BotId::parse(&bot_raw.ok_or(ServerError::NotFound("bot"))?)
+                .map_err(|_| ServerError::Internal)?;
+
+            let clock = SystemClock;
+            let mut ids = UlidIdGenerator;
+            let mut service = DomainService::new(&clock, &mut ids);
+            let mut domain_port = DomainStore::new(store.connection_mut());
+            let new_run = NewRun {
+                idempotency_key: run_idem_key,
+                trigger: RunTrigger::Manual,
+                task: task.clone(),
+                acceptance_criteria: vec!["complete the requested task".to_owned()],
+            };
+            let run = match service.create_run(&mut domain_port, bot_id, new_run) {
+                Ok(RunCreation::Created(run) | RunCreation::Existing(run)) => run,
+                Err(sheeps_core::DomainError::Conflict(
+                    sheeps_core::error::ConflictCode::IdempotencyMismatch,
+                )) => return Err(ServerError::IdempotencyConflict),
+                Err(sheeps_core::DomainError::Conflict(_)) => {
+                    return Err(ServerError::Conflict("bot busy"));
+                }
+                Err(sheeps_core::DomainError::NotFound { entity, .. }) => {
+                    return Err(ServerError::NotFound(entity));
+                }
+                Err(_) => return Err(ServerError::Internal),
+            };
+            let run_id_str = run.id.to_string();
+            let work_payload = serde_json::json!({
+                "sheep": &sheep.name,
+                "task": &task,
+                "run_id": &run_id_str,
+                "run_idempotency_key": &run_idem_key_str,
+                "requires_approval": requires_approval || sheep.fence == crate::runtime::Fence::Act,
+                "body_sha256": &body_sha256,
+            });
+            let tx = store.transaction()?;
+            let outcome = queue::insert(
+                &tx,
+                NewWorkItem {
+                    workspace_id: &workspace_id,
+                    automation_id: &automation_id,
+                    kind: "manual",
+                    priority: 1,
+                    dedupe_key: &dedupe_key,
+                    available_at_ms: now_ms,
+                    start_deadline_at_ms: Some(now_ms + 15 * 60_000),
+                    deadline_at_ms: Some(now_ms + 60 * 60_000),
+                    max_attempts: 3,
+                    payload: &work_payload,
+                    now_ms,
+                },
+            )?;
+            let work_item_id = outcome.id().to_owned();
+            audit::append(
+                &tx,
+                AuditEntry {
+                    workspace_id: &workspace_id,
+                    actor: &principal.actor(),
+                    action: "run.created",
+                    decision: AuditDecision::Accepted,
+                    object_kind: "run",
+                    object_id: &run_id_str,
+                    reason_code: None,
+                    detail: &serde_json::json!({
+                        "work_item_id": &work_item_id,
+                        "sheep": &sheep.name,
+                        "fence": sheep.fence.as_str(),
+                    }),
+                    occurred_at_ms: now_ms,
+                },
+            )?;
+            tx.commit()?;
+            let event_payload = serde_json::json!({
+                "run_id": &run_id_str,
+                "work_item_id": &work_item_id,
+                "sheep": &sheep.name,
+                "state": "queued",
+            });
+            (run_id_str, work_item_id, false, event_payload)
+        };
+
+        let _ = self.publish_event(
+            &workspace_id,
+            "run.created",
+            &run_id_str,
+            &event_payload,
+            now_ms,
+        );
+
+        let mut response = Response::json(
+            if duplicate { 200 } else { 202 },
+            &serde_json::json!({
+                "run_id": &run_id_str,
+                "work_item_id": &work_item_id,
+                "state": "queued",
+                "duplicate": duplicate,
+                "poll": format!("/v1/runs/{run_id_str}"),
+                "events_url": format!("/v1/runs/{run_id_str}/events"),
+            }),
+        );
+        response
+            .headers
+            .push(("Location".to_owned(), format!("/v1/runs/{run_id_str}")));
+        Ok(response)
+    }
+
+    fn get_run(&self, request: &Request, run_id: &str) -> ServerResult<Response> {
+        let principal = self
+            .tokens
+            .authenticate(request.headers.get("authorization"))?;
+        principal.require_read()?;
+        let workspace_id = principal
+            .workspace_id()
+            .ok_or(ServerError::WorkspaceMismatch)?;
+        let store = self.lock_store()?;
+        let row = load_run_for_workspace(&store, &self.sheep, workspace_id, run_id)?;
+        let mut body = serde_json::json!({
+            "run_id": row.run_id,
+            "bot_id": row.bot_id,
+            "sheep": row.bot_name,
+            "desired_state": row.desired_state,
+            "observed_state": row.observed_state,
+            "attempt_count": row.attempt_count,
+            "created_at_ms": row.created_at_ms,
+            "updated_at_ms": row.updated_at_ms,
+            "started_at_ms": row.started_at_ms,
+            "finished_at_ms": row.finished_at_ms,
+            "exit_code": row.exit_code,
+            "error_code": row.error_code,
+        });
+        if let Some((wi_id, wi_state)) = row.work_item {
+            body["work_item_id"] = serde_json::Value::String(wi_id);
+            body["work_item_state"] = serde_json::Value::String(wi_state);
+        }
+        Ok(Response::json(200, &body))
+    }
+
+    fn get_run_result(&self, request: &Request, run_id: &str) -> ServerResult<Response> {
+        let principal = self
+            .tokens
+            .authenticate(request.headers.get("authorization"))?;
+        principal.require_read()?;
+        let workspace_id = principal
+            .workspace_id()
+            .ok_or(ServerError::WorkspaceMismatch)?;
+        let store = self.lock_store()?;
+        let row = load_run_for_workspace(&store, &self.sheep, workspace_id, run_id)?;
+        if !matches!(
+            row.observed_state.as_str(),
+            "succeeded" | "failed" | "cancelled"
+        ) {
+            return Err(ServerError::Conflict("run not terminal"));
+        }
+        let outcome = row
+            .outcome_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .unwrap_or(serde_json::Value::Null);
+        Ok(Response::json(
+            200,
+            &serde_json::json!({
+                "run_id": row.run_id,
+                "state": row.observed_state,
+                "exit_code": row.exit_code,
+                "error_code": row.error_code,
+                "finished_at_ms": row.finished_at_ms,
+                "outcome": outcome,
+            }),
+        ))
+    }
+
+    fn cancel_run(&self, request: &Request, run_id: &str, now_ms: i64) -> ServerResult<Response> {
+        if !request.query.is_empty() {
+            return Err(ServerError::BadRequest("query not allowed"));
+        }
+        let principal = self
+            .tokens
+            .authenticate(request.headers.get("authorization"))?;
+        principal.require_run_control()?;
+        let workspace_id = principal
+            .workspace_id()
+            .ok_or(ServerError::WorkspaceMismatch)?
+            .to_owned();
+        let _idempotency_key = request
+            .headers
+            .get("idempotency-key")
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+            })
+            .ok_or(ServerError::BadRequest("missing idempotency-key"))?;
+
+        {
+            let mut store = self.lock_store()?;
+            let row = load_run_for_workspace(&store, &self.sheep, &workspace_id, run_id)?;
+            if row.observed_state == "cancelled" {
+                return Ok(Response::json(
+                    200,
+                    &serde_json::json!({
+                        "run_id": row.run_id,
+                        "state": "cancelled",
+                        "duplicate": true,
+                    }),
+                ));
+            }
+            if matches!(row.observed_state.as_str(), "succeeded" | "failed") {
+                return Err(ServerError::Conflict("run already terminal"));
+            }
+            let parsed_run_id =
+                RunId::parse(&row.run_id).map_err(|_| ServerError::NotFound("run"))?;
+            let human_id = HumanId::new(principal.actor())
+                .unwrap_or_else(|_| HumanId::new("operator").expect("valid fallback actor"));
+            let actor = ActorId::Human(human_id);
+
+            let mut ids = UlidIdGenerator;
+            let clock = SystemClock;
+            let event_id = sheeps_core::ports::IdGenerator::event_id(&mut ids)
+                .map_err(|_| ServerError::Internal)?;
+            let correlation_id = sheeps_core::ports::IdGenerator::correlation_id(&mut ids)
+                .map_err(|_| ServerError::Internal)?;
+            let meta = sheeps_core::events::EventMeta {
+                event_id,
+                occurred_at: clock.now(),
+                correlation_id,
+            };
+
+            let mut domain_port = DomainStore::new(store.connection_mut());
+            let mut dtx = sheeps_core::ports::store::StorePort::transaction(&mut domain_port)
+                .map_err(|_| ServerError::Internal)?;
+            let mut domain_run = dtx
+                .load_run(parsed_run_id)
+                .map_err(|_| ServerError::Internal)?
+                .ok_or(ServerError::NotFound("run"))?;
+            let event = domain_run
+                .cancel(actor, meta)
+                .map_err(|_| ServerError::Conflict("run cannot be cancelled"))?;
+            dtx.save_run(&domain_run)
+                .map_err(|_| ServerError::Internal)?;
+            dtx.append_events(std::slice::from_ref(&event))
+                .map_err(|_| ServerError::Internal)?;
+            dtx.commit().map_err(|_| ServerError::Internal)?;
+
+            let tx = store.transaction()?;
+            tx.execute(
+                "UPDATE work_items
+                 SET state = 'cancelled', lease_owner = NULL, lease_until_ms = NULL,
+                     last_error = 'cancelled_by_user', updated_at_ms = ?2
+                 WHERE workspace_id = ?1
+                   AND json_extract(payload_json, '$.run_id') = ?3
+                   AND state IN ('queued', 'claimed', 'running', 'blocked')",
+                rusqlite::params![workspace_id, now_ms, row.run_id],
+            )?;
+            audit::append(
+                &tx,
+                AuditEntry {
+                    workspace_id: &workspace_id,
+                    actor: &principal.actor(),
+                    action: "run.cancelled",
+                    decision: AuditDecision::Accepted,
+                    object_kind: "run",
+                    object_id: &row.run_id,
+                    reason_code: Some("cancelled_by_user"),
+                    detail: &serde_json::json!({"state": "cancelled"}),
+                    occurred_at_ms: now_ms,
+                },
+            )?;
+            tx.commit()?;
+        }
+
+        let _ = self.publish_event(
+            &workspace_id,
+            "run.cancelled",
+            run_id,
+            &serde_json::json!({
+                "run_id": run_id,
+                "state": "cancelled",
+            }),
+            now_ms,
+        );
+
+        Ok(Response::json(
+            202,
+            &serde_json::json!({
+                "run_id": run_id,
+                "state": "cancelled",
+                "duplicate": false,
+            }),
+        ))
+    }
+
+    /// Streams SSE events for `/v1/events/stream`, `/v1/events` (with
+    /// `Accept: text/event-stream`), or `/v1/runs/{id}/events`.
+    pub async fn handle_sse(
+        &self,
+        stream: &mut TcpStream,
+        request: &Request,
+        shutdown: Arc<tokio::sync::Notify>,
+    ) {
+        let request_id = request
+            .headers
+            .get("x-request-id")
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 128
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| new_id("req_"));
+
+        let setup = self.prepare_sse(request);
+        let prepared = match setup {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let mut response = Response::error(&error, &request_id);
+                response
+                    .headers
+                    .push(("X-Request-Id".to_owned(), request_id));
+                let _ = crate::http::write_response(stream, &response).await;
+                return;
+            }
+        };
+
+        let write_timeout = Duration::from_secs(5);
+        if crate::http::write_sse_bytes(
+            stream,
+            &crate::http::sse_response_head(&request_id),
+            write_timeout,
+        )
+        .await
+        .is_err()
+        {
+            return;
+        }
+
+        let mut last_sent_seq = prepared.after_seq;
+        let mut last_activity = Instant::now();
+        for event in prepared.backlog {
+            let seq = event
+                .get("seq")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
+            let kind = event
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("event");
+            let frame = crate::http::format_sse_event(&prepared.workspace_id, seq, kind, &event);
+            if crate::http::write_sse_bytes(stream, &frame, write_timeout)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            if seq > last_sent_seq {
+                last_sent_seq = seq;
+            }
+            last_activity = Instant::now();
+        }
+
+        let mut rx = prepared.rx;
+        let mut heartbeat =
+            tokio::time::interval(Duration::from_millis(self.config.sse_heartbeat_ms.max(50)));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let idle_timeout = Duration::from_millis(self.config.sse_idle_timeout_ms.max(100));
+
+        loop {
+            tokio::select! {
+                _ = shutdown.notified() => {
+                    let _ = crate::http::write_sse_bytes(
+                        stream,
+                        b"event: server.shutdown\ndata: {}\n\n",
+                        write_timeout,
+                    )
+                    .await;
+                    break;
+                }
+                recv = rx.recv() => {
+                    match recv {
+                        Ok(event) => {
+                            if event.workspace_id != prepared.workspace_id || event.seq <= last_sent_seq {
+                                continue;
+                            }
+                            if let Some(ref run_id) = prepared.run_filter
+                                && event.aggregate_id != *run_id
+                            {
+                                continue;
+                            }
+                            last_sent_seq = event.seq;
+                            last_activity = Instant::now();
+                            if crate::http::write_sse_bytes(
+                                stream,
+                                &event.to_sse_bytes(),
+                                write_timeout,
+                            )
+                            .await
+                            .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_))
+                        | Err(broadcast::error::RecvError::Closed) => {
+                            // Slow or closed subscriber: disconnect cleanly without
+                            // stalling other subscribers.
+                            break;
+                        }
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if last_activity.elapsed() >= idle_timeout {
+                        break;
+                    }
+                    if crate::http::write_sse_bytes(stream, b": keepalive\n\n", write_timeout)
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn prepare_sse(&self, request: &Request) -> ServerResult<PreparedSse> {
+        let principal = self
+            .tokens
+            .authenticate(request.headers.get("authorization"))?;
+        principal.require_read()?;
+        let workspace_id = principal
+            .workspace_id()
+            .ok_or(ServerError::WorkspaceMismatch)?
+            .to_owned();
+
+        let segments: Vec<&str> = request
+            .path
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let run_filter = match segments.as_slice() {
+            ["v1", "runs", run_id, "events"] => Some((*run_id).to_owned()),
+            _ => None,
+        };
+
+        let explicit_cursor = if let Some(last_id) = request.headers.get("last-event-id") {
+            let (ws, seq_str) = last_id
+                .split_once(':')
+                .ok_or(ServerError::BadRequest("invalid last-event-id"))?;
+            if ws != workspace_id {
+                return Err(ServerError::WorkspaceMismatch);
+            }
+            let seq = seq_str
+                .parse::<i64>()
+                .map_err(|_| ServerError::BadRequest("invalid last-event-id"))?;
+            if seq < 0 {
+                return Err(ServerError::BadRequest("invalid last-event-id"));
+            }
+            Some(seq)
+        } else if !request.query.is_empty() {
+            Some(parse_after(&request.query)?)
+        } else {
+            None
+        };
+        let after_seq = explicit_cursor.unwrap_or(0);
+
+        // Subscribe before reading the backlog so no event published concurrently
+        // is missed between the SQLite query and the live stream.
+        let rx = self.events_tx.subscribe();
+        let store = self.lock_store()?;
+        if let Some(ref run_id) = run_filter {
+            load_run_for_workspace(&store, &self.sheep, &workspace_id, run_id)?;
+        }
+
+        if let Some(cursor) = explicit_cursor {
+            let (min_seq, max_seq) = wake::retention_bounds(store.connection(), &workspace_id)?;
+            if let Some(min) = min_seq
+                && cursor + 1 < min
+            {
+                return Err(ServerError::CursorExpired);
+            }
+            if self.config.sse_retention_window > 0
+                && let Some(max) = max_seq
+                && max - cursor > self.config.sse_retention_window
+            {
+                return Err(ServerError::CursorExpired);
+            }
+        }
+
+        let limit = self.config.tick_limit.max(1000);
+        let backlog = match run_filter.as_deref() {
+            Some(run_id) => wake::events_after_for_aggregate(
+                store.connection(),
+                &workspace_id,
+                run_id,
+                after_seq,
+                limit,
+            )?,
+            None => wake::events_after(store.connection(), &workspace_id, after_seq, limit)?,
+        };
+
+        Ok(PreparedSse {
+            workspace_id,
+            run_filter,
+            after_seq,
+            backlog,
+            rx,
+        })
     }
 
     fn local_approval(
@@ -579,6 +1331,114 @@ fn parse_after(query: &str) -> ServerResult<i64> {
         })
 }
 
+struct PreparedSse {
+    workspace_id: String,
+    run_filter: Option<String>,
+    after_seq: i64,
+    backlog: Vec<serde_json::Value>,
+    rx: broadcast::Receiver<StreamEvent>,
+}
+
+struct RunRow {
+    run_id: String,
+    bot_id: String,
+    bot_name: String,
+    desired_state: String,
+    observed_state: String,
+    attempt_count: i64,
+    created_at_ms: i64,
+    updated_at_ms: i64,
+    started_at_ms: Option<i64>,
+    finished_at_ms: Option<i64>,
+    exit_code: Option<i64>,
+    error_code: Option<String>,
+    outcome_json: Option<String>,
+    work_item: Option<(String, String)>,
+}
+
+fn load_run_for_workspace(
+    store: &ServerStore,
+    sheep: &crate::runtime::SheepRegistry,
+    workspace_id: &str,
+    run_id: &str,
+) -> ServerResult<RunRow> {
+    let row = store
+        .connection()
+        .query_row(
+            "SELECT r.run_id, r.bot_id, b.name, r.desired_state, r.observed_state,
+                    r.attempt_count, r.created_at_ms, r.updated_at_ms,
+                    r.started_at_ms, r.finished_at_ms, r.exit_code, r.error_code,
+                    r.outcome_json
+             FROM runs r
+             JOIN bots b ON b.bot_id = r.bot_id
+             WHERE r.run_id = ?1",
+            [run_id],
+            |row| {
+                Ok(RunRow {
+                    run_id: row.get(0)?,
+                    bot_id: row.get(1)?,
+                    bot_name: row.get(2)?,
+                    desired_state: row.get(3)?,
+                    observed_state: row.get(4)?,
+                    attempt_count: row.get(5)?,
+                    created_at_ms: row.get(6)?,
+                    updated_at_ms: row.get(7)?,
+                    started_at_ms: row.get(8)?,
+                    finished_at_ms: row.get(9)?,
+                    exit_code: row.get(10)?,
+                    error_code: row.get(11)?,
+                    outcome_json: row.get(12)?,
+                    work_item: None,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(ServerError::NotFound("run"))?;
+
+    let wi: Option<(String, String, String)> = store
+        .connection()
+        .query_row(
+            "SELECT work_item_id, workspace_id, state
+             FROM work_items
+             WHERE json_extract(payload_json, '$.run_id') = ?1
+             LIMIT 1",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+
+    let mut row = row;
+    if let Some((wi_id, wi_ws, wi_state)) = wi {
+        if wi_ws != workspace_id {
+            return Err(ServerError::NotFound("run"));
+        }
+        row.work_item = Some((wi_id, wi_state));
+    } else if sheep.get(workspace_id, &row.bot_name).is_none() {
+        return Err(ServerError::NotFound("run"));
+    }
+    Ok(row)
+}
+
+fn is_sse_request(request: &Request) -> bool {
+    if request.method != "GET" {
+        return false;
+    }
+    let segments: Vec<&str> = request
+        .path
+        .trim_start_matches('/')
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    match segments.as_slice() {
+        ["v1", "events", "stream"] | ["v1", "runs", _, "events"] => true,
+        ["v1", "events"] => request
+            .headers
+            .get("accept")
+            .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/event-stream")),
+        _ => false,
+    }
+}
+
 /// Runs the HTTP listener until cancelled.
 pub async fn serve(
     state: Arc<ServerState>,
@@ -599,14 +1459,19 @@ where
     F: std::future::Future<Output = ()>,
 {
     policy.validate_bind(listener.local_addr()?)?;
+    let shutdown_notify = Arc::new(tokio::sync::Notify::new());
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
-            _ = &mut shutdown => break,
+            _ = &mut shutdown => {
+                shutdown_notify.notify_waiters();
+                break;
+            }
             accepted = listener.accept() => {
                 let (mut stream, peer) = accepted?;
                 let state = Arc::clone(&state);
                 let policy = policy.clone();
+                let shutdown_notify = Arc::clone(&shutdown_notify);
                 tokio::spawn(async move {
                     let loopback = peer.ip().is_loopback();
                     let request = crate::http::read_request(
@@ -615,17 +1480,27 @@ where
                         std::time::Duration::from_secs(30),
                     )
                     .await;
-                    let response = match request {
+                    match request {
                         Ok(request)
                             if is_healthz(&request)
                                 || policy.permits_with_tokens(&state.tokens, &request) =>
                         {
-                            state.handle_http(&request, now_ms())
+                            if is_sse_request(&request) {
+                                state.handle_sse(&mut stream, &request, shutdown_notify).await;
+                            } else {
+                                let response = state.handle_http(&request, now_ms());
+                                let _ = crate::http::write_response(&mut stream, &response).await;
+                            }
                         }
-                        Ok(_) => Response::error(&ServerError::TokenInvalid, &new_id("req_")),
-                        Err(error) => Response::error(&error, &new_id("req_")),
-                    };
-                    let _ = crate::http::write_response(&mut stream, &response).await;
+                        Ok(_) => {
+                            let response = Response::error(&ServerError::TokenInvalid, &new_id("req_"));
+                            let _ = crate::http::write_response(&mut stream, &response).await;
+                        }
+                        Err(error) => {
+                            let response = Response::error(&error, &new_id("req_"));
+                            let _ = crate::http::write_response(&mut stream, &response).await;
+                        }
+                    }
                 });
             }
         }

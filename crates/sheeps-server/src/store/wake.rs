@@ -324,6 +324,55 @@ pub fn events_after(
         .map_err(ServerError::from)
 }
 
+/// Minimum and maximum retained `workspace_seq` for a workspace.
+pub fn retention_bounds(
+    connection: &Connection,
+    workspace_id: &str,
+) -> ServerResult<(Option<i64>, Option<i64>)> {
+    connection
+        .query_row(
+            "SELECT MIN(workspace_seq), MAX(workspace_seq)
+             FROM automation_events
+             WHERE workspace_id = ?1",
+            [workspace_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(ServerError::from)
+}
+
+/// Workspace events for a specific aggregate (e.g. a run) after a cursor.
+pub fn events_after_for_aggregate(
+    connection: &Connection,
+    workspace_id: &str,
+    aggregate_id: &str,
+    after_seq: i64,
+    limit: u32,
+) -> ServerResult<Vec<serde_json::Value>> {
+    let mut statement = connection.prepare(
+        "SELECT workspace_seq, event_id, kind, aggregate_id, payload_json, occurred_at_ms
+         FROM automation_events
+         WHERE workspace_id = ?1 AND aggregate_id = ?2 AND workspace_seq > ?3
+         ORDER BY workspace_seq ASC LIMIT ?4",
+    )?;
+    let rows = statement.query_map(
+        rusqlite::params![workspace_id, aggregate_id, after_seq, i64::from(limit)],
+        |row| {
+            let payload: String = row.get(4)?;
+            Ok(serde_json::json!({
+                "seq": row.get::<_, i64>(0)?,
+                "event_id": row.get::<_, String>(1)?,
+                "kind": row.get::<_, String>(2)?,
+                "aggregate_id": row.get::<_, String>(3)?,
+                "payload": serde_json::from_str::<serde_json::Value>(&payload)
+                    .unwrap_or(serde_json::Value::Null),
+                "occurred_at_ms": row.get::<_, i64>(5)?,
+            }))
+        },
+    )?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(ServerError::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

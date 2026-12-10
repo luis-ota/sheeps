@@ -191,6 +191,7 @@ impl Response {
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         202 => "Accepted",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -198,6 +199,7 @@ fn reason_phrase(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        410 => "Gone",
         411 => "Length Required",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
@@ -372,6 +374,51 @@ fn parse_headers(block: &str) -> ServerResult<Headers> {
 pub async fn write_response(stream: &mut TcpStream, response: &Response) -> ServerResult<()> {
     stream.write_all(&response.encode()).await?;
     stream.flush().await?;
+    Ok(())
+}
+
+/// Encodes the HTTP/1.1 response head for an SSE stream.
+pub fn sse_response_head(request_id: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream; charset=utf-8\r\n\
+         Cache-Control: no-cache\r\n\
+         Connection: close\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Request-Id: {request_id}\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+/// Formats a single SSE frame with `id: <workspace>:<seq>`, `event:`, and `data:`.
+pub fn format_sse_event(
+    workspace_id: &str,
+    seq: i64,
+    kind: &str,
+    data: &serde_json::Value,
+) -> Vec<u8> {
+    let json = serde_json::to_string(data).unwrap_or_else(|_| "{}".to_owned());
+    format!("id: {workspace_id}:{seq}\nevent: {kind}\ndata: {json}\n\n").into_bytes()
+}
+
+/// Writes an SSE chunk to the stream with a bounded write timeout.
+pub async fn write_sse_bytes(
+    stream: &mut TcpStream,
+    bytes: &[u8],
+    timeout: Duration,
+) -> ServerResult<()> {
+    tokio::time::timeout(timeout, async {
+        stream.write_all(bytes).await?;
+        stream.flush().await?;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| {
+        ServerError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "sse write",
+        ))
+    })??;
     Ok(())
 }
 

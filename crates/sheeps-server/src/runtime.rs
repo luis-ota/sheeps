@@ -150,6 +150,21 @@ impl SheepRegistry {
             .iter()
             .find(|item| item.workspace_id == workspace_id && item.name == name)
     }
+
+    /// Resolves the workspace id for a sheep name when unique.
+    pub fn workspace_for_name(&self, name: &str) -> Option<&str> {
+        let mut found = self
+            .sheep
+            .iter()
+            .filter(|item| item.name == name)
+            .map(|item| item.workspace_id.as_str());
+        let first = found.next()?;
+        if found.next().is_some() {
+            None
+        } else {
+            Some(first)
+        }
+    }
 }
 
 fn reject_shell(program: &str) -> ServerResult<()> {
@@ -231,6 +246,12 @@ pub trait CoordinatorApi {
     /// Finishes a persisted run as a terminal failure with a closed reason
     /// code, so a run that never started cannot block the bot.
     fn fail_run(&self, run_id: RunId, reason: &'static str) -> ServerResult<()>;
+
+    /// Reconciles active runs against the runtime, returning the number of
+    /// runs transitioned.
+    fn reconcile_runs(&self, _port: &dyn RuntimePort, _now_ms: i64) -> ServerResult<u32> {
+        Ok(0)
+    }
 }
 
 /// Wall clock for the production coordinator. The domain never reads it
@@ -268,11 +289,9 @@ impl CoordinatorApi for StoreCoordinator<'_> {
         let mut store = self.state.lock_store()?;
         let connection = store.connection_mut();
         let bot_id = lookup_bot(connection, &request.sheep.name)?;
-        let idempotency_key = IdempotencyKey::new(format!(
-            "auto:{}:{}",
-            request.automation_id, request.work_item_id
-        ))
-        .map_err(domain_error)?;
+        let raw_key = lookup_work_item_run_key(connection, &request.work_item_id)?
+            .unwrap_or_else(|| format!("auto:{}:{}", request.automation_id, request.work_item_id));
+        let idempotency_key = IdempotencyKey::new(raw_key).map_err(domain_error)?;
         let clock = SystemClock;
         let mut ids = UlidIdGenerator;
         let mut service = DomainService::new(&clock, &mut ids);
@@ -337,6 +356,184 @@ impl CoordinatorApi for StoreCoordinator<'_> {
             .fail_run(&mut port, run_id, FailureKind::Infrastructure, reason)
             .map_err(domain_error)
     }
+
+    fn reconcile_runs(&self, port: &dyn RuntimePort, now_ms: i64) -> ServerResult<u32> {
+        struct PendingReconcile {
+            run_id: RunId,
+            attempt_id: AttemptId,
+            attempt_finished: bool,
+            terminal: TerminalRef,
+            workspace_id: Option<String>,
+        }
+
+        let candidates: Vec<PendingReconcile> = {
+            let store = self.state.lock_store()?;
+            let connection = store.connection();
+            let mut stmt = connection.prepare(
+                "SELECT r.run_id, ra.attempt_id, ra.attempt_json, b.name,
+                        (SELECT wi.workspace_id FROM work_items wi
+                         WHERE json_extract(wi.payload_json, '$.run_id') = r.run_id
+                         LIMIT 1)
+                 FROM runs r
+                 JOIN run_attempts ra ON ra.run_id = r.run_id
+                 JOIN bots b ON b.bot_id = r.bot_id
+                 WHERE r.observed_state IN ('starting', 'running', 'waiting_approval', 'blocked_human')
+                   AND ra.attempt_json IS NOT NULL
+                 ORDER BY r.created_at_ms ASC, ra.attempt_no DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for row in rows {
+                let (run_raw, attempt_raw, attempt_json, bot_name, wi_ws) = row?;
+                if !seen.insert(run_raw.clone()) {
+                    continue;
+                }
+                let Ok(attempt) =
+                    serde_json::from_str::<sheeps_core::model::Attempt>(&attempt_json)
+                else {
+                    continue;
+                };
+                let Some(terminal) = attempt.terminal else {
+                    continue;
+                };
+                let Ok(run_id) = RunId::parse(&run_raw) else {
+                    continue;
+                };
+                let Ok(attempt_id) = AttemptId::parse(&attempt_raw) else {
+                    continue;
+                };
+                let workspace_id = wi_ws.or_else(|| {
+                    self.state
+                        .sheep
+                        .workspace_for_name(&bot_name)
+                        .map(str::to_owned)
+                });
+                out.push(PendingReconcile {
+                    run_id,
+                    attempt_id,
+                    attempt_finished: attempt.finished_at.is_some(),
+                    terminal,
+                    workspace_id,
+                });
+            }
+            out
+        };
+
+        let mut transitioned = 0_u32;
+        for item in candidates {
+            let observation = match port.observe(&item.terminal) {
+                Ok(obs) => obs,
+                Err(_) => sheeps_core::ports::RuntimeObservation::new(RuntimeStatus::Lost),
+            };
+            let status_snapshot = observation.status.clone();
+            let mut store = self.state.lock_store()?;
+            let clock = SystemClock;
+            let mut ids = UlidIdGenerator;
+            let mut service = DomainService::new(&clock, &mut ids);
+            let mut domain_port = DomainStore::new(store.connection_mut());
+            let disposition = service
+                .apply_runtime_observation(&mut domain_port, item.run_id, observation)
+                .map_err(domain_error)?;
+            if matches!(
+                disposition,
+                sheeps_core::model::run::RuntimeDisposition::Transitioned(_)
+            ) {
+                transitioned += 1;
+                if !item.attempt_finished {
+                    let finish_reason = match status_snapshot {
+                        RuntimeStatus::Done | RuntimeStatus::Idle => {
+                            Some(sheeps_core::model::attempt::FinishReason::Exited(0))
+                        }
+                        RuntimeStatus::Exited { code } => {
+                            Some(sheeps_core::model::attempt::FinishReason::Exited(code))
+                        }
+                        RuntimeStatus::Error => {
+                            Some(sheeps_core::model::attempt::FinishReason::Exited(1))
+                        }
+                        RuntimeStatus::Lost => {
+                            Some(sheeps_core::model::attempt::FinishReason::RuntimeLost)
+                        }
+                        _ => None,
+                    };
+                    if let Some(reason) = finish_reason {
+                        let _ = service.finish_attempt(
+                            &mut domain_port,
+                            item.run_id,
+                            item.attempt_id,
+                            reason,
+                        );
+                    }
+                }
+                if let Some(workspace_id) = item.workspace_id.as_deref() {
+                    let (kind, state_str) = match status_snapshot {
+                        RuntimeStatus::Done | RuntimeStatus::Idle => {
+                            ("run.completed", "needs_review")
+                        }
+                        RuntimeStatus::Exited { code: 0 } => ("run.completed", "needs_review"),
+                        RuntimeStatus::Exited { .. } | RuntimeStatus::Error => {
+                            ("run.failed", "failed")
+                        }
+                        RuntimeStatus::Lost => ("run.lost", "unknown"),
+                        RuntimeStatus::Blocked(_) => ("run.blocked", "blocked_human"),
+                        RuntimeStatus::Working => ("run.running", "running"),
+                    };
+                    let run_id_str = item.run_id.to_string();
+                    let payload = serde_json::json!({
+                        "run_id": &run_id_str,
+                        "state": state_str,
+                        "terminal_id": &item.terminal.terminal_id,
+                    });
+                    if let Ok(published) = crate::store::wake::publish(
+                        &mut store,
+                        crate::store::wake::EventInput {
+                            workspace_id,
+                            kind,
+                            aggregate_id: &run_id_str,
+                            payload: &payload,
+                            occurred_at_ms: now_ms,
+                        },
+                        &[],
+                    ) {
+                        self.state.broadcast_event(crate::server::StreamEvent {
+                            workspace_id: workspace_id.to_owned(),
+                            seq: published.workspace_seq,
+                            event_id: published.event_id,
+                            kind: kind.to_owned(),
+                            aggregate_id: run_id_str,
+                            payload,
+                            occurred_at_ms: now_ms,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(transitioned)
+    }
+}
+
+fn lookup_work_item_run_key(
+    connection: &Connection,
+    work_item_id: &str,
+) -> ServerResult<Option<String>> {
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT json_extract(payload_json, '$.run_idempotency_key')
+             FROM work_items WHERE work_item_id = ?1",
+            [work_item_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(raw)
 }
 
 fn lookup_bot(connection: &Connection, sheep_name: &str) -> ServerResult<BotId> {
@@ -354,6 +551,9 @@ fn lookup_bot(connection: &Connection, sheep_name: &str) -> ServerResult<BotId> 
 fn domain_error(error: DomainError) -> ServerError {
     match error {
         DomainError::NotFound { entity, .. } => ServerError::NotFound(entity),
+        DomainError::Conflict(sheeps_core::error::ConflictCode::IdempotencyMismatch) => {
+            ServerError::IdempotencyConflict
+        }
         DomainError::Conflict(_) | DomainError::InvalidTransition { .. } => {
             ServerError::Conflict("domain state")
         }
@@ -385,6 +585,11 @@ pub trait SheepInvoker {
 
     /// Invokes the sheep and returns the runtime receipt.
     fn invoke(&self, request: &InvocationRequest) -> ServerResult<InvocationReceipt>;
+
+    /// Reconciles active runs against the runtime.
+    fn reconcile(&self, _now_ms: i64) -> ServerResult<u32> {
+        Ok(0)
+    }
 }
 
 /// Adapter from the coordinator and the core's real runtime port to the edge.
@@ -417,6 +622,10 @@ impl<P: RuntimePort, C: CoordinatorApi> SheepInvoker for RuntimePortInvoker<P, C
                 Err(error)
             }
         }
+    }
+
+    fn reconcile(&self, now_ms: i64) -> ServerResult<u32> {
+        self.coordinator.reconcile_runs(&self.port, now_ms)
     }
 }
 
