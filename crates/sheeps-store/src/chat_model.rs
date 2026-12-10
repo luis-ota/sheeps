@@ -258,3 +258,103 @@ pub struct ResendChatItem {
     pub part_id: PartId,
     pub actor_id: String,
 }
+
+/// Kind of chat artifact stored in `chat_artifacts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatArtifactKind {
+    DiffTurn,
+    DiffWorking,
+    DiffBranch,
+    Log,
+    Checks,
+    Export,
+    Review,
+}
+
+impl ChatArtifactKind {
+    /// Canonical stored word.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::DiffTurn => "diff_turn",
+            Self::DiffWorking => "diff_working",
+            Self::DiffBranch => "diff_branch",
+            Self::Log => "log",
+            Self::Checks => "checks",
+            Self::Export => "export",
+            Self::Review => "review",
+        }
+    }
+
+    /// Parses the canonical stored word.
+    pub fn from_word(raw: &str) -> Option<Self> {
+        match raw {
+            "diff_turn" => Some(Self::DiffTurn),
+            "diff_working" => Some(Self::DiffWorking),
+            "diff_branch" => Some(Self::DiffBranch),
+            "log" => Some(Self::Log),
+            "checks" => Some(Self::Checks),
+            "export" => Some(Self::Export),
+            "review" => Some(Self::Review),
+            _ => None,
+        }
+    }
+}
+
+/// Input to store a chat artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewChatArtifact {
+    pub id: String,
+    pub session_id: SessionId,
+    pub turn_id: Option<sheeps_core::chat::TurnId>,
+    pub kind: ChatArtifactKind,
+    pub title: Option<String>,
+    pub media_type: String,
+    pub content: String,
+    pub metadata: serde_json::Value,
+    pub created_at: Timestamp,
+}
+
+/// Persisted chat artifact record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatArtifactRecord {
+    pub id: String,
+    pub session_id: SessionId,
+    pub turn_id: Option<sheeps_core::chat::TurnId>,
+    pub kind: ChatArtifactKind,
+    pub title: Option<String>,
+    pub media_type: String,
+    pub content: String,
+    pub content_hash: crate::Sha256Hash,
+    pub size_bytes: u64,
+    pub metadata: serde_json::Value,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// Persisted adapter manifest record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterManifestRecord {
+    pub adapter_id: String,
+    pub adapter_version: String,
+    pub manifest: serde_json::Value,
+    pub manifest_hash: crate::Sha256Hash,
+    pub fetched_at: Timestamp,
+}
+
+/// Persisted event cursor for a chat session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventCursorRecord {
+    pub session_id: SessionId,
+    pub core_id: String,
+    pub last_core_seq: u64,
+}
+
+/// Report of a boot I1–I10 invariant check and `core_id` reconciliation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChatBootReconcileReport {
+    pub base: ChatReconcileReport,
+    pub cursors_invalidated: u32,
+    pub violations_detected: u32,
+    pub sessions_frozen_unknown: u32,
+}

@@ -13,8 +13,8 @@ mod converter_9b2e6b4;
 
 use rusqlite_migration::{M, Migrations};
 
-/// Number of migrations supported by this binary (0001 to 0015).
-pub const SCHEMA_VERSION: i64 = 15;
+/// Number of migrations supported by this binary (0001 to 0018).
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// Single source of the migration list: the SQL of each file, in order.
 const MIGRATION_FILES: &[&str] = &[
@@ -33,6 +33,9 @@ const MIGRATION_FILES: &[&str] = &[
     include_str!("migrations/0013_web_accounting.sql"),
     include_str!("migrations/0014_chat_sheep_identity.sql"),
     include_str!("migrations/0015_wait_auto_continue.sql"),
+    include_str!("migrations/0016_chat_artifacts.sql"),
+    include_str!("migrations/0017_capataz_and_memory_purge.sql"),
+    include_str!("migrations/0018_browser_state.sql"),
 ];
 
 /// List of migrations for a herd database, up to [`SCHEMA_VERSION`].

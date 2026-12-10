@@ -34,7 +34,7 @@ fn missed_text(policy: MissedPolicy) -> &'static str {
 fn parse_missed(raw: &str) -> Result<MissedPolicy, StoreError> {
     match raw {
         "skip" => Ok(MissedPolicy::Skip),
-        "fire_once" => Ok(MissedPolicy::FireOnce),
+        "fire_once" | "run_once" => Ok(MissedPolicy::FireOnce),
         "backfill" => Ok(MissedPolicy::Backfill),
         _ => Err(StoreError::Corrupt),
     }
@@ -145,6 +145,40 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<ScheduleRecord>, StoreError> {
         list_due_schedules(self.connection(), now_ms, limit)
+    }
+
+    pub fn list_schedules(
+        &self,
+        bot_id: Option<sheeps_core::ids::BotId>,
+        limit: u32,
+    ) -> Result<Vec<ScheduleRecord>, StoreError> {
+        let limit = page_limit(limit)?;
+        match bot_id {
+            Some(bot_id) => {
+                let mut statement = self.connection().prepare(
+                    "SELECT schedule_id, bot_id, name, cron, timezone, payload_json, payload_hash,
+                         state, next_fire_at_ms, last_fire_at_ms, missed_policy, created_at_ms, updated_at_ms
+                     FROM schedules WHERE bot_id = ?1
+                     ORDER BY created_at_ms, schedule_id LIMIT ?2",
+                )?;
+                statement
+                    .query_map(rusqlite::params![bot_id.to_string(), limit], map_schedule)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(StoreError::from_sqlite)
+            }
+            None => {
+                let mut statement = self.connection().prepare(
+                    "SELECT schedule_id, bot_id, name, cron, timezone, payload_json, payload_hash,
+                         state, next_fire_at_ms, last_fire_at_ms, missed_policy, created_at_ms, updated_at_ms
+                     FROM schedules
+                     ORDER BY created_at_ms, schedule_id LIMIT ?1",
+                )?;
+                statement
+                    .query_map([limit], map_schedule)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(StoreError::from_sqlite)
+            }
+        }
     }
 
     pub fn set_schedule_state(

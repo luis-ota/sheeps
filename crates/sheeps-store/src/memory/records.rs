@@ -333,7 +333,10 @@ fn insert_record(connection: &Connection, record: &MemoryRecord) -> Result<(), S
     Ok(())
 }
 
-fn update_record(connection: &Connection, record: &MemoryRecord) -> Result<(), StoreError> {
+pub(crate) fn update_record(
+    connection: &Connection,
+    record: &MemoryRecord,
+) -> Result<(), StoreError> {
     let tags = json_text(&record.tags)?;
     connection.execute(
         "UPDATE memory_record SET
