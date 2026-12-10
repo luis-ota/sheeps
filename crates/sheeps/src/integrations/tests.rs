@@ -802,3 +802,112 @@ fn auth_variants_keep_their_reasons_fixed() {
     };
     assert_ne!(unknown, Auth::Missing { reason: "x" });
 }
+
+#[test]
+fn rclone_expired_token_fixture_returns_needs_auth() {
+    let expired_conf = r#"[gdrive]
+type = drive
+token = {"access_token":"abc","token_type":"Bearer","expiry":"2020-01-01T00:00:00Z"}
+"#;
+    assert!(parse::rclone_has_expired_token(expired_conf, 1_700_000_000));
+
+    let valid_conf = r#"[gdrive]
+type = drive
+token = {"access_token":"abc","token_type":"Bearer","expiry":"2035-01-01T00:00:00Z"}
+"#;
+    assert!(!parse::rclone_has_expired_token(valid_conf, 1_700_000_000));
+}
+
+#[test]
+fn instabox_expired_auth_fixture_returns_needs_auth() {
+    let expired_unix = br#"{"token":"tok","expires_at":1600000000}"#;
+    assert!(parse::instabox_auth_expired(expired_unix, 1_700_000_000));
+
+    let expired_rfc = br#"{"token":"tok","expires_at":"2020-01-01T00:00:00Z"}"#;
+    assert!(parse::instabox_auth_expired(expired_rfc, 1_700_000_000));
+
+    let valid = br#"{"token":"tok","expires_at":"2035-01-01T00:00:00Z"}"#;
+    assert!(!parse::instabox_auth_expired(valid, 1_700_000_000));
+}
+
+#[test]
+fn grant_mediation_denies_and_allows_per_sheep() {
+    use sheeps_core::BotId;
+    use sheeps_core::config::SheepsConfig;
+    use sheeps_core::integrations::{Grant, GrantDecision, GrantDenialReason};
+
+    let bot_allowed = BotId::new();
+    let bot_denied = BotId::new();
+    let mut config = SheepsConfig::default();
+
+    assert!(matches!(
+        super::authorize_integration_action(&config, "stripe", Some("ws-1"), bot_allowed),
+        GrantDecision::Denied(GrantDenialReason::NotGranted)
+    ));
+
+    let grant = Grant {
+        active: true,
+        workspace: Some("ws-1".to_owned()),
+        activated_at: None,
+        activated_by: Some("owner".to_owned()),
+        bots: vec![bot_allowed],
+    };
+    config.integrations = config.integrations.with_grant("stripe", Some(grant));
+
+    assert_eq!(
+        super::authorize_integration_action(&config, "stripe", Some("ws-1"), bot_allowed),
+        GrantDecision::Allowed
+    );
+    assert!(matches!(
+        super::authorize_integration_action(&config, "stripe", Some("ws-1"), bot_denied),
+        GrantDecision::Denied(GrantDenialReason::BotNotAllowed)
+    ));
+    assert!(matches!(
+        super::authorize_integration_action(&config, "stripe", Some("ws-2"), bot_allowed),
+        GrantDecision::Denied(GrantDenialReason::WorkspaceMismatch)
+    ));
+}
+
+#[test]
+fn concurrent_grant_and_onboarding_lock_preserves_both() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+
+    let mut initial = sheeps_core::config::SheepsConfig::default();
+    initial.setup = Some(sheeps_core::config::SetupConfig {
+        confirmed_at: Some(sheeps_core::time::Timestamp::from_millis(1)),
+        ..Default::default()
+    });
+    initial.workspace = Some(sheeps_core::config::WorkspaceConfig {
+        id: "ws-lock".to_owned(),
+        ..Default::default()
+    });
+    crate::config_store::write_config(&config_path, &initial).expect("write initial");
+
+    let p1 = config_path.clone();
+    let p2 = config_path.clone();
+
+    let t1 = std::thread::spawn(move || {
+        super::store::activate(Some(&p1), "stripe").expect("activate stripe");
+    });
+    let t2 = std::thread::spawn(move || {
+        crate::config_store::with_lock(&p2, || {
+            let mut cfg = crate::config_store::load(Some(&p2))?;
+            cfg.ui.leader = Some("ctrl+a".to_owned());
+            crate::config_store::write_config(&p2, &cfg)
+        })
+        .expect("onboarding write under lock");
+    });
+
+    t1.join().expect("t1");
+    t2.join().expect("t2");
+
+    let final_cfg = crate::config_store::load(Some(&config_path)).expect("reload");
+    assert!(
+        final_cfg
+            .integrations
+            .grant("stripe")
+            .is_some_and(|g| g.active)
+    );
+    assert_eq!(final_cfg.ui.leader.as_deref(), Some("ctrl+a"));
+}

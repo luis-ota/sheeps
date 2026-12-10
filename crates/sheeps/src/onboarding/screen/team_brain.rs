@@ -53,7 +53,7 @@ impl Turn {
             "max_sheep": MAX_SHEEP,
             "capabilities": {
                 "available": ["draft teams", "configure agents", "assign channels", "read-only public web search"],
-                "unavailable": ["browser tools", "microVM execution", "tool installation", "social account integrations", "scheduled publishing", "platform analytics"],
+                "unavailable": ["microVM execution", "tool installation", "social account integrations", "scheduled publishing", "platform analytics"],
             },
         });
         let prompt = format!(

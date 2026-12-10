@@ -108,3 +108,68 @@ fn valid_remote(name: &str) -> bool {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
 }
+
+/// Returns `true` when an rclone config INI contains a remote `token` JSON
+/// with an `expiry` timestamp at or before `now_secs`.
+pub fn rclone_has_expired_token(config_text: &str, now_secs: u64) -> bool {
+    for line in config_text.lines() {
+        let trimmed = line.trim();
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "token" {
+            continue;
+        }
+        let Ok(token_json) = serde_json::from_str::<serde_json::Value>(value.trim()) else {
+            continue;
+        };
+        if let Some(expiry) = token_json.get("expiry").and_then(|v| v.as_str())
+            && let Some(exp_secs) = parse_rfc3339_unix_secs(expiry)
+            && exp_secs <= now_secs
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` when an instabox local `auth.json` contains an `expires_at`
+/// (unix seconds or RFC3339 string) at or before `now_secs`.
+pub fn instabox_auth_expired(bytes: &[u8], now_secs: u64) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    match value.get("expires_at") {
+        Some(serde_json::Value::Number(num)) => num.as_u64().is_some_and(|exp| exp <= now_secs),
+        Some(serde_json::Value::String(s)) => {
+            parse_rfc3339_unix_secs(s).is_some_and(|exp| exp <= now_secs)
+        }
+        _ => false,
+    }
+}
+
+/// Parses an RFC3339 timestamp prefix (`YYYY-MM-DDTHH:MM:SS...`) into unix seconds.
+fn parse_rfc3339_unix_secs(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3_600 + min * 60 + sec;
+    u64::try_from(secs).ok()
+}
