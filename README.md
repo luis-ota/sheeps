@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/sheeps-banner.svg" width="100%" alt="sheeps — terminal control plane for autonomous agent flocks">
+  <img src="docs/assets/sheeps-demo.gif" width="100%" alt="sheeps — terminal control plane for autonomous agent flocks">
 </p>
 
 <p align="center">
