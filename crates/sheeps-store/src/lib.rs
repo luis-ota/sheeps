@@ -8,6 +8,8 @@
 pub mod account_model;
 pub mod accounting;
 pub mod backup;
+pub mod browser_model;
+pub mod capataz_model;
 pub mod chat_model;
 pub mod chat_traffic;
 pub mod connection;
@@ -25,11 +27,15 @@ pub mod validation;
 pub mod writer;
 
 pub use account_model::*;
+pub use browser_model::*;
+pub use capataz_model::*;
 pub use chat_model::*;
 pub use domain_port::DomainStore;
 pub use error::StoreError;
 pub use health::HealthReport;
-pub use memory::{DEFAULT_CORE_BUDGET_TOKENS, MemoryProjectionReport};
+pub use memory::{
+    CuratorReport, DEFAULT_CORE_BUDGET_TOKENS, MemoryProjectionReport, PurgeQueueEntry,
+};
 pub use model::*;
 pub use reader::{ReaderStore, probe, with_reader};
 pub use validation::Sha256Hash;

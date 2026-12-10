@@ -86,3 +86,50 @@ fn fts5_and_episodes_are_in_schema() {
     assert!(connection.table_exists(None, "episode").unwrap());
     assert!(connection.table_exists(None, "memory_projection").unwrap());
 }
+
+#[test]
+fn upgrade_from_v15_to_v18_creates_all_tables_and_is_idempotent() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    migrations_through(15).to_latest(&mut connection).unwrap();
+    let v15: i64 = connection
+        .query_row("SELECT user_version FROM pragma_user_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(v15, 15);
+    assert!(!connection.table_exists(None, "chat_artifacts").unwrap());
+    assert!(!connection.table_exists(None, "purge_queue").unwrap());
+    assert!(!connection.table_exists(None, "browser_audit_log").unwrap());
+
+    migrations().to_latest(&mut connection).unwrap();
+    migrations().to_latest(&mut connection).unwrap();
+    let v18: i64 = connection
+        .query_row("SELECT user_version FROM pragma_user_version", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(v18, 18);
+
+    for table in [
+        "chat_artifacts",
+        "workspaces",
+        "pastures",
+        "teams",
+        "channels",
+        "steward_bindings",
+        "sheep_shares",
+        "routines",
+        "template_drafts",
+        "intent_tickets",
+        "frozen_plans",
+        "purge_queue",
+        "browser_profile_auth",
+        "browser_grants",
+        "browser_audit_log",
+    ] {
+        assert!(
+            connection.table_exists(None, table).unwrap(),
+            "missing table {table}"
+        );
+    }
+}

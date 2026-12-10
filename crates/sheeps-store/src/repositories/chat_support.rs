@@ -391,3 +391,165 @@ pub(crate) fn part_from_row(
         part: parse_json::<Part>(&payload, "message part")?,
     })
 }
+
+fn map_adapter_manifest(row: &rusqlite::Row<'_>) -> rusqlite::Result<AdapterManifestRecord> {
+    let manifest = parse_json(&row.get::<_, String>(2)?, "adapter manifest").map_err(corrupt)?;
+    let manifest_hash = crate::Sha256Hash::parse(&row.get::<_, String>(3)?).map_err(corrupt)?;
+    Ok(AdapterManifestRecord {
+        adapter_id: row.get(0)?,
+        adapter_version: row.get(1)?,
+        manifest,
+        manifest_hash,
+        fetched_at: ts(row.get(4)?),
+    })
+}
+
+fn map_event_cursor(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventCursorRecord> {
+    let last_core_seq =
+        u64::try_from(row.get::<_, i64>(2)?).map_err(|_| corrupt(StoreError::Corrupt))?;
+    Ok(EventCursorRecord {
+        session_id: parse_session(&row.get::<_, String>(0)?).map_err(corrupt)?,
+        core_id: row.get(1)?,
+        last_core_seq,
+    })
+}
+
+impl crate::writer::Store {
+    /// Stores or updates an adapter manifest and its canonical SHA-256 hash.
+    pub fn upsert_adapter_manifest(
+        &mut self,
+        adapter_id: &str,
+        adapter_version: &str,
+        manifest: serde_json::Value,
+        fetched_at: Timestamp,
+    ) -> Result<AdapterManifestRecord, StoreError> {
+        crate::validation::validate_text(adapter_id, "adapter_id", 200)?;
+        crate::validation::validate_text(adapter_version, "adapter_version", 128)?;
+        let manifest_hash = crate::validation::payload_hash(&manifest)?;
+        let manifest_json = json_text(&manifest)?;
+
+        let transaction = self.transaction()?;
+        transaction.execute(
+            "INSERT INTO adapter_manifests(
+                 adapter_id, adapter_version, manifest_json, manifest_hash, fetched_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(adapter_id, adapter_version) DO UPDATE SET
+                 manifest_json = excluded.manifest_json,
+                 manifest_hash = excluded.manifest_hash,
+                 fetched_at_ms = excluded.fetched_at_ms",
+            rusqlite::params![
+                adapter_id,
+                adapter_version,
+                manifest_json,
+                manifest_hash.as_str(),
+                ms(fetched_at)
+            ],
+        )?;
+        let record = transaction
+            .query_row(
+                "SELECT adapter_id, adapter_version, manifest_json, manifest_hash, fetched_at_ms
+                 FROM adapter_manifests WHERE adapter_id = ?1 AND adapter_version = ?2",
+                rusqlite::params![adapter_id, adapter_version],
+                map_adapter_manifest,
+            )
+            .map_err(StoreError::from_sqlite)?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    /// Loads a specific adapter manifest by `(adapter_id, adapter_version)`.
+    pub fn get_adapter_manifest(
+        &self,
+        adapter_id: &str,
+        adapter_version: &str,
+    ) -> Result<AdapterManifestRecord, StoreError> {
+        let found = self
+            .connection()
+            .query_row(
+                "SELECT adapter_id, adapter_version, manifest_json, manifest_hash, fetched_at_ms
+                 FROM adapter_manifests WHERE adapter_id = ?1 AND adapter_version = ?2",
+                rusqlite::params![adapter_id, adapter_version],
+                map_adapter_manifest,
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)?;
+        found.ok_or(StoreError::NotFound("adapter_manifest"))
+    }
+
+    /// Returns the most recently fetched manifest for `adapter_id`, if any.
+    pub fn latest_adapter_manifest(
+        &self,
+        adapter_id: &str,
+    ) -> Result<Option<AdapterManifestRecord>, StoreError> {
+        self.connection()
+            .query_row(
+                "SELECT adapter_id, adapter_version, manifest_json, manifest_hash, fetched_at_ms
+                 FROM adapter_manifests WHERE adapter_id = ?1
+                 ORDER BY fetched_at_ms DESC, adapter_version DESC LIMIT 1",
+                rusqlite::params![adapter_id],
+                map_adapter_manifest,
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)
+    }
+
+    /// Sets or advances the `event_cursors` row for `session_id`.
+    pub fn set_event_cursor(
+        &mut self,
+        session_id: SessionId,
+        core_id: &str,
+        last_core_seq: u64,
+    ) -> Result<EventCursorRecord, StoreError> {
+        crate::validation::validate_text(core_id, "core_id", 200)?;
+        let seq_i64 = i64::try_from(last_core_seq)
+            .map_err(|_| StoreError::InvalidValue("last_core_seq out of range".to_owned()))?;
+        let transaction = self.transaction()?;
+        transaction.execute(
+            "INSERT INTO event_cursors(session_id, core_id, last_core_seq)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(session_id) DO UPDATE SET
+                 core_id = excluded.core_id,
+                 last_core_seq = excluded.last_core_seq",
+            rusqlite::params![session_id.to_string(), core_id, seq_i64],
+        )?;
+        let record = transaction
+            .query_row(
+                "SELECT session_id, core_id, last_core_seq FROM event_cursors WHERE session_id = ?1",
+                rusqlite::params![session_id.to_string()],
+                map_event_cursor,
+            )
+            .map_err(StoreError::from_sqlite)?;
+        transaction.commit()?;
+        Ok(record)
+    }
+
+    /// Reads the `event_cursors` row for `session_id`, if present.
+    pub fn get_event_cursor(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<EventCursorRecord>, StoreError> {
+        self.connection()
+            .query_row(
+                "SELECT session_id, core_id, last_core_seq FROM event_cursors WHERE session_id = ?1",
+                rusqlite::params![session_id.to_string()],
+                map_event_cursor,
+            )
+            .optional()
+            .map_err(StoreError::from_sqlite)
+    }
+
+    /// Resets `event_cursors` whose `core_id` differs from `active_core_id`.
+    pub fn invalidate_event_cursors_for_other_core(
+        &mut self,
+        active_core_id: &str,
+    ) -> Result<usize, StoreError> {
+        crate::validation::validate_text(active_core_id, "active_core_id", 200)?;
+        let transaction = self.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE event_cursors SET core_id = ?1, last_core_seq = 0 WHERE core_id <> ?1",
+            rusqlite::params![active_core_id],
+        )?;
+        transaction.commit()?;
+        Ok(changed)
+    }
+}

@@ -239,4 +239,234 @@ impl Store {
         transaction.commit()?;
         Ok(report)
     }
+
+    /// Full boot reconciliation: runs `reconcile_chat`, invalidates stale `core_id`
+    /// event cursors, and checks invariants I1–I10 across all non-archived sessions,
+    /// freezing any violating session as `unknown`.
+    pub fn reconcile_chat_boot(
+        &mut self,
+        active_core_id: Option<&str>,
+        now: Timestamp,
+    ) -> Result<crate::chat_model::ChatBootReconcileReport, StoreError> {
+        let base = self.reconcile_chat(now)?;
+        let mut report = crate::chat_model::ChatBootReconcileReport {
+            base,
+            ..Default::default()
+        };
+
+        let transaction = self.transaction()?;
+
+        // I8: Invalidate event_cursors belonging to a retired/previous core_id and
+        // freeze those sessions as `unknown` until the new core confirms them.
+        if let Some(core_id) = active_core_id {
+            crate::validation::validate_text(core_id, "active_core_id", 200)?;
+            let mut stale_sessions: Vec<String> = Vec::new();
+            {
+                let mut stmt = transaction
+                    .prepare("SELECT session_id FROM event_cursors WHERE core_id <> ?1")
+                    .map_err(StoreError::from_sqlite)?;
+                let mut rows = stmt.query([core_id]).map_err(StoreError::from_sqlite)?;
+                while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+                    stale_sessions.push(row.get(0)?);
+                }
+            }
+            for raw_session in stale_sessions {
+                let session = parse_session(&raw_session)?;
+                transaction.execute(
+                    "UPDATE event_cursors SET core_id = ?2, last_core_seq = 0 WHERE session_id = ?1",
+                    rusqlite::params![session.to_string(), core_id],
+                )?;
+                report.cursors_invalidated += 1;
+                freeze_session_unknown(
+                    &transaction,
+                    session,
+                    "I8:stale_core_id",
+                    now,
+                    &mut report,
+                )?;
+            }
+        }
+
+        // Check invariants I1–I10 across all non-archived sessions.
+        let mut sessions: Vec<String> = Vec::new();
+        {
+            let mut stmt = transaction
+                .prepare("SELECT id FROM chat_sessions WHERE archived_at_ms IS NULL")
+                .map_err(StoreError::from_sqlite)?;
+            let mut rows = stmt.query([]).map_err(StoreError::from_sqlite)?;
+            while let Some(row) = rows.next().map_err(StoreError::from_sqlite)? {
+                sessions.push(row.get(0)?);
+            }
+        }
+
+        for raw_session in sessions {
+            let session = parse_session(&raw_session)?;
+            if let Some(code) = check_session_invariants(&transaction, session)? {
+                report.violations_detected += 1;
+                freeze_session_unknown(&transaction, session, code, now, &mut report)?;
+            }
+        }
+
+        transaction.commit()?;
+        Ok(report)
+    }
+}
+
+fn freeze_session_unknown(
+    transaction: &rusqlite::Transaction<'_>,
+    session: sheeps_core::chat::SessionId,
+    reason: &str,
+    now: Timestamp,
+    report: &mut crate::chat_model::ChatBootReconcileReport,
+) -> Result<(), StoreError> {
+    let (state, archived): (String, Option<i64>) = transaction.query_row(
+        "SELECT state, archived_at_ms FROM chat_sessions WHERE id = ?1",
+        [session.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if archived.is_some() {
+        return Ok(());
+    }
+    transaction.execute(
+        "UPDATE chat_sessions SET connection = 'unknown', updated_at_ms = ?2 WHERE id = ?1",
+        rusqlite::params![session.to_string(), ms(now)],
+    )?;
+    let new_state = refresh_state(transaction, session, now)?;
+    if state != "unknown" && new_state == sheeps_core::chat::SessionState::Unknown {
+        report.sessions_frozen_unknown += 1;
+    } else if new_state == sheeps_core::chat::SessionState::Unknown {
+        report.sessions_frozen_unknown += 1;
+    }
+    event(
+        transaction,
+        session,
+        "reconcile.invariant_violation",
+        &serde_json::json!({ "reason": reason }),
+        now,
+    )?;
+    append_audit(
+        transaction,
+        format!("aud_{}", Ulid::new()),
+        now,
+        "system",
+        None,
+        "reconcile.freeze_unknown",
+        &serde_json::json!({
+            "session_id": session.to_string(),
+            "reason": reason,
+        }),
+    )?;
+    Ok(())
+}
+
+fn check_session_invariants(
+    transaction: &rusqlite::Transaction<'_>,
+    session: sheeps_core::chat::SessionId,
+) -> Result<Option<&'static str>, StoreError> {
+    let sid = session.to_string();
+    let (state, paused, connection, last_seq): (String, i64, String, i64) = transaction.query_row(
+        "SELECT state, paused, connection, last_seq FROM chat_sessions WHERE id = ?1",
+        [&sid],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let open_turns: i64 = transaction.query_row(
+        "SELECT count(*) FROM turns WHERE session_id = ?1 AND state IN ('pending', 'running', 'waiting_human')",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    let inflight_items: i64 = transaction.query_row(
+        "SELECT count(*) FROM queue_items WHERE session_id = ?1 AND state IN ('dispatching', 'dispatched')",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    let queued_items: i64 = transaction.query_row(
+        "SELECT count(*) FROM queue_items WHERE session_id = ?1 AND state = 'queued'",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    let pending_gates: i64 = transaction.query_row(
+        "SELECT count(*) FROM chat_approvals WHERE session_id = ?1 AND state = 'pending'",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    let max_msg_seq: i64 = transaction.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?1",
+        [&sid],
+        |row| row.get(0),
+    )?;
+
+    // I1: At most 1 open turn per session, and no open turn if paused.
+    if open_turns > 1 || (open_turns > 0 && paused != 0) {
+        return Ok(Some("I1:open_turn_conflict"));
+    }
+    // I2: At most 1 in-flight queue item per session.
+    if inflight_items > 1 {
+        return Ok(Some("I2:inflight_item_conflict"));
+    }
+    // I3: Dispatched item missing dispatched_at_ms.
+    let bad_dispatched: i64 = transaction.query_row(
+        "SELECT count(*) FROM queue_items WHERE session_id = ?1 AND state = 'dispatched' AND dispatched_at_ms IS NULL",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    if bad_dispatched > 0 {
+        return Ok(Some("I3:dispatched_missing_timestamp"));
+    }
+    // I4: Acked item missing ack_evidence_json.
+    let bad_acked: i64 = transaction.query_row(
+        "SELECT count(*) FROM queue_items WHERE session_id = ?1 AND state = 'acked' AND ack_evidence_json IS NULL",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    if bad_acked > 0 {
+        return Ok(Some("I4:acked_missing_evidence"));
+    }
+    // I5: Queued item with dispatched_at_ms set.
+    let bad_queued: i64 = transaction.query_row(
+        "SELECT count(*) FROM queue_items WHERE session_id = ?1 AND state = 'queued' AND dispatched_at_ms IS NOT NULL",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    if bad_queued > 0 {
+        return Ok(Some("I5:queued_has_dispatched_at"));
+    }
+    // I6: Open turn linked to a terminal/unknown queue item.
+    let orphan_turn: i64 = transaction.query_row(
+        "SELECT count(*) FROM turns t
+         LEFT JOIN queue_items q ON q.id = t.queue_item_id
+         WHERE t.session_id = ?1
+           AND t.state IN ('pending', 'running', 'waiting_human')
+           AND (q.id IS NULL OR q.state IN ('failed', 'cancelled', 'unknown'))",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    if orphan_turn > 0 {
+        return Ok(Some("I6:open_turn_terminal_item"));
+    }
+    // I7: Session state matches underlying rows.
+    if (state == "working" && open_turns == 0)
+        || (state == "gate" && pending_gates == 0)
+        || (state == "queued" && queued_items == 0)
+        || (state == "ready"
+            && (open_turns > 0 || pending_gates > 0 || queued_items > 0 || paused != 0))
+    {
+        return Ok(Some("I7:derived_state_mismatch"));
+    }
+    // I9: Pending approval whose turn is closed.
+    let orphan_gate: i64 = transaction.query_row(
+        "SELECT count(*) FROM chat_approvals a
+         JOIN turns t ON t.id = a.turn_id
+         WHERE a.session_id = ?1 AND a.state = 'pending'
+           AND t.state NOT IN ('pending', 'running', 'waiting_human')",
+        [&sid],
+        |row| row.get(0),
+    )?;
+    if orphan_gate > 0 {
+        return Ok(Some("I9:pending_gate_closed_turn"));
+    }
+    // I10: Disconnected connection or last_seq behind messages.
+    if connection == "disconnected" || last_seq < max_msg_seq {
+        return Ok(Some("I10:connection_or_seq_mismatch"));
+    }
+    Ok(None)
 }

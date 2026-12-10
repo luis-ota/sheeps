@@ -468,6 +468,26 @@ pub enum MissedPolicy {
     Backfill,
 }
 
+impl From<sheeps_core::model::schedule::MissedPolicy> for MissedPolicy {
+    fn from(value: sheeps_core::model::schedule::MissedPolicy) -> Self {
+        match value {
+            sheeps_core::model::schedule::MissedPolicy::Skip => Self::Skip,
+            sheeps_core::model::schedule::MissedPolicy::FireOnce => Self::FireOnce,
+            sheeps_core::model::schedule::MissedPolicy::Backfill => Self::Backfill,
+        }
+    }
+}
+
+impl From<MissedPolicy> for sheeps_core::model::schedule::MissedPolicy {
+    fn from(value: MissedPolicy) -> Self {
+        match value {
+            MissedPolicy::Skip => Self::Skip,
+            MissedPolicy::FireOnce => Self::FireOnce,
+            MissedPolicy::Backfill => Self::Backfill,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScheduleRecord {
     pub schedule_id: Ulid,
@@ -627,4 +647,46 @@ pub struct RestoreInfo {
     pub active_path: PathBuf,
     pub rollback_path: Option<PathBuf>,
     pub quarantined_outbox: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPluginInstall {
+    pub name: String,
+    pub version: String,
+    pub protocol_version: u32,
+    pub digest: Sha256Hash,
+    pub executable_path: String,
+    pub enabled: bool,
+    pub created_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginInstallRecord {
+    pub name: String,
+    pub version: String,
+    pub protocol_version: u32,
+    pub digest: Sha256Hash,
+    pub executable_path: String,
+    pub enabled: bool,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewSecretRef {
+    pub reference: sheeps_core::secret::SecretRef,
+    pub scope: String,
+    pub provider: String,
+    pub keyring_key: String,
+    pub created_at_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRefRecord {
+    pub reference: sheeps_core::secret::SecretRef,
+    pub scope: String,
+    pub provider: String,
+    pub keyring_key: String,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
 }

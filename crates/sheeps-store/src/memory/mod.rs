@@ -5,7 +5,9 @@
 
 mod episodes;
 mod projection;
+mod purge_and_curator;
 mod records;
 mod search;
 
 pub use projection::{DEFAULT_CORE_BUDGET_TOKENS, MemoryProjectionReport};
+pub use purge_and_curator::{CuratorReport, PurgeQueueEntry};
