@@ -126,6 +126,11 @@ impl Principal {
         self.require(Scope::RunCreate)
     }
 
+    /// Requires `run:control`.
+    pub fn require_run_control(&self) -> ServerResult<()> {
+        self.require(Scope::RunControl)
+    }
+
     /// Whether this is a local human.
     pub fn is_human(&self) -> bool {
         matches!(self, Self::Human(_))

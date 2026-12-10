@@ -33,6 +33,7 @@ pub const REQUIRED_METHODS: &[&str] = &[
 pub const OPTIONAL_METHODS: &[&str] = &[
     "terminal.keep",
     "terminal.rm",
+    "terminal.resize",
     "terminal.keys",
     "terminal.put",
     "terminal.put_begin",

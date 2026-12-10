@@ -18,6 +18,7 @@ pub mod error;
 pub mod events;
 pub mod model;
 pub mod rpc;
+pub mod runtime_port;
 pub mod transport;
 pub use attach::{AttachMode, AttachPlan};
 pub use capabilities::{
@@ -37,6 +38,7 @@ pub use model::{
     SendRequest, SpawnRequest, TerminalFilter, TerminalRead, TerminalRecord, TerminalRef,
     TerminalSize, TerminalSnapshot, TerminalState, TerminalStatus, WaitOutcome, WaitRequest,
 };
+pub use runtime_port::HerdrCoreRuntimePort;
 pub use transport::stdio::StdioTransport;
 
 use std::time::Duration;
@@ -63,6 +65,21 @@ pub trait HerdrPort: Send + Sync {
 
     /// Sends input. `started: None` does not mean success.
     async fn send(&self, request: SendRequest) -> Result<SendOutcome, HerdrError>;
+
+    /// Sends raw bytes (e.g., mouse or control sequences) without line-ending mangling.
+    async fn send_raw(&self, _terminal: &TerminalRef, _bytes: &[u8]) -> Result<(), HerdrError> {
+        Err(HerdrError::MissingCapability("terminal.send".into()))
+    }
+
+    /// Resizes a live terminal.
+    async fn resize(
+        &self,
+        _terminal: &TerminalRef,
+        _rows: u16,
+        _cols: u16,
+    ) -> Result<(), HerdrError> {
+        Err(HerdrError::MissingCapability("terminal.resize".into()))
+    }
 
     /// Reads output, marking incomplete reads.
     async fn read(&self, request: ReadRequest) -> Result<TerminalRead, HerdrError>;

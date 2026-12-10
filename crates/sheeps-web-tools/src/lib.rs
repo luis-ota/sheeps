@@ -29,8 +29,8 @@
 //!   proof's network namespace is the calling process's namespace and that the
 //!   live proxy reports the same identity;
 //! - credentials from env or a `0600` file, and `FIRECRAWL_CLOUD=off` required;
-//! - production composition refuses construction: no proof of Firecrawl worker
-//!   confinement exists yet, so the egress boundary is not established.
+//! - production composition requires a runtime [`egress::VerifiedEgressCell`]
+//!   proving local Firecrawl/Exa egress confinement before construction.
 //!
 //! Not provided by this crate:
 //!
@@ -82,11 +82,12 @@ pub use budget::BudgetScope;
 pub use class::{ApprovalClass, DataClass, Family, SearchTool, ToolDescriptor, WebTool};
 pub use clock::SystemClock;
 pub use composition::{
-    CompositionBuilder, DurableAudit, GrantBoundProxy, WebToolsComposition, WebToolsSecrets,
-    execution_binding_digest,
+    CompositionBuilder, DurableAudit, GrantBoundProxy, LocalCellWiring, WebToolsComposition,
+    WebToolsSecrets, execution_binding_digest,
 };
 pub use egress::{
     Dialer, EgressProxy, OriginAllowlist, ProxyEgressVerifier, TcpDialer, UpstreamStream,
+    VerifiedEgressCell, is_local_or_private_ip, verify_local_endpoint,
 };
 pub use error::{ToolError, ToolResult};
 pub use gateway::{ToolGateway, WebToolsGateway, WebToolsLimits};

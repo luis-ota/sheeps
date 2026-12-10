@@ -18,7 +18,16 @@ pub enum MissedPolicy {
     /// Records and ignores missed occurrences.
     Skip,
     /// Creates at most one run for the last missed occurrence.
-    RunOnce,
+    #[serde(alias = "run_once")]
+    FireOnce,
+    /// Dispatches each missed occurrence in chronological order (bounded by scheduler policy).
+    Backfill,
+}
+
+impl MissedPolicy {
+    /// Backwards-compatible alias for [`MissedPolicy::FireOnce`].
+    #[allow(non_upper_case_globals)]
+    pub const RunOnce: Self = Self::FireOnce;
 }
 
 /// Schedule trigger.
@@ -217,7 +226,7 @@ impl Schedule {
         }
         Ok(match self.missed_policy {
             MissedPolicy::Skip => ScheduleOutcome::Skip,
-            MissedPolicy::RunOnce => ScheduleOutcome::Fire,
+            MissedPolicy::FireOnce | MissedPolicy::Backfill => ScheduleOutcome::Fire,
         })
     }
 
@@ -470,5 +479,40 @@ mod tests {
                 meta(11),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn missed_policy_aligns_with_store_and_aliases_run_once() {
+        assert_eq!(MissedPolicy::RunOnce, MissedPolicy::FireOnce);
+        assert_eq!(
+            serde_json::from_str::<MissedPolicy>("\"run_once\"").unwrap(),
+            MissedPolicy::FireOnce
+        );
+        assert_eq!(
+            serde_json::from_str::<MissedPolicy>("\"fire_once\"").unwrap(),
+            MissedPolicy::FireOnce
+        );
+        assert_eq!(
+            serde_json::from_str::<MissedPolicy>("\"backfill\"").unwrap(),
+            MissedPolicy::Backfill
+        );
+        assert_eq!(
+            serde_json::to_string(&MissedPolicy::FireOnce).unwrap(),
+            "\"fire_once\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MissedPolicy::Backfill).unwrap(),
+            "\"backfill\""
+        );
+
+        let mut backfill = cron();
+        backfill.missed_policy = MissedPolicy::Backfill;
+        let key = occurrence(&backfill, 10);
+        assert_eq!(
+            backfill
+                .plan_occurrence(key, Timestamp::from_millis(11), false)
+                .unwrap(),
+            ScheduleOutcome::Fire
+        );
     }
 }

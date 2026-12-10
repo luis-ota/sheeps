@@ -63,7 +63,8 @@ pub use runtime::{
     SheepSpec, StoreCoordinator, SystemClock,
 };
 pub use server::{
-    ListenerPolicy, ServerConfig, ServerState, WebhookReceipt, serve, serve_with_shutdown,
+    ListenerPolicy, ServerConfig, ServerState, StreamEvent, WebhookReceipt, serve,
+    serve_with_shutdown,
 };
 pub use store::{EdgeBackend, ServerStore};
 pub use worker::TickReport;
