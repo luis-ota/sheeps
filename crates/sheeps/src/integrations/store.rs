@@ -53,6 +53,16 @@ pub fn save(path: Option<&Path>, integrations: IntegrationsConfig) -> Result<(),
 /// This writes a grant only. Nothing in sheeps runs the integration from it;
 /// each use by a sheep still passes through the action gates.
 pub fn activate(path: Option<&Path>, id: &str) -> Result<(), String> {
+    activate_for_bots(path, id, Vec::new())
+}
+
+/// Records the owner's permission for `id`, scoped to the flock's workspace
+/// and optionally restricted to specific `bots` (empty = all bots in workspace).
+pub fn activate_for_bots(
+    path: Option<&Path>,
+    id: &str,
+    bots: Vec<sheeps_core::BotId>,
+) -> Result<(), String> {
     let path = path.ok_or_else(|| "config directory unavailable".to_owned())?;
     config_store::with_lock(path, || {
         let config = load(Some(path))?;
@@ -64,10 +74,25 @@ pub fn activate(path: Option<&Path>, id: &str) -> Result<(), String> {
                 .map(|workspace| workspace.id.clone()),
             activated_at: Some(Timestamp::from_millis(now_millis())),
             activated_by: Some("owner".to_owned()),
-            bots: Vec::new(),
+            bots,
         };
         save(Some(path), config.integrations.with_grant(id, Some(grant)))
     })
+}
+
+/// Mediates whether `bot_id` in `workspace_id` is authorized to invoke `integration_id`.
+pub fn authorize_integration_action(
+    config: &SheepsConfig,
+    integration_id: &str,
+    workspace_id: Option<&str>,
+    bot_id: sheeps_core::BotId,
+) -> sheeps_core::integrations::GrantDecision {
+    sheeps_core::integrations::authorize_grant(
+        &config.integrations,
+        integration_id,
+        workspace_id,
+        bot_id,
+    )
 }
 
 /// Removes the owner's permission for `id`.

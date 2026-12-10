@@ -388,6 +388,38 @@ impl ExternalCommand {
             })?;
         Ok(status.code())
     }
+
+    /// Spawns this command inside an attached `herdr` pane instead of handing
+    /// over the TUI terminal.
+    pub async fn run_in_herdr_pane(
+        &self,
+        port: &dyn sheeps_herdr::HerdrPort,
+        cwd: Option<std::path::PathBuf>,
+        parent: Option<sheeps_herdr::TerminalRef>,
+        label: &str,
+    ) -> Result<sheeps_herdr::TerminalRef, sheeps_herdr::HerdrError> {
+        let mut argv = Vec::with_capacity(1 + self.args.len());
+        argv.push(self.program.path().to_string_lossy().into_owned());
+        argv.extend(self.args.iter().cloned());
+
+        let mut labels = std::collections::BTreeMap::new();
+        labels.insert("sheeps".to_owned(), "1".to_owned());
+        labels.insert("integration".to_owned(), label.to_owned());
+
+        let request = sheeps_herdr::SpawnRequest {
+            argv,
+            cwd,
+            environment: foreground_env().into_iter().collect(),
+            labels,
+            parent,
+            keep: false,
+            size: sheeps_herdr::TerminalSize::default(),
+            machine_id: None,
+            name: Some(format!("sheeps:{label}")),
+            outlive_parent: false,
+        };
+        port.spawn(request).await
+    }
 }
 
 /// Single-quotes text that is not a plain word, so the displayed line is exact.

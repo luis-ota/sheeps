@@ -358,11 +358,14 @@ impl Context {
             self.draft.state = previous;
             return Err(error);
         }
-        let written = if self.existing.is_some() {
-            write::write_config(&self.config_path, &config, true)
-        } else {
-            write::write_new_config(&self.config_path, &config)
-        };
+        let written = crate::config_store::with_lock(&self.config_path, || {
+            if self.existing.is_some() {
+                write::write_config(&self.config_path, &config, true)
+            } else {
+                write::write_new_config(&self.config_path, &config)
+            }
+            .map_err(|error| error.to_string())
+        });
         if let Err(error) = written {
             let failure = format!("could not write {}: {error}", self.config_path.display());
             self.draft.state = previous;

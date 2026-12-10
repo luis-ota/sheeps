@@ -42,6 +42,14 @@ impl Integration for Instabox {
         "https://instabox.sh/docs/quickstart"
     }
     fn auth(&self, binary: &Trusted) -> Auth {
+        if let Some(auth_path) = instabox_auth_path()
+            && let Ok(bytes) = std::fs::read(&auth_path)
+            && parse::instabox_auth_expired(&bytes, now_secs())
+        {
+            return Auth::Missing {
+                reason: "instabox session expired",
+            };
+        }
         match process::probe(binary, &["ls", "--json"], PROBE_LIMIT, AUTH_TIMEOUT) {
             Ok(output) if output.code == Some(0) => match parse::instabox_count(&output.stdout) {
                 Ok(count) => Auth::Signed {
@@ -159,17 +167,24 @@ impl Integration for Rclone {
         "https://rclone.org/install/"
     }
     fn auth(&self, binary: &Trusted) -> Auth {
-        // A configured remote is the only signal available offline. Token
-        // validity is not checked, so an expired remote reads as configured.
         match process::probe(binary, &["listremotes"], PROBE_LIMIT, AUTH_TIMEOUT) {
             Ok(output) if output.code == Some(0) => match parse::rclone_remotes(&output.stdout) {
                 Ok(0) => Auth::Missing {
                     reason: "no remote configured",
                 },
-                Ok(count) => Auth::Signed {
-                    detail: count_phrase(count, "remote configured", "remotes configured")
-                        + ", validity not checked offline",
-                },
+                Ok(count) => {
+                    if let Some(conf_path) = rclone_config_path()
+                        && let Ok(text) = std::fs::read_to_string(&conf_path)
+                        && parse::rclone_has_expired_token(&text, now_secs())
+                    {
+                        return Auth::Missing {
+                            reason: "rclone token expired",
+                        };
+                    }
+                    Auth::Signed {
+                        detail: count_phrase(count, "remote configured", "remotes configured"),
+                    }
+                }
                 Err(reason) => Auth::Unknown { reason },
             },
             Ok(_) => Auth::Unknown {
@@ -223,4 +238,28 @@ impl Integration for Gcloud {
     fn login_args(&self) -> &'static [&'static str] {
         &["auth", "login"]
     }
+}
+
+fn rclone_config_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("RCLONE_CONFIG").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(path));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(xdg).join("rclone/rclone.conf"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| std::path::PathBuf::from(home).join(".config/rclone/rclone.conf"))
+}
+
+fn instabox_auth_path() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("INSTABOX_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(dir).join("auth.json"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(xdg).join("instabox/auth.json"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| std::path::PathBuf::from(home).join(".config/instabox/auth.json"))
 }

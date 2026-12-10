@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
-use sheeps_core::config::SheepsConfig;
+use sheeps_core::config::{ConfigLayers, ResolvedConfig, SheepsConfig, resolve_config};
 
 use crate::onboarding::write::{config_path, read_existing, write_atomic};
 
@@ -30,6 +30,50 @@ pub fn load(path: Option<&Path>) -> Result<SheepsConfig, String> {
     read_existing(path)
         .map_err(|error| error.to_string())
         .map(Option::unwrap_or_default)
+}
+
+/// Loads and merges all 5 config layers (`CLI > env > project > global > defaults`)
+/// and tracks the `ConfigOrigin` of every resolved key.
+pub fn load_resolved(
+    global_path: Option<&Path>,
+    project_dir: Option<&Path>,
+    cli: Vec<(String, String)>,
+) -> Result<ResolvedConfig, String> {
+    let env: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| k.starts_with("SHEEPS_"))
+        .collect();
+    load_resolved_with_env(global_path, project_dir, env, cli)
+}
+
+/// Same as `load_resolved`, but accepts explicit `env` pairs for deterministic testing.
+pub fn load_resolved_with_env(
+    global_path: Option<&Path>,
+    project_dir: Option<&Path>,
+    env: Vec<(String, String)>,
+    cli: Vec<(String, String)>,
+) -> Result<ResolvedConfig, String> {
+    let global = match global_path {
+        Some(path) if path.exists() => Some(
+            std::fs::read_to_string(path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?,
+        ),
+        _ => None,
+    };
+    let project_file = project_dir.map(|dir| dir.join("sheeps.toml"));
+    let project = match project_file {
+        Some(ref path) if path.exists() => Some(
+            std::fs::read_to_string(path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?,
+        ),
+        _ => None,
+    };
+    let layers = ConfigLayers {
+        global,
+        project,
+        env,
+        cli,
+    };
+    resolve_config(&layers).map_err(|error| error.to_string())
 }
 
 /// Writes `config` atomically to `path`, preserving the sheeps header comment.
@@ -136,5 +180,48 @@ mod tests {
         let reloaded = load(Some(&path)).expect("reload");
         assert!(!reloaded.limits.auto_continue);
         assert_eq!(reloaded.ui.leader.as_deref(), Some("ctrl+b"));
+    }
+
+    #[test]
+    fn five_layer_config_origin_resolution() {
+        use sheeps_core::config::ConfigOrigin;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let global_path = dir.path().join("config.toml");
+        let project_dir = dir.path().join("project");
+        std::fs::create_dir_all(&project_dir).expect("mkdir project");
+        let project_path = project_dir.join("sheeps.toml");
+
+        std::fs::write(
+            &global_path,
+            "schema_version = 1\n[coordinator]\nmax_concurrent_bots = 2\n",
+        )
+        .expect("write global");
+        std::fs::write(&project_path, "[coordinator]\nmax_concurrent_bots = 4\n")
+            .expect("write project");
+
+        let resolved = load_resolved_with_env(
+            Some(&global_path),
+            Some(&project_dir),
+            vec![(
+                "SHEEPS_COORDINATOR__RESTART_BACKOFF_SECONDS".to_owned(),
+                "15".to_owned(),
+            )],
+            vec![("ui.leader".to_owned(), "ctrl+b".to_owned())],
+        )
+        .expect("resolve 5 layers");
+
+        assert_eq!(resolved.config.coordinator.max_concurrent_bots, 4);
+        assert_eq!(
+            resolved.origins.get("coordinator.max_concurrent_bots"),
+            Some(&ConfigOrigin::Project)
+        );
+        assert_eq!(resolved.config.coordinator.restart_backoff_seconds, 15);
+        assert_eq!(
+            resolved.origins.get("coordinator.restart_backoff_seconds"),
+            Some(&ConfigOrigin::Env)
+        );
+        assert_eq!(resolved.config.ui.leader.as_deref(), Some("ctrl+b"));
+        assert_eq!(resolved.origins.get("ui.leader"), Some(&ConfigOrigin::Cli));
     }
 }
