@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::ids::BotId;
 use crate::time::Timestamp;
 
 /// Schema version of the `[integrations]` table.
@@ -36,7 +37,7 @@ pub struct IntegrationsConfig {
 
 /// The owner's permission for one integration. Activation records it; using
 /// the integration from a sheep still passes through the action gates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
     /// Whether the owner activated the integration.
@@ -44,12 +45,74 @@ pub struct Grant {
     /// Workspace the grant is scoped to, when the flock has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Optional per-sheep allowlist. Empty means workspace-wide (all sheep).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<String>")]
+    pub bots: Vec<BotId>,
     /// When the owner activated it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activated_at: Option<Timestamp>,
     /// Who activated it. One owner per installation, recorded as `owner`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activated_by: Option<String>,
+}
+
+/// Decision returned by [`authorize_grant`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantDecision {
+    /// The grant allows the requested integration use.
+    Allowed,
+    /// The integration is denied with a stable reason.
+    Denied(GrantDenialReason),
+}
+
+impl GrantDecision {
+    /// Returns `true` when the grant allows the integration use.
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::Allowed)
+    }
+}
+
+/// Stable reason why [`authorize_grant`] denied access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantDenialReason {
+    /// Integration id is not in [`INTEGRATION_IDS`].
+    UnknownIntegration,
+    /// No grant entry exists for the integration.
+    NoGrant,
+    /// Grant exists but `active` is `false`.
+    Inactive,
+    /// Grant is scoped to a different workspace.
+    WorkspaceMismatch,
+    /// Grant has a non-empty `bots` allowlist that excludes the requesting sheep.
+    BotNotAllowed,
+}
+
+/// Evaluates whether `bot_id` in `workspace` is authorized to use integration `id`.
+pub fn authorize_grant(
+    config: &IntegrationsConfig,
+    id: &str,
+    workspace: Option<&str>,
+    bot_id: BotId,
+) -> GrantDecision {
+    if !INTEGRATION_IDS.contains(&id) {
+        return GrantDecision::Denied(GrantDenialReason::UnknownIntegration);
+    }
+    let Some(grant) = config.grant(id) else {
+        return GrantDecision::Denied(GrantDenialReason::NoGrant);
+    };
+    if !grant.active {
+        return GrantDecision::Denied(GrantDenialReason::Inactive);
+    }
+    if let Some(granted_ws) = grant.workspace.as_deref()
+        && workspace != Some(granted_ws)
+    {
+        return GrantDecision::Denied(GrantDenialReason::WorkspaceMismatch);
+    }
+    if !grant.bots.is_empty() && !grant.bots.contains(&bot_id) {
+        return GrantDecision::Denied(GrantDenialReason::BotNotAllowed);
+    }
+    GrantDecision::Allowed
 }
 
 impl Default for IntegrationsConfig {
@@ -121,6 +184,7 @@ mod tests {
         Grant {
             active: true,
             workspace: Some("01ARZ3NDEKTSV4RRFFQ69G5FAW".to_owned()),
+            bots: Vec::new(),
             activated_at: Some(Timestamp::from_millis(1_780_000_000_000)),
             activated_by: Some("owner".to_owned()),
         }
@@ -177,5 +241,74 @@ mod tests {
         assert!(active.grant("rclone").is_some_and(|grant| grant.active));
         assert!(active.with_grant("rclone", None).grant("rclone").is_none());
         assert!(base.grants.is_empty(), "the source table is untouched");
+    }
+
+    #[test]
+    fn authorize_grant_enforces_workspace_and_per_sheep_scope() {
+        let ws = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        let bot_a = BotId::from_ulid(ulid::Ulid::from_parts(1_700_000_000_000, 1));
+        let bot_b = BotId::from_ulid(ulid::Ulid::from_parts(1_700_000_000_000, 2));
+
+        // Empty bots list = workspace-wide (allows any bot in matching workspace).
+        let wide_cfg = IntegrationsConfig::default().with_grant("stripe", Some(grant()));
+        assert_eq!(
+            authorize_grant(&wide_cfg, "stripe", Some(ws), bot_a),
+            GrantDecision::Allowed
+        );
+        assert_eq!(
+            authorize_grant(&wide_cfg, "stripe", Some(ws), bot_b),
+            GrantDecision::Allowed
+        );
+        assert_eq!(
+            authorize_grant(&wide_cfg, "stripe", Some("other-ws"), bot_a),
+            GrantDecision::Denied(GrantDenialReason::WorkspaceMismatch)
+        );
+        assert_eq!(
+            authorize_grant(&wide_cfg, "stripe", None, bot_a),
+            GrantDecision::Denied(GrantDenialReason::WorkspaceMismatch)
+        );
+
+        // Non-empty bots list = per-sheep allowlist.
+        let mut scoped = grant();
+        scoped.bots = vec![bot_a];
+        let scoped_cfg = IntegrationsConfig::default().with_grant("github", Some(scoped));
+        assert!(authorize_grant(&scoped_cfg, "github", Some(ws), bot_a).is_allowed());
+        assert_eq!(
+            authorize_grant(&scoped_cfg, "github", Some(ws), bot_b),
+            GrantDecision::Denied(GrantDenialReason::BotNotAllowed)
+        );
+
+        // Inactive, missing, and unknown integration checks.
+        let mut inactive = grant();
+        inactive.active = false;
+        let inactive_cfg = IntegrationsConfig::default().with_grant("rclone", Some(inactive));
+        assert_eq!(
+            authorize_grant(&inactive_cfg, "rclone", Some(ws), bot_a),
+            GrantDecision::Denied(GrantDenialReason::Inactive)
+        );
+        assert_eq!(
+            authorize_grant(&inactive_cfg, "instabox", Some(ws), bot_a),
+            GrantDecision::Denied(GrantDenialReason::NoGrant)
+        );
+        assert_eq!(
+            authorize_grant(&inactive_cfg, "slack", Some(ws), bot_a),
+            GrantDecision::Denied(GrantDenialReason::UnknownIntegration)
+        );
+    }
+
+    #[test]
+    fn per_sheep_bots_roundtrip_and_omit_when_empty() {
+        let wide = IntegrationsConfig::default().with_grant("stripe", Some(grant()));
+        let wide_toml = toml::to_string_pretty(&wide).expect("serializes");
+        assert!(!wide_toml.contains("bots"), "{wide_toml}");
+
+        let bot_a = BotId::from_ulid(ulid::Ulid::from_parts(1_700_000_000_000, 10));
+        let mut scoped = grant();
+        scoped.bots = vec![bot_a];
+        let scoped_cfg = IntegrationsConfig::default().with_grant("stripe", Some(scoped));
+        let encoded = toml::to_string_pretty(&scoped_cfg).expect("serializes");
+        assert!(encoded.contains("bots"), "{encoded}");
+        let decoded: IntegrationsConfig = toml::from_str(&encoded).expect("parses");
+        assert_eq!(decoded, scoped_cfg);
     }
 }

@@ -1,11 +1,16 @@
-//! Skeleton of the strict TOML configuration (docs/engineering/foundation.md §8).
+//! Strict TOML configuration (docs/engineering/foundation.md §8).
 //!
-//! Planned precedence (`CLI > environment > project > global > defaults`),
-//! `schema_version` required and `deny_unknown_fields` — parsing from file
-//! and JSON Schema generation on disk arrive in later phases.
+//! Layered precedence (`CLI > environment > project > global > defaults`) with
+//! per-key origin tracking, side-effect-free validation, `deny_unknown_fields`
+//! and JSON Schema generation from the Rust types. Nothing in this module reads
+//! files or the process environment: callers pass layer contents in.
+
+use std::collections::BTreeMap;
+use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::integrations::IntegrationsConfig;
 use crate::models::ModelPlan;
@@ -271,8 +276,440 @@ impl LimitsConfig {
     }
 }
 
-/// Root configuration of Sheeps (placeholder — the `[herdr]`,
-/// `[coordinator]`, `[secrets]` and `[updates]` blocks will land later).
+/// `[herdr]` block: which Herdr session to drive and the oldest accepted core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct HerdrConfig {
+    /// Herdr session name.
+    pub session: String,
+    /// Minimum `herdr-core` version the coordinator accepts.
+    pub minimum_core_version: String,
+}
+
+impl Default for HerdrConfig {
+    fn default() -> Self {
+        Self {
+            session: "default".to_owned(),
+            minimum_core_version: "0.1.22".to_owned(),
+        }
+    }
+}
+
+/// `[coordinator]` block: concurrency and restart policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct CoordinatorConfig {
+    /// Maximum bots running at the same time.
+    pub max_concurrent_bots: u32,
+    /// Restart backoff schedule in seconds; the last value repeats.
+    pub restart_backoff_seconds: Vec<u64>,
+}
+
+impl Default for CoordinatorConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_bots: 8,
+            restart_backoff_seconds: vec![5, 15, 60],
+        }
+    }
+}
+
+/// `[secrets]` block: where secret values live. Values are never in TOML.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SecretsConfig {
+    /// Secret provider id: `system-keyring` or the explicit opt-in `env`.
+    pub provider: String,
+}
+
+impl Default for SecretsConfig {
+    fn default() -> Self {
+        Self {
+            provider: "system-keyring".to_owned(),
+        }
+    }
+}
+
+/// `[updates]` block: release channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdatesConfig {
+    /// Release channel: `stable`, `beta` or `nightly`.
+    pub channel: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            channel: "stable".to_owned(),
+        }
+    }
+}
+
+/// `[brain]` block: main-brain CLI and the three model tiers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct BrainConfig {
+    /// Main-brain CLI that runs Bento.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli: Option<String>,
+    /// Cheap model: classification, short answers, summaries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simple_model: Option<String>,
+    /// Everyday model: reading state, drafting a plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub medium_model: Option<String>,
+    /// Planning, large diffs, risky reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub complex_model: Option<String>,
+    /// Second CLI used only when the primary is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_cli: Option<String>,
+    /// Deterministic complexity-router thresholds.
+    #[serde(skip_serializing_if = "is_default")]
+    pub routing: BrainRoutingConfig,
+}
+
+/// `[brain.routing]` block: deterministic complexity-router thresholds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct BrainRoutingConfig {
+    /// Inputs up to this many tokens may use the simple tier.
+    pub simple_max_input_tokens: u32,
+    /// Plans with at least this many steps use the complex tier.
+    pub complex_min_plan_steps: u32,
+    /// Record a routing audit event for every turn.
+    pub audit: bool,
+}
+
+impl Default for BrainRoutingConfig {
+    fn default() -> Self {
+        Self {
+            simple_max_input_tokens: 8000,
+            complex_min_plan_steps: 4,
+            audit: true,
+        }
+    }
+}
+
+/// Per-sheep `bots/<name>.toml` file. Same tier keys as `[brain]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BotFileConfig {
+    /// Version of the configuration schema.
+    #[serde(
+        default = "default_schema_version",
+        deserialize_with = "deserialize_schema_version"
+    )]
+    pub schema_version: u32,
+    /// Sheep name; defaults to the file stem when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// CLI this sheep runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<String>,
+    /// Single model for this sheep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Simple-tier model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simple_model: Option<String>,
+    /// Medium-tier model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub medium_model: Option<String>,
+    /// Complex-tier model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complex_model: Option<String>,
+    /// Fence applied to this sheep's runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence: Option<String>,
+    /// Relative path of the prompt file (`prompts/*.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+impl BotFileConfig {
+    /// Parses a `bots/<name>.toml` document in memory.
+    pub fn parse_toml(input: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(input)
+    }
+
+    /// Side-effect-free semantic validation.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut problems = Vec::new();
+        for (field, value) in [
+            ("name", &self.name),
+            ("cli", &self.cli),
+            ("model", &self.model),
+            ("simple_model", &self.simple_model),
+            ("medium_model", &self.medium_model),
+            ("complex_model", &self.complex_model),
+            ("fence", &self.fence),
+            ("prompt", &self.prompt),
+        ] {
+            if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                problems.push(format!("{field} must not be empty"));
+            }
+        }
+        if let Some(prompt) = &self.prompt
+            && (prompt.starts_with('/') || prompt.split('/').any(|part| part == ".."))
+        {
+            problems.push("prompt must be a relative path inside the project".to_owned());
+        }
+        finish(problems)
+    }
+
+    /// JSON Schema of `bots/<name>.toml`.
+    pub fn json_schema() -> serde_json::Value {
+        schema_value(&schemars::schema_for!(BotFileConfig))
+    }
+}
+
+/// Where the effective value of a configuration key came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigOrigin {
+    /// Built-in default.
+    Default,
+    /// Global `config.toml`.
+    Global,
+    /// Project `sheeps.toml`.
+    Project,
+    /// `SHEEPS_*` environment variable.
+    Env,
+    /// Command-line override.
+    Cli,
+}
+
+impl ConfigOrigin {
+    /// Stable lowercase label.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Global => "global",
+            Self::Project => "project",
+            Self::Env => "env",
+            Self::Cli => "cli",
+        }
+    }
+}
+
+impl fmt::Display for ConfigOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Failure while resolving or validating configuration layers.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ConfigError {
+    /// A layer is not valid TOML or an override has an invalid key.
+    #[error("{layer} layer: {message}")]
+    Layer {
+        /// Layer label.
+        layer: ConfigOrigin,
+        /// Parser message (never includes values beyond the parser's own excerpt).
+        message: String,
+    },
+    /// The merged document does not match the schema.
+    #[error("invalid configuration: {0}")]
+    Schema(String),
+    /// Semantic validation failed.
+    #[error("configuration is invalid: {}", .0.join("; "))]
+    Invalid(Vec<String>),
+}
+
+/// Raw contents of every layer. Callers read files and the environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigLayers {
+    /// Contents of the global `config.toml`.
+    pub global: Option<String>,
+    /// Contents of the project `sheeps.toml`.
+    pub project: Option<String>,
+    /// Environment pairs; only `SHEEPS_<SECTION>__<KEY>` names are used, e.g.
+    /// `SHEEPS_COORDINATOR__MAX_CONCURRENT_BOTS=4`.
+    pub env: Vec<(String, String)>,
+    /// CLI overrides as dotted keys, e.g. `coordinator.max_concurrent_bots`.
+    pub cli: Vec<(String, String)>,
+}
+
+/// Effective configuration plus the origin of every key present in a layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedConfig {
+    /// Merged, validated configuration.
+    pub config: SheepsConfig,
+    /// Origin by dotted key path. Keys absent here come from defaults.
+    pub origins: BTreeMap<String, ConfigOrigin>,
+}
+
+impl ResolvedConfig {
+    /// Origin of a dotted key path; unknown keys report [`ConfigOrigin::Default`].
+    pub fn origin(&self, path: &str) -> ConfigOrigin {
+        self.origins
+            .get(path)
+            .copied()
+            .unwrap_or(ConfigOrigin::Default)
+    }
+}
+
+const ENV_PREFIX: &str = "SHEEPS_";
+const ENV_SEPARATOR: &str = "__";
+
+/// Merges layers with `CLI > env > project > global > defaults` precedence.
+pub fn resolve_config(layers: &ConfigLayers) -> Result<ResolvedConfig, ConfigError> {
+    let mut merged = toml::Table::new();
+    let mut origins = BTreeMap::new();
+
+    let defaults = toml::Table::try_from(SheepsConfig::default())
+        .map_err(|err| ConfigError::Schema(err.to_string()))?;
+    apply_layer(&mut merged, &mut origins, defaults, ConfigOrigin::Default);
+
+    for (origin, text) in [
+        (ConfigOrigin::Global, layers.global.as_deref()),
+        (ConfigOrigin::Project, layers.project.as_deref()),
+    ] {
+        if let Some(text) = text {
+            let table: toml::Table = toml::from_str(text).map_err(|err| ConfigError::Layer {
+                layer: origin,
+                message: err.to_string(),
+            })?;
+            apply_layer(&mut merged, &mut origins, table, origin);
+        }
+    }
+
+    let env_table = overrides_table(
+        layers.env.iter().filter_map(|(name, value)| {
+            let rest = name.strip_prefix(ENV_PREFIX)?;
+            rest.contains(ENV_SEPARATOR).then(|| {
+                (
+                    rest.to_ascii_lowercase().replace(ENV_SEPARATOR, "."),
+                    value.as_str(),
+                )
+            })
+        }),
+        ConfigOrigin::Env,
+    )?;
+    apply_layer(&mut merged, &mut origins, env_table, ConfigOrigin::Env);
+
+    let cli_table = overrides_table(
+        layers
+            .cli
+            .iter()
+            .map(|(key, value)| (key.clone(), value.as_str())),
+        ConfigOrigin::Cli,
+    )?;
+    apply_layer(&mut merged, &mut origins, cli_table, ConfigOrigin::Cli);
+
+    let config: SheepsConfig = toml::Value::Table(merged)
+        .try_into()
+        .map_err(|err: toml::de::Error| ConfigError::Schema(err.to_string()))?;
+    config.validate().map_err(ConfigError::Invalid)?;
+    Ok(ResolvedConfig { config, origins })
+}
+
+fn overrides_table<'a>(
+    pairs: impl Iterator<Item = (String, &'a str)>,
+    layer: ConfigOrigin,
+) -> Result<toml::Table, ConfigError> {
+    let mut table = toml::Table::new();
+    for (key, raw) in pairs {
+        let parts: Vec<&str> = key.split('.').collect();
+        if parts.iter().any(|part| part.is_empty()) {
+            return Err(ConfigError::Layer {
+                layer,
+                message: "empty key segment in override".to_owned(),
+            });
+        }
+        let value = parse_override_value(raw);
+        let mut cursor = &mut table;
+        for part in &parts[..parts.len() - 1] {
+            let entry = cursor
+                .entry((*part).to_owned())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            cursor = match entry {
+                toml::Value::Table(inner) => inner,
+                _ => {
+                    return Err(ConfigError::Layer {
+                        layer,
+                        message: "conflicting override keys".to_owned(),
+                    });
+                }
+            };
+        }
+        cursor.insert(parts[parts.len() - 1].to_owned(), value);
+    }
+    Ok(table)
+}
+
+/// Parses an override as a TOML value, falling back to a plain string.
+fn parse_override_value(raw: &str) -> toml::Value {
+    toml::from_str::<toml::Table>(&format!("v = {raw}"))
+        .ok()
+        .and_then(|mut table| table.remove("v"))
+        .unwrap_or_else(|| toml::Value::String(raw.to_owned()))
+}
+
+fn apply_layer(
+    base: &mut toml::Table,
+    origins: &mut BTreeMap<String, ConfigOrigin>,
+    layer: toml::Table,
+    origin: ConfigOrigin,
+) {
+    merge_table(base, layer, origin, "", origins);
+}
+
+fn merge_table(
+    base: &mut toml::Table,
+    layer: toml::Table,
+    origin: ConfigOrigin,
+    prefix: &str,
+    origins: &mut BTreeMap<String, ConfigOrigin>,
+) {
+    for (key, value) in layer {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            toml::Value::Table(inner) => match base.get_mut(&key) {
+                Some(toml::Value::Table(existing)) => {
+                    merge_table(existing, inner, origin, &path, origins);
+                }
+                _ => {
+                    origins.remove(&path);
+                    let mut fresh = toml::Table::new();
+                    merge_table(&mut fresh, inner, origin, &path, origins);
+                    base.insert(key, toml::Value::Table(fresh));
+                }
+            },
+            leaf => {
+                let child_prefix = format!("{path}.");
+                origins.retain(|existing, _| !existing.starts_with(&child_prefix));
+                origins.insert(path, origin);
+                base.insert(key, leaf);
+            }
+        }
+    }
+}
+
+fn finish(problems: Vec<String>) -> Result<(), Vec<String>> {
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+fn schema_value(schema: &schemars::Schema) -> serde_json::Value {
+    serde_json::to_value(schema).unwrap_or(serde_json::Value::Null)
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Root configuration of Sheeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SheepsConfig {
@@ -309,6 +746,21 @@ pub struct SheepsConfig {
     /// Rate and quota limit handling preferences.
     #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
     pub limits: LimitsConfig,
+    /// Herdr session and minimum core version.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub herdr: HerdrConfig,
+    /// Concurrency and restart policy.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub coordinator: CoordinatorConfig,
+    /// Secret provider selection. Never holds secret values.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub secrets: SecretsConfig,
+    /// Release channel.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub updates: UpdatesConfig,
+    /// Main-brain CLI, model tiers and routing thresholds.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub brain: BrainConfig,
 }
 
 impl Default for SheepsConfig {
@@ -324,6 +776,11 @@ impl Default for SheepsConfig {
             setup: None,
             integrations: IntegrationsConfig::default(),
             limits: LimitsConfig::default(),
+            herdr: HerdrConfig::default(),
+            coordinator: CoordinatorConfig::default(),
+            secrets: SecretsConfig::default(),
+            updates: UpdatesConfig::default(),
+            brain: BrainConfig::default(),
         }
     }
 }
@@ -333,6 +790,76 @@ impl SheepsConfig {
     pub fn parse_toml(input: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(input)
     }
+
+    /// Side-effect-free semantic validation. Reads no files or environment.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut problems = Vec::new();
+        if self.schema_version != 1 {
+            problems.push(format!(
+                "unsupported schema_version {}; expected 1",
+                self.schema_version
+            ));
+        }
+        if self.herdr.session.trim().is_empty() {
+            problems.push("herdr.session must not be empty".to_owned());
+        }
+        if !is_dotted_version(&self.herdr.minimum_core_version) {
+            problems.push("herdr.minimum_core_version must look like 0.1.22".to_owned());
+        }
+        if self.coordinator.max_concurrent_bots == 0 {
+            problems.push("coordinator.max_concurrent_bots must be at least 1".to_owned());
+        }
+        if self.coordinator.restart_backoff_seconds.is_empty()
+            || self.coordinator.restart_backoff_seconds.contains(&0)
+        {
+            problems.push(
+                "coordinator.restart_backoff_seconds must be non-empty and positive".to_owned(),
+            );
+        }
+        if !matches!(self.secrets.provider.as_str(), "system-keyring" | "env") {
+            problems.push("secrets.provider must be `system-keyring` or `env`".to_owned());
+        }
+        if !matches!(self.updates.channel.as_str(), "stable" | "beta" | "nightly") {
+            problems.push("updates.channel must be `stable`, `beta` or `nightly`".to_owned());
+        }
+        for (field, value) in [
+            ("brain.cli", &self.brain.cli),
+            ("brain.simple_model", &self.brain.simple_model),
+            ("brain.medium_model", &self.brain.medium_model),
+            ("brain.complex_model", &self.brain.complex_model),
+            ("brain.fallback_cli", &self.brain.fallback_cli),
+        ] {
+            if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                problems.push(format!("{field} must not be empty"));
+            }
+        }
+        if self.brain.fallback_cli.is_some() && self.brain.fallback_cli == self.brain.cli {
+            problems.push("brain.fallback_cli must differ from brain.cli".to_owned());
+        }
+        if self.brain.routing.simple_max_input_tokens == 0 {
+            problems.push("brain.routing.simple_max_input_tokens must be at least 1".to_owned());
+        }
+        if self.brain.routing.complex_min_plan_steps == 0 {
+            problems.push("brain.routing.complex_min_plan_steps must be at least 1".to_owned());
+        }
+        if let Err(message) = self.integrations.validate() {
+            problems.push(message);
+        }
+        finish(problems)
+    }
+
+    /// JSON Schema of the root configuration, generated from the Rust types.
+    pub fn json_schema() -> serde_json::Value {
+        schema_value(&schemars::schema_for!(SheepsConfig))
+    }
+}
+
+fn is_dotted_version(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('.').collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_false(value: &bool) -> bool {
@@ -619,5 +1146,224 @@ mod tests {
 
         let unknown = "schema_version = 1\n[limits]\nauto_continue = true\nextra = 1\n";
         assert!(SheepsConfig::parse_toml(unknown).is_err());
+    }
+
+    #[test]
+    fn new_blocks_default_and_stay_out_of_serialized_defaults() {
+        let cfg = SheepsConfig::parse_toml("schema_version = 1").expect("parses");
+        assert_eq!(cfg.herdr.session, "default");
+        assert_eq!(cfg.coordinator.max_concurrent_bots, 8);
+        assert_eq!(cfg.coordinator.restart_backoff_seconds, vec![5, 15, 60]);
+        assert_eq!(cfg.secrets.provider, "system-keyring");
+        assert_eq!(cfg.updates.channel, "stable");
+        assert!(cfg.brain.routing.audit);
+        cfg.validate().expect("defaults are valid");
+        let encoded = toml::to_string_pretty(&cfg).expect("serializes");
+        for table in [
+            "[herdr]",
+            "[coordinator]",
+            "[secrets]",
+            "[updates]",
+            "[brain",
+        ] {
+            assert!(!encoded.contains(table), "{encoded}");
+        }
+    }
+
+    #[test]
+    fn foundation_example_parses_and_roundtrips() {
+        let input = "schema_version = 1\n\
+            [herdr]\nsession = \"work\"\nminimum_core_version = \"0.1.22\"\n\
+            [coordinator]\nmax_concurrent_bots = 4\nrestart_backoff_seconds = [5, 15, 60]\n\
+            [secrets]\nprovider = \"system-keyring\"\n\
+            [updates]\nchannel = \"beta\"\n\
+            [brain]\ncli = \"opencode\"\nfallback_cli = \"codex\"\nsimple_model = \"a/s\"\n\
+            [brain.routing]\nsimple_max_input_tokens = 4000\ncomplex_min_plan_steps = 5\naudit = true\n";
+        let cfg = SheepsConfig::parse_toml(input).expect("parses");
+        cfg.validate().expect("valid");
+        assert_eq!(cfg.herdr.session, "work");
+        assert_eq!(cfg.brain.routing.simple_max_input_tokens, 4000);
+        let encoded = toml::to_string_pretty(&cfg).expect("serializes");
+        assert_eq!(SheepsConfig::parse_toml(&encoded).expect("reparses"), cfg);
+    }
+
+    #[test]
+    fn new_blocks_reject_unknown_fields() {
+        for input in [
+            "[herdr]\nextra = 1\n",
+            "[coordinator]\nextra = 1\n",
+            "[secrets]\ntoken = \"x\"\n",
+            "[updates]\nextra = 1\n",
+            "[brain]\nextra = 1\n",
+            "[brain.routing]\nextra = 1\n",
+        ] {
+            assert!(SheepsConfig::parse_toml(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn validate_reports_every_problem_without_side_effects() {
+        let mut cfg = SheepsConfig::default();
+        cfg.coordinator.max_concurrent_bots = 0;
+        cfg.secrets.provider = "plaintext-file".to_owned();
+        cfg.updates.channel = "weekly".to_owned();
+        cfg.brain.cli = Some("codex".to_owned());
+        cfg.brain.fallback_cli = Some("codex".to_owned());
+        let problems = cfg.validate().expect_err("invalid");
+        assert_eq!(problems.len(), 4, "{problems:?}");
+    }
+
+    #[test]
+    fn precedence_is_cli_env_project_global_defaults() {
+        let layers = ConfigLayers {
+            global: Some(
+                "[coordinator]\nmax_concurrent_bots = 2\n[updates]\nchannel = \"beta\"\n\
+                 [herdr]\nsession = \"global\"\n[secrets]\nprovider = \"env\"\n"
+                    .to_owned(),
+            ),
+            project: Some(
+                "[coordinator]\nmax_concurrent_bots = 3\n[herdr]\nsession = \"project\"\n\
+                 [updates]\nchannel = \"nightly\"\n"
+                    .to_owned(),
+            ),
+            env: vec![
+                (
+                    "SHEEPS_COORDINATOR__MAX_CONCURRENT_BOTS".to_owned(),
+                    "5".to_owned(),
+                ),
+                ("SHEEPS_UPDATES__CHANNEL".to_owned(), "stable".to_owned()),
+                ("SHEEPS_CONFIG_DIR".to_owned(), "/ignored".to_owned()),
+                ("HOME".to_owned(), "/ignored".to_owned()),
+            ],
+            cli: vec![("coordinator.max_concurrent_bots".to_owned(), "6".to_owned())],
+        };
+        let resolved = resolve_config(&layers).expect("resolves");
+        let cfg = &resolved.config;
+        assert_eq!(cfg.coordinator.max_concurrent_bots, 6);
+        assert_eq!(
+            resolved.origin("coordinator.max_concurrent_bots"),
+            ConfigOrigin::Cli
+        );
+        assert_eq!(cfg.updates.channel, "stable");
+        assert_eq!(resolved.origin("updates.channel"), ConfigOrigin::Env);
+        assert_eq!(cfg.herdr.session, "project");
+        assert_eq!(resolved.origin("herdr.session"), ConfigOrigin::Project);
+        assert_eq!(cfg.secrets.provider, "env");
+        assert_eq!(resolved.origin("secrets.provider"), ConfigOrigin::Global);
+        assert_eq!(
+            resolved.origin("herdr.minimum_core_version"),
+            ConfigOrigin::Default
+        );
+        assert_eq!(resolved.origin("brain.cli"), ConfigOrigin::Default);
+    }
+
+    #[test]
+    fn resolve_without_layers_is_all_defaults() {
+        let resolved = resolve_config(&ConfigLayers::default()).expect("resolves");
+        assert_eq!(resolved.config, SheepsConfig::default());
+        assert!(
+            resolved
+                .origins
+                .values()
+                .all(|o| *o == ConfigOrigin::Default)
+        );
+    }
+
+    #[test]
+    fn resolve_keeps_schema_version_enforcement_and_strictness() {
+        let bad_version = ConfigLayers {
+            project: Some("schema_version = 2".to_owned()),
+            ..ConfigLayers::default()
+        };
+        assert!(matches!(
+            resolve_config(&bad_version),
+            Err(ConfigError::Schema(message)) if message.contains("unsupported schema_version 2")
+        ));
+
+        let unknown = ConfigLayers {
+            global: Some("[extra]\nx = 1\n".to_owned()),
+            ..ConfigLayers::default()
+        };
+        assert!(matches!(
+            resolve_config(&unknown),
+            Err(ConfigError::Schema(_))
+        ));
+
+        let broken = ConfigLayers {
+            global: Some("not = [toml".to_owned()),
+            ..ConfigLayers::default()
+        };
+        assert!(matches!(
+            resolve_config(&broken),
+            Err(ConfigError::Layer {
+                layer: ConfigOrigin::Global,
+                ..
+            })
+        ));
+
+        let semantic = ConfigLayers {
+            cli: vec![("coordinator.max_concurrent_bots".to_owned(), "0".to_owned())],
+            ..ConfigLayers::default()
+        };
+        assert!(matches!(
+            resolve_config(&semantic),
+            Err(ConfigError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn overrides_parse_scalars_and_arrays() {
+        let layers = ConfigLayers {
+            cli: vec![
+                (
+                    "coordinator.restart_backoff_seconds".to_owned(),
+                    "[1, 2]".to_owned(),
+                ),
+                ("brain.routing.audit".to_owned(), "false".to_owned()),
+                ("brain.cli".to_owned(), "opencode".to_owned()),
+            ],
+            ..ConfigLayers::default()
+        };
+        let cfg = resolve_config(&layers).expect("resolves").config;
+        assert_eq!(cfg.coordinator.restart_backoff_seconds, vec![1, 2]);
+        assert!(!cfg.brain.routing.audit);
+        assert_eq!(cfg.brain.cli.as_deref(), Some("opencode"));
+    }
+
+    #[test]
+    fn json_schema_describes_root_blocks_and_bot_file() {
+        let schema = SheepsConfig::json_schema();
+        let properties = schema.get("properties").expect("root properties");
+        for key in [
+            "schema_version",
+            "herdr",
+            "coordinator",
+            "secrets",
+            "updates",
+            "brain",
+            "integrations",
+        ] {
+            assert!(properties.get(key).is_some(), "missing {key}");
+        }
+        let bot = BotFileConfig::json_schema();
+        assert!(bot.get("properties").and_then(|p| p.get("cli")).is_some());
+    }
+
+    #[test]
+    fn bot_file_parses_validates_and_rejects_unknown_fields() {
+        let bot = BotFileConfig::parse_toml(
+            "schema_version = 1\ncli = \"codex\"\nmodel = \"p/m\"\nprompt = \"prompts/scout.md\"\n",
+        )
+        .expect("parses");
+        bot.validate().expect("valid");
+        assert_eq!(bot.cli.as_deref(), Some("codex"));
+
+        assert!(BotFileConfig::parse_toml("api_key = \"x\"").is_err());
+        assert!(BotFileConfig::parse_toml("schema_version = 3").is_err());
+
+        let escaping = BotFileConfig::parse_toml("prompt = \"../secret.md\"").unwrap();
+        assert!(escaping.validate().is_err());
+        let empty = BotFileConfig::parse_toml("cli = \" \"").unwrap();
+        assert!(empty.validate().is_err());
     }
 }
