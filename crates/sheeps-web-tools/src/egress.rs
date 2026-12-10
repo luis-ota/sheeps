@@ -15,8 +15,8 @@
 //! connect cannot change the target.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -342,7 +342,7 @@ impl Default for ProxyEgressVerifier {
 impl ProxyEgressVerifier {
     /// Verifier that resolves named namespaces under `root`. Production uses
     /// the default root; tests point it at a directory they control.
-    pub(crate) fn with_netns_root(root: impl Into<PathBuf>) -> Self {
+    pub fn with_netns_root(root: impl Into<PathBuf>) -> Self {
         Self {
             netns_root: root.into(),
         }
@@ -350,7 +350,7 @@ impl ProxyEgressVerifier {
 
     /// Fail unless the proof's namespace is the one this process runs in.
     #[cfg(unix)]
-    fn verify_netns(&self, name: &str) -> ToolResult<()> {
+    pub(crate) fn verify_netns(&self, name: &str) -> ToolResult<()> {
         use std::os::unix::fs::MetadataExt;
 
         if !valid_netns_name(name) {
@@ -369,7 +369,176 @@ impl ProxyEgressVerifier {
 
     /// Namespaces cannot be compared on this platform, so nothing is proven.
     #[cfg(not(unix))]
-    fn verify_netns(&self, _name: &str) -> ToolResult<()> {
+    pub(crate) fn verify_netns(&self, _name: &str) -> ToolResult<()> {
+        Err(ToolError::EgressCellUnverified)
+    }
+}
+
+/// Verified runtime proof that local Firecrawl/Exa egress is confined to the
+/// cell's network namespace, loopback proxy, local/private Firecrawl endpoint,
+/// exact origin allowlist, and `FIRECRAWL_CLOUD=off`.
+///
+/// This type has no public constructor that skips verification: callers must
+/// pass [`VerifiedEgressCell::verify`] or [`VerifiedEgressCell::verify_with_netns_root`].
+#[derive(Debug, Clone)]
+pub struct VerifiedEgressCell {
+    proof: EgressProof,
+    allowlist: OriginAllowlist,
+    cell_digest: ContentHash,
+    execution_digest: ContentHash,
+    firecrawl_endpoint: String,
+    netns_root: PathBuf,
+}
+
+impl VerifiedEgressCell {
+    /// Verify egress confinement against the default production network
+    /// namespace root (`/var/run/netns`).
+    pub fn verify(
+        proof: EgressProof,
+        allowlist: OriginAllowlist,
+        cell_digest: ContentHash,
+        execution_digest: ContentHash,
+        firecrawl_endpoint: impl Into<String>,
+        firecrawl_cloud_setting: Option<&str>,
+    ) -> ToolResult<Self> {
+        Self::verify_with_netns_root(
+            proof,
+            allowlist,
+            cell_digest,
+            execution_digest,
+            firecrawl_endpoint,
+            firecrawl_cloud_setting,
+            DEFAULT_NETNS_ROOT,
+        )
+    }
+
+    /// Verify egress confinement against an explicit network namespace root.
+    pub fn verify_with_netns_root(
+        proof: EgressProof,
+        allowlist: OriginAllowlist,
+        cell_digest: ContentHash,
+        execution_digest: ContentHash,
+        firecrawl_endpoint: impl Into<String>,
+        firecrawl_cloud_setting: Option<&str>,
+        netns_root: impl Into<PathBuf>,
+    ) -> ToolResult<Self> {
+        crate::secrets::require_firecrawl_cloud_off(firecrawl_cloud_setting)?;
+        loopback_address(&proof.proxy).ok_or(ToolError::EgressCellUnverified)?;
+        let firecrawl_endpoint = firecrawl_endpoint.into().trim_end_matches('/').to_owned();
+        verify_local_endpoint(&firecrawl_endpoint)?;
+        let netns_root = netns_root.into();
+        ProxyEgressVerifier::with_netns_root(&netns_root).verify_netns(&proof.netns)?;
+        if proof.cell_digest != cell_digest
+            || proof.allowlist_digest != allowlist.digest()
+            || proof.execution_digest != execution_digest
+        {
+            return Err(ToolError::EgressCellUnverified);
+        }
+        Ok(Self {
+            proof,
+            allowlist,
+            cell_digest,
+            execution_digest,
+            firecrawl_endpoint,
+            netns_root,
+        })
+    }
+
+    /// The verified egress proof.
+    pub fn proof(&self) -> &EgressProof {
+        &self.proof
+    }
+
+    /// The exact canonical origin allowlist bound to this cell.
+    pub fn allowlist(&self) -> &OriginAllowlist {
+        &self.allowlist
+    }
+
+    /// The verified cell identity digest.
+    pub fn cell_digest(&self) -> ContentHash {
+        self.cell_digest
+    }
+
+    /// The verified execution binding digest.
+    pub fn execution_digest(&self) -> ContentHash {
+        self.execution_digest
+    }
+
+    /// The verified local Firecrawl endpoint.
+    pub fn firecrawl_endpoint(&self) -> &str {
+        &self.firecrawl_endpoint
+    }
+
+    /// The network namespace root used for verification.
+    pub fn netns_root(&self) -> &Path {
+        &self.netns_root
+    }
+
+    /// Check that this verified cell matches the sealed composition inputs.
+    pub(crate) fn matches(
+        &self,
+        proof: &EgressProof,
+        cell_digest: ContentHash,
+        allowlist_digest: ContentHash,
+        execution_digest: ContentHash,
+        firecrawl_endpoint: &str,
+    ) -> bool {
+        let normalized_endpoint = firecrawl_endpoint.trim_end_matches('/');
+        &self.proof == proof
+            && self.cell_digest == cell_digest
+            && self.allowlist.digest() == allowlist_digest
+            && self.execution_digest == execution_digest
+            && self.firecrawl_endpoint == normalized_endpoint
+    }
+}
+
+/// Returns `true` only for loopback or RFC1918/ULA private IP addresses.
+/// Unspecified (`0.0.0.0`, `::`) and all public addresses return `false`.
+pub fn is_local_or_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(addr) => !addr.is_unspecified() && (addr.is_loopback() || addr.is_private()),
+        IpAddr::V6(addr) => {
+            if addr.is_unspecified() {
+                return false;
+            }
+            if addr.is_loopback() || addr == Ipv6Addr::LOCALHOST {
+                return true;
+            }
+            if let Some(v4) = addr.to_ipv4_mapped() {
+                return !v4.is_unspecified() && (v4.is_loopback() || v4.is_private());
+            }
+            // IPv6 Unique Local Addresses (fc00::/7)
+            (addr.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+/// Verify that an operator-configured local engine endpoint is HTTP/HTTPS on
+/// `localhost`, a loopback IP, or a private-range IP with no credentials,
+/// query, fragment, or path.
+pub fn verify_local_endpoint(endpoint: &str) -> ToolResult<()> {
+    let parsed = url::Url::parse(endpoint).map_err(|_| ToolError::EgressCellUnverified)?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (!parsed.path().is_empty() && parsed.path() != "/")
+    {
+        return Err(ToolError::EgressCellUnverified);
+    }
+    let host = parsed.host_str().ok_or(ToolError::EgressCellUnverified)?;
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(());
+    }
+    let ip: IpAddr = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .map_err(|_| ToolError::EgressCellUnverified)?;
+    if is_local_or_private_ip(ip) {
+        Ok(())
+    } else {
         Err(ToolError::EgressCellUnverified)
     }
 }
@@ -840,5 +1009,92 @@ mod tests {
             let proof = EgressProof::new(name, "http://127.0.0.1:3128", cell());
             assert_eq!(proof.unwrap_err(), ToolError::EgressCellUnverified);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verified_egress_cell_enforces_local_confinement_and_cloud_off() {
+        let netns = current_netns_root();
+        let allowlist = OriginAllowlist::new(["https://example.com".to_owned()]).unwrap();
+        let execution = ContentHash::compute_bytes(b"test-execution");
+        let proof = test_proof("http://127.0.0.1:3128".to_owned());
+
+        let verified = VerifiedEgressCell::verify_with_netns_root(
+            proof.clone(),
+            allowlist.clone(),
+            cell(),
+            execution,
+            "http://127.0.0.1:3002",
+            Some("off"),
+            netns.path(),
+        )
+        .unwrap();
+        assert!(verified.matches(
+            &proof,
+            cell(),
+            allowlist.digest(),
+            execution,
+            "http://127.0.0.1:3002/"
+        ));
+
+        // Private-range Firecrawl endpoint is also accepted as local cell.
+        assert!(
+            VerifiedEgressCell::verify_with_netns_root(
+                proof.clone(),
+                allowlist.clone(),
+                cell(),
+                execution,
+                "http://10.0.0.5:3002",
+                Some("off"),
+                netns.path(),
+            )
+            .is_ok()
+        );
+
+        // Public Firecrawl endpoint is refused.
+        assert_eq!(
+            VerifiedEgressCell::verify_with_netns_root(
+                proof.clone(),
+                allowlist.clone(),
+                cell(),
+                execution,
+                "https://api.firecrawl.dev",
+                Some("off"),
+                netns.path(),
+            )
+            .unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
+
+        // FIRECRAWL_CLOUD != off is refused.
+        assert_eq!(
+            VerifiedEgressCell::verify_with_netns_root(
+                proof.clone(),
+                allowlist.clone(),
+                cell(),
+                execution,
+                "http://127.0.0.1:3002",
+                Some("on"),
+                netns.path(),
+            )
+            .unwrap_err(),
+            ToolError::CloudFallback
+        );
+
+        // Missing netns fails closed.
+        let empty_netns = tempfile::tempdir().unwrap();
+        assert_eq!(
+            VerifiedEgressCell::verify_with_netns_root(
+                proof,
+                allowlist,
+                cell(),
+                execution,
+                "http://127.0.0.1:3002",
+                Some("off"),
+                empty_netns.path(),
+            )
+            .unwrap_err(),
+            ToolError::EgressCellUnverified
+        );
     }
 }

@@ -1,9 +1,10 @@
-//! Fail-closed composition prototype for the public-web tool families.
+//! Fail-closed composition for the public-web tool families.
 //!
-//! Production construction is disabled until Firecrawl worker confinement is
-//! proven; no such proof exists yet. Accounting is the canonical Store adapter,
-//! injected through [`CompositionBuilder::accounting`], but the egress boundary
-//! is still unproven.
+//! Production construction requires a runtime [`VerifiedEgressCell`] proving
+//! local Firecrawl/Exa egress confinement (network namespace, loopback proxy,
+//! local/private Firecrawl endpoint, exact `OriginAllowlist` + execution
+//! binding, and `FIRECRAWL_CLOUD=off`). Accounting is the canonical Store
+//! adapter, injected through [`CompositionBuilder::accounting`].
 //!
 //! This module does **not** wire anything into the `sheeps` binary. It turns
 //! the conventions documented in `docs/architecture/web-research.md` into
@@ -29,7 +30,7 @@
 //!   Firecrawl Local is reached only on its loopback endpoint.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -41,17 +42,21 @@ use sheeps_core::time::Timestamp;
 use crate::artifact::LocalArtifactStore;
 use crate::audit::{AuditEvent, AuditLedger, AuditSink, SqliteAuditLedger};
 use crate::authorization::{ContentTaint, Principal, SearchRegion, WebGrant};
-use crate::egress::{Dialer, EgressProxy, OriginAllowlist, TcpDialer};
+use crate::clock::SystemClock;
+use crate::egress::{
+    Dialer, EgressProxy, OriginAllowlist, ProxyEgressVerifier, TcpDialer, VerifiedEgressCell,
+};
 use crate::error::{ToolError, ToolResult};
 use crate::gateway::{WebToolsGateway, WebToolsLimits};
+use crate::http::ReqwestTransport;
 use crate::ports::{EgressProof, EgressVerifier, NotificationSink};
-use crate::search::{ExaClient, SqliteSearchCacheStore};
+use crate::search::{ExaClient, RetryPolicy, SqliteSearchCacheStore};
 use crate::secrets::{
     EXA_API_KEY_ENV, FIRECRAWL_CLOUD_ENV, FIRECRAWL_TOKEN_ENV, load_secret,
     require_firecrawl_cloud_off,
 };
-use crate::web::FirecrawlClient;
 use crate::web::url::AddressResolver;
+use crate::web::{FirecrawlClient, SystemResolver};
 use sheeps_core::accounting::AccountingStore;
 
 /// Provider credentials, loaded once from operator-controlled sources.
@@ -62,6 +67,7 @@ use sheeps_core::accounting::AccountingStore;
 pub struct WebToolsSecrets {
     exa_key: SecretString,
     firecrawl_token: SecretString,
+    firecrawl_cloud_off: bool,
 }
 
 impl WebToolsSecrets {
@@ -84,6 +90,7 @@ impl WebToolsSecrets {
         Ok(Self {
             exa_key,
             firecrawl_token,
+            firecrawl_cloud_off: true,
         })
     }
 
@@ -100,6 +107,11 @@ impl WebToolsSecrets {
     /// Firecrawl Local token, wrapped so that formatting never reveals it.
     pub fn firecrawl_token(&self) -> &SecretString {
         &self.firecrawl_token
+    }
+
+    /// Whether `FIRECRAWL_CLOUD=off` was verified when loading these secrets.
+    pub fn is_firecrawl_cloud_off(&self) -> bool {
+        self.firecrawl_cloud_off
     }
 }
 
@@ -236,14 +248,13 @@ struct ExecutionBinding {
 
 impl WebToolsComposition {
     /// Fail-closed constructor. Every production dependency comes from the
-    /// builder; there is no implicit in-memory store or accepting verifier.
+    /// builder, including a runtime [`VerifiedEgressCell`]; there is no implicit
+    /// in-memory store or accepting verifier.
     pub fn new(builder: CompositionBuilder) -> ToolResult<Self> {
-        // A proxy health response and this process's namespace do not prove
-        // that the Firecrawl worker is confined, so production cannot opt in.
-        if !cfg!(test) {
-            return Err(ToolError::EgressCellUnverified);
-        }
         let deps = builder.seal()?;
+        if !deps.secrets.is_firecrawl_cloud_off() {
+            return Err(ToolError::CloudFallback);
+        }
         // The proof names the live cell the gateway will verify on every web
         // dispatch. It must be the same cell the proxy advertises.
         if deps.proof.cell_digest != deps.cell_digest {
@@ -256,9 +267,29 @@ impl WebToolsComposition {
         {
             return Err(ToolError::EgressCellUnverified);
         }
+        if !deps.verified_cell.matches(
+            &deps.proof,
+            deps.cell_digest,
+            allowlist.digest(),
+            execution_digest,
+            &deps.firecrawl_endpoint,
+        ) {
+            return Err(ToolError::EgressCellUnverified);
+        }
         // Both provider clients are built from the proof's proxy or loopback
         // endpoint. No constructor in this path opens a direct public route.
-        let exa = ExaClient::via_egress_proxy(deps.exa_region, deps.secrets.exa_key, &deps.proof)?;
+        let exa = match deps.exa_endpoint {
+            Some(endpoint) => ExaClient::with_endpoint(
+                deps.exa_region,
+                endpoint,
+                deps.secrets.exa_key,
+                Arc::new(ReqwestTransport::loopback_engine()?),
+                RetryPolicy::default(),
+            )?,
+            None => {
+                ExaClient::via_egress_proxy(deps.exa_region, deps.secrets.exa_key, &deps.proof)?
+            }
+        };
         let firecrawl =
             FirecrawlClient::new(deps.firecrawl_endpoint, deps.secrets.firecrawl_token)?;
         let grant_proxy = GrantBoundProxy::from_allowlist(
@@ -375,6 +406,54 @@ impl WebToolsComposition {
     pub fn egress_proof(&self) -> &EgressProof {
         &self.proof
     }
+
+    /// Construct a production composition directly from a [`LocalCellWiring`]
+    /// specification after verifying egress confinement.
+    pub fn wire_local_cell(wiring: LocalCellWiring) -> ToolResult<Self> {
+        let builder = CompositionBuilder::wire_local_cell(wiring)?;
+        Self::new(builder)
+    }
+}
+
+/// Complete operator wiring inputs for constructing [`CompositionBuilder`] and
+/// [`WebToolsComposition`] in `crates/sheeps` with verified local egress.
+pub struct LocalCellWiring {
+    /// Path to the durable SQLite audit & pending-intent ledger.
+    pub audit_path: PathBuf,
+    /// Path to the durable SQLite workspace-scoped search cache.
+    pub cache_path: PathBuf,
+    /// Directory for oversized artifact storage.
+    pub artifacts_dir: PathBuf,
+    /// Loaded provider credentials (`FIRECRAWL_CLOUD=off` enforced).
+    pub secrets: WebToolsSecrets,
+    /// Canonical accounting store (`StoreAccounting`).
+    pub accounting: Arc<dyn AccountingStore>,
+    /// Durable, idempotent notification sink for `a1` operations.
+    pub notifier: Arc<dyn NotificationSink>,
+    /// Effective run web grant.
+    pub grant: WebGrant,
+    /// Bound execution principal (bot, run, workspace, taints, grants).
+    pub principal: Principal,
+    /// Fixed Exa region.
+    pub exa_region: SearchRegion,
+    /// Optional operator-only loopback Exa endpoint (for local cell/fake servers).
+    pub exa_endpoint: Option<String>,
+    /// Local loopback or private-range Firecrawl Local endpoint.
+    pub firecrawl_endpoint: String,
+    /// Dedicated network namespace name for the web cell.
+    pub netns: String,
+    /// Loopback CONNECT proxy endpoint.
+    pub proxy_endpoint: String,
+    /// Cell identity digest advertised by the proxy.
+    pub cell_digest: ContentHash,
+    /// Optional netns root override (`None` uses `/var/run/netns`).
+    pub netns_root: Option<PathBuf>,
+    /// Explicit `FIRECRAWL_CLOUD` setting (must be `"off"`).
+    pub firecrawl_cloud_setting: Option<String>,
+    /// Optional policy version (`None` defaults to `1`).
+    pub policy_version: Option<u64>,
+    /// Optional operator policy limits (`None` uses conservative defaults).
+    pub limits: Option<WebToolsLimits>,
 }
 
 impl fmt::Debug for WebToolsComposition {
@@ -402,10 +481,12 @@ pub struct CompositionBuilder {
     notifier: Option<Arc<dyn NotificationSink>>,
     egress: Option<Arc<dyn EgressVerifier>>,
     proof: Option<EgressProof>,
+    verified_cell: Option<VerifiedEgressCell>,
     grant: Option<WebGrant>,
     principal: Option<Principal>,
     cell_digest: Option<ContentHash>,
     exa_region: Option<SearchRegion>,
+    exa_endpoint: Option<String>,
     firecrawl_endpoint: Option<String>,
     policy_version: Option<u64>,
     limits: Option<WebToolsLimits>,
@@ -472,6 +553,19 @@ impl CompositionBuilder {
     /// Inject the loopback proxy/netns proof for this cell.
     pub fn egress_proof(mut self, proof: EgressProof) -> Self {
         self.proof = Some(proof);
+        self
+    }
+
+    /// Inject the runtime-verified egress confinement proof for this cell.
+    pub fn verified_egress_cell(mut self, cell: VerifiedEgressCell) -> Self {
+        self.verified_cell = Some(cell);
+        self
+    }
+
+    /// Fix an operator-controlled loopback Exa endpoint (for local cell or
+    /// fake-server wiring). When unset, Exa goes through the egress proxy.
+    pub fn exa_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.exa_endpoint = Some(endpoint.into());
         self
     }
 
@@ -544,10 +638,6 @@ impl CompositionBuilder {
             .resolver
             .ok_or(ToolError::InvalidRequest("composition.resolver"))?;
         let notifier = self.notifier.ok_or(ToolError::Notification)?;
-        let egress: Arc<dyn EgressVerifier> = match self.egress {
-            Some(egress) => egress,
-            None => Arc::new(crate::egress::ProxyEgressVerifier::default()),
-        };
         let proof = self.proof.ok_or(ToolError::EgressCellUnverified)?;
         let grant = self.grant.ok_or(ToolError::EgressDenied)?;
         let principal = self.principal.ok_or(ToolError::Scope)?;
@@ -564,6 +654,13 @@ impl CompositionBuilder {
         let accounting = self
             .accounting
             .ok_or(ToolError::InvalidRequest("composition.accounting"))?;
+        let verified_cell = self.verified_cell.ok_or(ToolError::EgressCellUnverified)?;
+        let egress: Arc<dyn EgressVerifier> = match self.egress {
+            Some(egress) => egress,
+            None => Arc::new(ProxyEgressVerifier::with_netns_root(
+                verified_cell.netns_root(),
+            )),
+        };
         Ok(Sealed {
             accounting,
             clock,
@@ -575,14 +672,71 @@ impl CompositionBuilder {
             notifier,
             egress,
             proof,
+            verified_cell,
             grant,
             principal,
             cell_digest,
             exa_region,
+            exa_endpoint: self.exa_endpoint,
             firecrawl_endpoint,
             policy_version: self.policy_version.unwrap_or(1),
             limits: self.limits.unwrap_or_default(),
         })
+    }
+
+    /// Build a fully populated [`CompositionBuilder`] for `crates/sheeps` from
+    /// [`LocalCellWiring`], verifying local egress confinement up front.
+    pub fn wire_local_cell(wiring: LocalCellWiring) -> ToolResult<Self> {
+        let allowlist = egress_allowlist(&wiring.grant, &wiring.principal, wiring.exa_region)?;
+        let execution_digest = execution_binding_digest(&wiring.principal);
+        let proof = EgressProof::new(&wiring.netns, &wiring.proxy_endpoint, wiring.cell_digest)?
+            .with_binding(allowlist.digest(), execution_digest);
+        let cloud_setting = wiring.firecrawl_cloud_setting.as_deref();
+        let verified_cell = match wiring.netns_root {
+            Some(ref root) => VerifiedEgressCell::verify_with_netns_root(
+                proof.clone(),
+                allowlist,
+                wiring.cell_digest,
+                execution_digest,
+                &wiring.firecrawl_endpoint,
+                cloud_setting,
+                root,
+            )?,
+            None => VerifiedEgressCell::verify(
+                proof.clone(),
+                allowlist,
+                wiring.cell_digest,
+                execution_digest,
+                &wiring.firecrawl_endpoint,
+                cloud_setting,
+            )?,
+        };
+        let mut builder = Self::new()
+            .clock(Arc::new(SystemClock))
+            .secrets(wiring.secrets)
+            .ledger(DurableAudit::open(&wiring.audit_path)?)
+            .cache(SqliteSearchCacheStore::open(&wiring.cache_path)?)
+            .artifacts(Arc::new(LocalArtifactStore::new(&wiring.artifacts_dir)))
+            .resolver(Arc::new(SystemResolver))
+            .notifier(wiring.notifier)
+            .egress_proof(proof)
+            .verified_egress_cell(verified_cell)
+            .grant(wiring.grant)
+            .principal(wiring.principal)
+            .cell_digest(wiring.cell_digest)
+            .exa_region(wiring.exa_region)
+            .firecrawl_endpoint(wiring.firecrawl_endpoint)
+            .accounting(wiring.accounting);
+        if let Some(exa_endpoint) = wiring.exa_endpoint {
+            builder = builder.exa_endpoint(exa_endpoint);
+        }
+        if let Some(version) = wiring.policy_version {
+            builder = builder.policy_version(version);
+        }
+        if let Some(limits) = wiring.limits {
+            builder = builder.limits(limits);
+        }
+        Ok(builder)
     }
 }
 
@@ -728,10 +882,12 @@ struct Sealed {
     notifier: Arc<dyn NotificationSink>,
     egress: Arc<dyn EgressVerifier>,
     proof: EgressProof,
+    verified_cell: VerifiedEgressCell,
     grant: WebGrant,
     principal: Principal,
     cell_digest: ContentHash,
     exa_region: SearchRegion,
+    exa_endpoint: Option<String>,
     firecrawl_endpoint: String,
     policy_version: u64,
     limits: WebToolsLimits,

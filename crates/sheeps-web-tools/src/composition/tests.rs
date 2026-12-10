@@ -77,6 +77,31 @@ impl EgressVerifier for TestVerifier {
 
 fn full_builder(dir: &Path) -> CompositionBuilder {
     let grant = WebGrant::empty().allow_origin("https://example.com");
+    let principal = execution_principal(grant.clone());
+    let allowlist = OriginAllowlist::from_grant(&grant).unwrap();
+    let execution = execution_binding_digest(&principal);
+    let proof = EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
+        .unwrap()
+        .with_binding(allowlist.digest(), execution);
+    let netns_dir = dir.join("netns");
+    std::fs::create_dir_all(&netns_dir).unwrap();
+    #[cfg(unix)]
+    {
+        let link = netns_dir.join("web-cell");
+        if !link.exists() {
+            std::os::unix::fs::symlink("/proc/self/ns/net", link).unwrap();
+        }
+    }
+    let verified = VerifiedEgressCell::verify_with_netns_root(
+        proof.clone(),
+        allowlist,
+        cell(),
+        execution,
+        "http://127.0.0.1:3002",
+        Some("off"),
+        &netns_dir,
+    )
+    .unwrap();
     CompositionBuilder::new()
         .clock(Arc::new(SystemClock))
         .secrets(secrets())
@@ -86,15 +111,10 @@ fn full_builder(dir: &Path) -> CompositionBuilder {
         .resolver(Arc::new(SystemResolver))
         .notifier(Arc::new(TestNotifier))
         .egress_verifier(Arc::new(TestVerifier))
-        .egress_proof({
-            let principal = execution_principal(grant.clone());
-            let allowlist = OriginAllowlist::from_grant(&grant).unwrap();
-            EgressProof::new("web-cell", "http://127.0.0.1:3128", cell())
-                .unwrap()
-                .with_binding(allowlist.digest(), execution_binding_digest(&principal))
-        })
-        .grant(grant.clone())
-        .principal(execution_principal(grant))
+        .egress_proof(proof)
+        .verified_egress_cell(verified)
+        .grant(grant)
+        .principal(principal)
         .cell_digest(cell())
         .exa_region(SearchRegion::Us)
         .firecrawl_endpoint("http://127.0.0.1:3002")
@@ -350,6 +370,12 @@ fn each_missing_dependency_and_volatile_store_fails_closed() {
         WebToolsComposition::new(b).unwrap_err(),
         ToolError::InvalidRequest("composition.accounting")
     );
+    let mut b = full_builder(dir);
+    b.verified_cell = None;
+    assert_eq!(
+        WebToolsComposition::new(b).unwrap_err(),
+        ToolError::EgressCellUnverified
+    );
 }
 
 #[test]
@@ -483,13 +509,25 @@ async fn divergent_taint_or_search_grant_is_rejected_before_dispatch() {
         .unwrap()
         .with_binding(allowlist.digest(), execution_binding_digest(&principal));
     let provider = mock_redirect_provider().await;
+    let builder = full_builder(directory.path());
+    let verified = VerifiedEgressCell::verify_with_netns_root(
+        proof.clone(),
+        allowlist,
+        cell(),
+        execution_binding_digest(&principal),
+        provider.uri(),
+        Some("off"),
+        directory.path().join("netns"),
+    )
+    .unwrap();
     let mut composition = WebToolsComposition::new(
-        full_builder(directory.path())
+        builder
             .grant(grant.clone())
             .principal(principal.clone())
             .resolver(Arc::new(SpyResolver(Arc::clone(&spies))))
             .egress_verifier(Arc::new(ObservedProxyVerifier(Arc::clone(&spies))))
             .egress_proof(proof)
+            .verified_egress_cell(verified)
             .firecrawl_endpoint(provider.uri()),
     )
     .unwrap();
@@ -573,11 +611,22 @@ async fn reduced_principal_grant_is_rejected_before_redirect_dispatch() {
     let builder = full_builder(directory.path())
         .grant(broad.clone())
         .principal(principal.clone())
-        .egress_proof(proof);
+        .egress_proof(proof.clone());
+    let verified = VerifiedEgressCell::verify_with_netns_root(
+        proof,
+        allowlist,
+        cell(),
+        execution_binding_digest(&principal),
+        provider.uri(),
+        Some("off"),
+        directory.path().join("netns"),
+    )
+    .unwrap();
     let mut composition = WebToolsComposition::new(
         builder
             .resolver(Arc::new(SpyResolver(Arc::clone(&spies))))
             .egress_verifier(Arc::new(ObservedProxyVerifier(Arc::clone(&spies))))
+            .verified_egress_cell(verified)
             .firecrawl_endpoint(provider.uri()),
     )
     .unwrap();
@@ -646,13 +695,25 @@ async fn live_broad_proxy_with_narrow_proof_fails_before_provider_dispatch() {
             execution_binding_digest(&principal),
         );
     let provider = mock_redirect_provider().await;
+    let builder = full_builder(directory.path());
+    let verified = VerifiedEgressCell::verify_with_netns_root(
+        proof.clone(),
+        narrow_allowlist.clone(),
+        cell(),
+        execution_binding_digest(&principal),
+        provider.uri(),
+        Some("off"),
+        directory.path().join("netns"),
+    )
+    .unwrap();
     let mut composition = WebToolsComposition::new(
-        full_builder(directory.path())
+        builder
             .grant(narrow)
             .principal(principal.clone())
             .resolver(Arc::new(SpyResolver(Arc::clone(&spies))))
             .egress_verifier(Arc::new(ObservedProxyVerifier(Arc::clone(&spies))))
             .egress_proof(proof)
+            .verified_egress_cell(verified)
             .firecrawl_endpoint(provider.uri()),
     )
     .unwrap();
