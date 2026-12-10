@@ -6,14 +6,22 @@ mod controls;
 mod coordinator;
 mod enrollment;
 mod error;
+mod fallback;
 mod identity;
 mod probe;
 mod render;
+mod runs;
 mod runtime;
 
 pub use cli::{AccountAction, AccountsCommand, PoolAction, PoolsCommand, WaitAction};
 pub(crate) use codex::{PinnedExecutable, pin_executable_resolved};
+pub use coordinator::{CoordinatorHandle, coordinator_tick_with_context};
 pub use error::AccountCliError;
+pub use fallback::{
+    M5RouteResult, PortableResumeContext, ResumePlan, map_tier_from_brain_config,
+    prepare_cross_account_resume, route_with_fallback_on_exhaustion,
+};
+pub use runs::{cancel_run, inspect_run, pause_run, resume_run};
 
 use std::io::IsTerminal;
 use std::time::Duration;

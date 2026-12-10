@@ -1,4 +1,7 @@
 use std::io::IsTerminal;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::json;
@@ -12,6 +15,70 @@ use super::AccountCliError;
 use super::probe::probe_account;
 use super::render::emit;
 use super::runtime::{CoordinatorLock, actor, engine_root, now_ms};
+
+/// Embeddable background handle for the accounts coordinator (TUI & `sheeps serve` startup).
+pub struct CoordinatorHandle {
+    stop_flag: Arc<AtomicBool>,
+    join_handle: Option<JoinHandle<()>>,
+}
+
+impl CoordinatorHandle {
+    /// Starts the background coordinator loop with the default [`AppContext`].
+    pub fn start(interval_ms: u64) -> Result<Self, AccountCliError> {
+        Self::start_with_context(AppContext::default(), interval_ms)
+    }
+
+    /// Starts the background coordinator loop with an explicit [`AppContext`].
+    pub fn start_with_context(
+        context: AppContext,
+        interval_ms: u64,
+    ) -> Result<Self, AccountCliError> {
+        if interval_ms == 0 {
+            return Err(AccountCliError::new(2, "interval_ms must be positive"));
+        }
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop_flag);
+        let join_handle = thread::Builder::new()
+            .name("sheeps-accounts-coordinator".to_string())
+            .spawn(move || {
+                while !worker_stop.load(Ordering::Relaxed) {
+                    let _ = coordinator_tick_with_context(&context);
+                    thread::sleep(Duration::from_millis(interval_ms));
+                }
+            })
+            .map_err(|err| {
+                AccountCliError::new(3, format!("failed to spawn accounts coordinator: {err}"))
+            })?;
+        Ok(Self {
+            stop_flag,
+            join_handle: Some(join_handle),
+        })
+    }
+
+    /// Returns `true` if the background coordinator has not been stopped.
+    pub fn is_running(&self) -> bool {
+        !self.stop_flag.load(Ordering::Relaxed)
+    }
+
+    /// Signals the background coordinator to stop and waits for it to exit.
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    /// Signals the background coordinator to stop and joins its thread if still running.
+    pub fn shutdown(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CoordinatorHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
 
 pub(super) fn run_coordinator(
     once: bool,
@@ -38,10 +105,14 @@ pub(super) fn run_coordinator(
 }
 
 fn coordinator_tick() -> Result<usize, AccountCliError> {
+    coordinator_tick_with_context(&AppContext::default())
+}
+
+/// Runs a single coordinator tick against the provided [`AppContext`].
+pub fn coordinator_tick_with_context(context: &AppContext) -> Result<usize, AccountCliError> {
     let config_auto_continue =
         config_store::auto_continue_enabled(config_store::config_file().as_deref())
             .map_err(|error| AccountCliError::new(3, error))?;
-    let context = AppContext::default();
     let due = context.open_store()?.due_wait_tickets(now_ms(), 16)?;
     let mut processed = 0;
     for ticket in due {
