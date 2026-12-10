@@ -5,6 +5,7 @@ pub(crate) const TERMINAL_RUN: &str = "terminal.run";
 pub(crate) const TERMINAL_GET: &str = "terminal.get";
 pub(crate) const TERMINAL_LIST: &str = "terminal.list";
 pub(crate) const TERMINAL_SEND: &str = "terminal.send";
+pub(crate) const TERMINAL_RESIZE: &str = "terminal.resize";
 pub(crate) const TERMINAL_READ: &str = "terminal.read";
 pub(crate) const TERMINAL_WAIT: &str = "terminal.wait";
 pub(crate) const TERMINAL_LABEL: &str = "terminal.label";

@@ -221,6 +221,36 @@ impl EventSubscription {
         }
     }
 
+    /// Non-blocking receive of the next queued update or stream signal.
+    pub fn try_recv(&mut self) -> Result<EventUpdate, tokio::sync::mpsc::error::TryRecvError> {
+        if let Ok(event) = self.events.try_recv() {
+            return Ok(event);
+        }
+        match self.signals.try_recv() {
+            Ok(StreamSignal::Lagged { skipped }) => Ok(EventUpdate::Lagged { skipped }),
+            Ok(StreamSignal::ReconcileRequired { reason }) => {
+                Ok(EventUpdate::ReconcileRequired { reason })
+            }
+            Ok(StreamSignal::Disconnected { error }) => Ok(EventUpdate::Disconnected { error }),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Creates a subscription backed by in-memory channels for testing.
+    pub fn in_memory(capacity: usize) -> (tokio::sync::mpsc::Sender<EventUpdate>, Self) {
+        let (events_tx, events) = tokio::sync::mpsc::channel(capacity.max(1));
+        let (_signals_tx, signals) = tokio::sync::mpsc::unbounded_channel();
+        let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        (
+            events_tx,
+            Self {
+                events,
+                signals,
+                shutdown: shutdown_tx,
+            },
+        )
+    }
+
     /// Stops the subscriber and closes only the `hc connect` connections.
     pub fn close(&self) {
         let _ = self.shutdown.send(true);

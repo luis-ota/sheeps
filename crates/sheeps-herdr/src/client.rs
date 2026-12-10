@@ -29,8 +29,8 @@ use crate::model::{
 use crate::rpc::wire;
 use crate::rpc::{
     EVENTS_SUBSCRIBE, HELLO, MACHINE_LIST, RpcConnection, TERMINAL_GET, TERMINAL_INTERRUPT,
-    TERMINAL_KEEP, TERMINAL_KILL, TERMINAL_LABEL, TERMINAL_LIST, TERMINAL_READ, TERMINAL_RUN,
-    TERMINAL_SEND, TERMINAL_WAIT,
+    TERMINAL_KEEP, TERMINAL_KILL, TERMINAL_LABEL, TERMINAL_LIST, TERMINAL_READ, TERMINAL_RESIZE,
+    TERMINAL_RUN, TERMINAL_SEND, TERMINAL_WAIT,
 };
 use crate::transport::Transport;
 use crate::transport::stdio::StdioTransport;
@@ -584,6 +584,67 @@ impl crate::HerdrPort for HerdrClient {
             status: result.status,
             started: result.started,
         })
+    }
+
+    async fn send_raw(&self, terminal: &TerminalRef, bytes: &[u8]) -> Result<(), HerdrError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| HerdrError::InvalidParams("send_raw requires valid UTF-8 bytes".into()))?;
+        let lock = self.terminal_lock(terminal).await;
+        let _guard = lock.lock().await;
+        let address = self.resolve_address(terminal).await?;
+        let params = json!({
+            "terminal": address,
+            "text": text,
+            "caller": "sheeps",
+            "wait": false,
+        });
+        match self.request(TERMINAL_SEND, params).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                let mapped = map_rpc_error(err, Some(terminal));
+                if matches!(
+                    mapped,
+                    HerdrError::UnknownTerminal(_) | HerdrError::Finished
+                ) {
+                    self.remove_terminal_lock(terminal).await;
+                }
+                Err(mapped)
+            }
+        }
+    }
+
+    async fn resize(&self, terminal: &TerminalRef, rows: u16, cols: u16) -> Result<(), HerdrError> {
+        if rows == 0 || cols == 0 {
+            return Err(HerdrError::InvalidParams(
+                "terminal rows and cols must be non-zero".into(),
+            ));
+        }
+        let lock = self.terminal_lock(terminal).await;
+        let _guard = lock.lock().await;
+        let address = self.resolve_address(terminal).await?;
+        self.current_capabilities()?
+            .require_method(TERMINAL_RESIZE)?;
+        let params = json!({
+            "terminal": address,
+            "rows": rows,
+            "cols": cols,
+        });
+        match self.request(TERMINAL_RESIZE, params).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                let mapped = map_rpc_error(err, Some(terminal));
+                if matches!(
+                    mapped,
+                    HerdrError::UnknownTerminal(_) | HerdrError::Finished
+                ) {
+                    self.remove_terminal_lock(terminal).await;
+                }
+                Err(mapped)
+            }
+        }
     }
 
     async fn read(&self, request: ReadRequest) -> Result<TerminalRead, HerdrError> {
