@@ -32,6 +32,7 @@ impl FakeTab {
             url: self.url.clone(),
             title: self.title.clone(),
             challenge,
+            profile_dir: None,
         }
     }
 }
@@ -259,10 +260,13 @@ impl BrowseAdapter for FakeBrowse {
                     id: id.clone(),
                     kind: "chromium".into(),
                     connected: *connected,
+                    profile_dir: None,
+                    pid: None,
                 })
                 .collect(),
             extension_protocol: Some("1".into()),
             next_step: None,
+            profile_dir: None,
         })
     }
 
@@ -618,6 +622,7 @@ mod tests {
             group: "run".into(),
             allowed_origins: vec!["https://example.com".into()],
             browser_id: "fake-chrome".into(),
+            profile_dir: PathBuf::new(),
         })
         .unwrap()
     }
@@ -653,6 +658,7 @@ mod tests {
                 group: "run".into(),
                 allowed_origins: vec!["https://example.com".into()],
                 browser_id: "fake-chrome".into(),
+                profile_dir: PathBuf::new(),
             })
             .unwrap();
         assert_eq!(

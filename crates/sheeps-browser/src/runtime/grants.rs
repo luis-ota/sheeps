@@ -98,6 +98,11 @@ impl StoreGrantRepository {
         Self { store }
     }
 
+    /// Borrow the underlying canonical store handle.
+    pub fn store(&self) -> &Arc<Mutex<Store>> {
+        &self.store
+    }
+
     fn key(bot: BotId, run: RunId, profile: &ProfileId) -> String {
         format!(
             "browser.grant.{}.{}.{}",

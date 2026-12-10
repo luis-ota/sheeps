@@ -42,7 +42,8 @@ use crate::error::{BrowserError, BrowserResult};
 use crate::limits::{BrowserLimits, QuotaLedger};
 use crate::origin::{AddressResolver, OriginPolicy, PageUrl, SystemResolver};
 use crate::profile::{
-    DataClass, ProfileBinding, ProfileFiles, ProfileId, ProfileRegistry, open_ephemeral,
+    DataClass, MemoryProfileAuthStore, ProfileAuthStore, ProfileBinding, ProfileFiles, ProfileId,
+    ProfileRegistry, open_ephemeral,
 };
 use crate::protocol::*;
 use crate::session::{BrowserSession, HandleGenerator, SessionRegistry, TabHandle};
@@ -145,6 +146,8 @@ pub struct BrowserGateway {
     /// The mark is per profile, not per tab: every tab opened later in the
     /// same profile inherits it until the profile itself is gone.
     authenticated_profiles: BTreeSet<ProfileId>,
+    /// Durable persistence port for `authenticated_profiles`.
+    auth_store: Box<dyn ProfileAuthStore>,
     /// Runs whose next URL came from authenticated content. A tainted URL is
     /// refused before any gate, DNS lookup, or adapter call.
     tainted_runs: BTreeSet<(BotId, RunId)>,
@@ -197,6 +200,7 @@ impl BrowserGateway {
             handoffs: BTreeMap::new(),
             dns_cache: BTreeMap::new(),
             authenticated_profiles: BTreeSet::new(),
+            auth_store: Box::new(MemoryProfileAuthStore::default()),
             tainted_runs: BTreeSet::new(),
             open_sequence: 0,
             call_sequence: 0,
@@ -244,6 +248,17 @@ impl BrowserGateway {
     pub fn with_step_up_verifier(mut self, verifier: Box<dyn StepUpVerifier>) -> Self {
         self.step_up = Some(verifier);
         self
+    }
+
+    /// Inject a durable profile authentication store and load any persisted
+    /// authenticated profile marks across restarts.
+    pub fn with_profile_auth_store(
+        mut self,
+        store: Box<dyn ProfileAuthStore>,
+    ) -> BrowserResult<Self> {
+        self.authenticated_profiles = store.load_authenticated()?;
+        self.auth_store = store;
+        Ok(self)
     }
 
     /// Gateway clock for the session-grant boundary.
@@ -368,12 +383,6 @@ impl BrowserGateway {
         let tool = request.tool();
         if !principal.grant.allows_tool(tool) {
             return Err(BrowserError::UnknownTool);
-        }
-        if matches!(
-            tool,
-            BrowserTool::CaptureNetwork | BrowserTool::CaptureConsole | BrowserTool::Record
-        ) {
-            return Err(BrowserError::Unavailable("capture_disabled"));
         }
         // A URL that came from an authenticated read is tainted. It is never
         // a grant, an origin approval, or a new public navigation, whatever
@@ -633,9 +642,12 @@ impl BrowserGateway {
                 let (session, binding) = auth.tab()?;
                 self.require_live_if_gated(session, auth.class, now)?;
                 let extension = shot.format.extension();
-                let path =
-                    self.artifacts
-                        .stage_path(principal.run_id, &shot.artifact_id, extension)?;
+                let path = self.artifacts.stage_path(
+                    principal.bot_id,
+                    principal.run_id,
+                    &shot.artifact_id,
+                    extension,
+                )?;
                 let taken = match self.adapter.screenshot(
                     session.browse_tab,
                     &path,
@@ -647,6 +659,7 @@ impl BrowserGateway {
                         // The adapter may have written a partial file before
                         // failing; never leave it behind.
                         let _ = self.artifacts.discard_staged(
+                            principal.bot_id,
                             principal.run_id,
                             &shot.artifact_id,
                             extension,
@@ -659,6 +672,7 @@ impl BrowserGateway {
                 // the run stay intact.
                 if taken.path != path {
                     let _ = self.artifacts.discard_staged(
+                        principal.bot_id,
                         principal.run_id,
                         &shot.artifact_id,
                         extension,
@@ -667,6 +681,7 @@ impl BrowserGateway {
                 }
                 if let Err(error) = self.apply_url(session, &taken.page, now) {
                     let _ = self.artifacts.discard_staged(
+                        principal.bot_id,
                         principal.run_id,
                         &shot.artifact_id,
                         extension,
@@ -677,6 +692,7 @@ impl BrowserGateway {
                     Ok(observed) => observed,
                     Err(error) => {
                         let _ = self.artifacts.discard_staged(
+                            principal.bot_id,
                             principal.run_id,
                             &shot.artifact_id,
                             extension,
@@ -686,6 +702,7 @@ impl BrowserGateway {
                 };
                 let class = self.effective_data_class(session, binding);
                 let mut receipt = match self.artifacts.commit(
+                    principal.bot_id,
                     principal.run_id,
                     &shot.artifact_id,
                     &path,
@@ -695,6 +712,7 @@ impl BrowserGateway {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         let _ = self.artifacts.discard_staged(
+                            principal.bot_id,
                             principal.run_id,
                             &shot.artifact_id,
                             extension,
@@ -793,9 +811,11 @@ impl BrowserGateway {
             BrowserRequest::Upload(upload) => {
                 // Read only the persisted metadata before any human decision;
                 // the bytes are not opened, copied, or sealed yet.
-                let metadata = self
-                    .artifacts
-                    .inspect(principal.run_id, &upload.artifact_id)?;
+                let metadata = self.artifacts.inspect(
+                    principal.bot_id,
+                    principal.run_id,
+                    &upload.artifact_id,
+                )?;
                 if metadata.classification > principal.grant.upload_clearance {
                     return Err(BrowserError::DataClearance);
                 }
@@ -819,6 +839,7 @@ impl BrowserGateway {
                 // Seal only after authorization, then verify the sealed bytes
                 // are still the ones the human approved.
                 let sealed = self.artifacts.seal_upload(
+                    principal.bot_id,
                     principal.run_id,
                     &upload.artifact_id,
                     self.limits.max_upload_bytes,
@@ -867,6 +888,12 @@ impl BrowserGateway {
                     )
                     .map_err(|error| self.tab_error(session.handle(), error))?;
                 let observed = self.observe(session, now)?;
+                crate::capture::validate_capture_egress(
+                    &taken.text,
+                    &self.origin_policy,
+                    &principal.grant,
+                )
+                .map_err(|error| self.tab_error(session.handle(), error))?;
                 Ok(ToolOutcome::Capture(capture_outcome(
                     taken,
                     session_origin(session)?,
@@ -897,15 +924,19 @@ impl BrowserGateway {
                 let (session, _) = auth.tab()?;
                 let expected = session.page_digest().ok_or(BrowserError::Conflict)?;
                 let observed_before = self.require_live(session, expected, now)?;
-                let path =
-                    self.artifacts
-                        .stage_path(principal.run_id, &record.artifact_id, "webm")?;
+                let path = self.artifacts.stage_path(
+                    principal.bot_id,
+                    principal.run_id,
+                    &record.artifact_id,
+                    "webm",
+                )?;
                 if let Err(error) =
                     self.adapter
                         .record(session.browse_tab, &path, record.duration_ms)
                 {
                     // A failed recording may still have created a partial file.
                     let _ = self.artifacts.discard_staged(
+                        principal.bot_id,
                         principal.run_id,
                         &record.artifact_id,
                         "webm",
@@ -915,6 +946,7 @@ impl BrowserGateway {
                 // A recording can contain an authenticated session, so it is
                 // always stored as the most restricted class.
                 let mut receipt = match self.artifacts.commit(
+                    principal.bot_id,
                     principal.run_id,
                     &record.artifact_id,
                     &path,
@@ -924,6 +956,7 @@ impl BrowserGateway {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         let _ = self.artifacts.discard_staged(
+                            principal.bot_id,
                             principal.run_id,
                             &record.artifact_id,
                             "webm",
@@ -1112,12 +1145,6 @@ impl ToolGateway for BrowserGateway {
             .unwrap_or(DataClass::Public);
         let mut catalog = Vec::new();
         for tool in &principal.grant.tools {
-            if matches!(
-                tool,
-                BrowserTool::CaptureNetwork | BrowserTool::CaptureConsole | BrowserTool::Record
-            ) {
-                continue;
-            }
             let class = tool.class_for(data_class);
             if !class.fits(principal.grant.max_class) {
                 continue;

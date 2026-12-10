@@ -7,11 +7,13 @@
 //! Gap (see `GAPS.md`): the directory is created and erased here, but Browse
 //! never receives it, so browser-level profile isolation is not enforced yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use sheeps_core::ids::{BotId, RunId};
+use sheeps_store::{SetSetting, Store};
 
 use crate::error::{BrowserError, BrowserResult};
 
@@ -454,6 +456,122 @@ fn restrict_directory(path: &Path) -> BrowserResult<()> {
 #[cfg(not(unix))]
 fn restrict_directory(_path: &Path) -> BrowserResult<()> {
     Ok(())
+}
+
+/// Durable persistence port for profile authentication state.
+///
+/// Tracks which profiles have been authenticated via human handoff so that
+/// persistent profiles (`ProfileKind::Bot`, `WorkspacePublic`) remain
+/// authenticated across process restarts.
+pub trait ProfileAuthStore: Send {
+    /// Load all authenticated profile ids from durable storage.
+    fn load_authenticated(&self) -> BrowserResult<BTreeSet<ProfileId>>;
+
+    /// Record a profile as authenticated.
+    fn mark_authenticated(&mut self, profile: &ProfileId) -> BrowserResult<()>;
+
+    /// Remove a profile's authenticated mark.
+    fn clear_authenticated(&mut self, profile: &ProfileId) -> BrowserResult<()>;
+}
+
+/// In-memory `ProfileAuthStore` for tests and non-persistent gateways.
+#[derive(Debug, Default, Clone)]
+pub struct MemoryProfileAuthStore {
+    authenticated: BTreeSet<ProfileId>,
+}
+
+impl ProfileAuthStore for MemoryProfileAuthStore {
+    fn load_authenticated(&self) -> BrowserResult<BTreeSet<ProfileId>> {
+        Ok(self.authenticated.clone())
+    }
+
+    fn mark_authenticated(&mut self, profile: &ProfileId) -> BrowserResult<()> {
+        self.authenticated.insert(profile.clone());
+        Ok(())
+    }
+
+    fn clear_authenticated(&mut self, profile: &ProfileId) -> BrowserResult<()> {
+        self.authenticated.remove(profile);
+        Ok(())
+    }
+}
+
+/// Durable `ProfileAuthStore` backed by the canonical `sheeps_store::Store`.
+pub struct StoreProfileAuthStore {
+    store: Arc<Mutex<Store>>,
+}
+
+impl StoreProfileAuthStore {
+    const SETTINGS_KEY: &'static str = "browser.auth.profiles";
+
+    /// Wrap the coordinator's canonical store.
+    pub fn new(store: Arc<Mutex<Store>>) -> Self {
+        Self { store }
+    }
+
+    fn read_set(store: &Store) -> BrowserResult<BTreeSet<ProfileId>> {
+        let Some(record) = store
+            .get_setting(Self::SETTINGS_KEY)
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?
+        else {
+            return Ok(BTreeSet::new());
+        };
+        let raw: Vec<String> = serde_json::from_value(record.value)
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?;
+        let mut set = BTreeSet::new();
+        for id in raw {
+            set.insert(ProfileId::parse(&id)?);
+        }
+        Ok(set)
+    }
+
+    fn write_set(store: &mut Store, set: &BTreeSet<ProfileId>) -> BrowserResult<()> {
+        let raw: Vec<&str> = set.iter().map(ProfileId::as_str).collect();
+        let value = serde_json::to_value(raw)
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?;
+        store
+            .set_setting(SetSetting {
+                key: Self::SETTINGS_KEY.to_owned(),
+                value,
+                updated_at_ms: 0,
+            })
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?;
+        Ok(())
+    }
+}
+
+impl ProfileAuthStore for StoreProfileAuthStore {
+    fn load_authenticated(&self) -> BrowserResult<BTreeSet<ProfileId>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?;
+        Self::read_set(&store)
+    }
+
+    fn mark_authenticated(&mut self, profile: &ProfileId) -> BrowserResult<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?;
+        let mut set = Self::read_set(&store)?;
+        if set.insert(profile.clone()) {
+            Self::write_set(&mut store, &set)?;
+        }
+        Ok(())
+    }
+
+    fn clear_authenticated(&mut self, profile: &ProfileId) -> BrowserResult<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| BrowserError::Unavailable("profile_auth_store"))?;
+        let mut set = Self::read_set(&store)?;
+        if set.remove(profile) {
+            Self::write_set(&mut store, &set)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

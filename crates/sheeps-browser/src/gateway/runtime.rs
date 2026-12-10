@@ -101,7 +101,7 @@ impl BrowserGateway {
         self.approvals.forget_run(bot, run);
         self.idempotency
             .retain(|(entry_bot, entry_run, _), _| !(*entry_bot == bot && *entry_run == run));
-        let _ = self.artifacts.discard_run(run);
+        let _ = self.artifacts.discard_run(bot, run);
         // Only refuse profile cleanup when the profile exists and belongs to a
         // different bot. A missing profile needs no guard; skipping cleanup in
         // that case left approvals and idempotency entries alive.
@@ -120,6 +120,7 @@ impl BrowserGateway {
         // The run's ephemeral browser profile is gone, so its authentication
         // mark cannot apply to anything else.
         self.authenticated_profiles.remove(&profile);
+        let _ = self.auth_store.clear_authenticated(&profile);
         let profile_erased = match &self.profile_files {
             Some(files) => close_ephemeral(files, &mut self.profiles, &profile).is_ok(),
             None => match self.profiles.get(&profile) {
@@ -175,12 +176,17 @@ impl BrowserGateway {
             .resolved
             .as_deref()
             .ok_or(BrowserError::Internal("open_resolution"))?;
+        let profile_dir = match &self.profile_files {
+            Some(files) => files.create(binding.id())?,
+            None => std::path::PathBuf::new(),
+        };
         let opened = match self.adapter.open(&AdapterOpen {
             url: page.as_str().to_owned(),
             read_only: request.read_only || binding.read_only(),
             group: group.clone(),
             allowed_origins: vec![origin.to_string()],
             browser_id: browser_id.clone(),
+            profile_dir,
         }) {
             Ok(opened) => opened,
             Err(error) => {
@@ -379,10 +385,10 @@ impl BrowserGateway {
                 // The operator just logged in. Authentication belongs to the
                 // profile, not this one tab: every tab opened later in the same
                 // browser profile inherits it and is treated as `Restricted`.
-                self.authenticated_profiles
-                    .insert(session.profile_id().clone());
-                self.sessions
-                    .mark_profile_authenticated(session.profile_id(), now);
+                let profile_id = session.profile_id().clone();
+                self.auth_store.mark_authenticated(&profile_id)?;
+                self.authenticated_profiles.insert(profile_id.clone());
+                self.sessions.mark_profile_authenticated(&profile_id, now);
                 match self.observe(session, now) {
                     Ok(observed) => Ok(ToolOutcome::Handoff(HandoffReport {
                         state: HandoffState::Continued,

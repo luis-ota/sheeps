@@ -169,13 +169,14 @@ fn a_rejected_screenshot_discards_only_its_staging_file() {
     let staging = fixture
         .root
         .join("staging")
+        .join(fixture.principal.bot_id.to_string())
         .join(fixture.principal.run_id.to_string())
         .join("shot-x.png");
     assert!(!staging.exists());
 }
 
 #[test]
-fn recording_is_unavailable_without_local_capture_sanitization() {
+fn recording_requires_approval_and_stores_as_restricted() {
     let mut fixture = fixture();
     let handle = fixture.handle.clone();
     let request = || {
@@ -186,8 +187,22 @@ fn recording_is_unavailable_without_local_capture_sanitization() {
             meta: RequestMeta::new(),
         })
     };
-    assert_eq!(
-        fixture.gateway.invoke(&fixture.principal, request()),
-        Err(BrowserError::Unavailable("capture_disabled"))
-    );
+    let gate = fixture
+        .gateway
+        .invoke(&fixture.principal, request())
+        .unwrap();
+    let ToolOutcome::NeedsApproval(approval) = gate else {
+        panic!("expected approval");
+    };
+    let proof = approve(&mut fixture, &approval, false);
+    let outcome = fixture
+        .gateway
+        .invoke(&fixture.principal, with_proof(request(), proof))
+        .unwrap();
+    let ToolOutcome::Recording(receipt) = outcome else {
+        panic!("expected recording receipt");
+    };
+    assert_eq!(receipt.classification, DataClass::Restricted);
+    assert!(receipt.page_digest_before.is_some());
+    assert!(receipt.page_digest.is_some());
 }

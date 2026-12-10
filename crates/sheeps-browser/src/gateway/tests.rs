@@ -471,16 +471,18 @@ fn read_request(fixture: &Fixture) -> BrowserRequest {
 
 fn commit_artifact(fixture: &Fixture, id: &str, bytes: &[u8], class: DataClass) {
     let mut store = LocalArtifacts::new(fixture.root.clone());
+    let bot = fixture.principal.bot_id;
     let run = fixture.principal.run_id;
-    let path = store.stage_path(run, id, "png").unwrap();
+    let path = store.stage_path(bot, run, id, "png").unwrap();
     fs::write(&path, bytes).unwrap();
-    store.commit(run, id, &path, 1_024, class).unwrap();
+    store.commit(bot, run, id, &path, 1_024, class).unwrap();
 }
 
 fn stored_content(fixture: &Fixture, id: &str) -> std::path::PathBuf {
     fixture
         .root
         .join("store")
+        .join(fixture.principal.bot_id.to_string())
         .join(fixture.principal.run_id.to_string())
         .join(id)
         .join("content")

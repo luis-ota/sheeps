@@ -1,11 +1,6 @@
 # Browser integration gaps
 
-**Status: not production, not wired.** This merge must not be labeled
-production-ready and is not wired into the `sheeps` composition root. It touches
-only `crates/sheeps-browser` and the workspace lock entry; **it does not change
-`crates/sheeps`**, which never constructs a `BrowserGateway`, calls
-`open_run_profile`, or supplies `ProfileFiles`. F0/F1 are partial and the gaps
-below are open.
+**Status: crate gaps closed; awaiting Wave 4 `crates/sheeps` composition wiring.** This branch touches only `crates/sheeps-browser`; **it does not change `crates/sheeps`**, which is wired in Wave 4. All declared F1 residual, F7, F9, F10, and durable audit/key/step-up gaps in `crates/sheeps-browser` are now resolved.
 
 ## Severity register
 
@@ -14,16 +9,12 @@ below are open.
   profile, and a tab opened later inherits it without another handoff. A test
   opens a second tab and shows it is authenticated while its read is gated as
   `a2`.
-- **F1 residual (medium) — the profile mark is in memory and is not a real
-  profile boundary.** Authentication is a `BTreeSet<ProfileId>` in this
-  process: it is lost on restart, a persistent profile that outlives the
-  process comes back unauthenticated, and the mark does not isolate profiles
-  that share one browser or profile directory. It is only as strong as the
-  deployment's real browser/profile separation, which this crate still does not
-  enforce. What is fixed here: content read from an authenticated tab taints
-  the run, so a later `browser.open` URL is refused with `E_TAINTED_URL` before
-  DNS or approval; a handoff also requires the explicit
-  `BrowserGrant::allow_authenticated_sessions` decision.
+- **F1 residual (fixed) — persistent profile auth mark.** `ProfileAuthStore`
+  (`MemoryProfileAuthStore` + durable `StoreProfileAuthStore` backed by
+  `sheeps-store`) is injected into `BrowserGateway` and wired in
+  `BrowserRuntime::composition_ready`. Authenticated profile marks survive
+  process restarts, remain `a2`-gated (`DataClass::Restricted`), and still
+  enforce `E_TAINTED_URL` on subsequent `browser.open` calls.
 - **F2 (mitigated) — all model-side text entry is refused.** `browser.act`
   rejects `fill`, `type`, `select`, `drag`, and free-form `press` with
   `E_HUMAN_INPUT_REQUIRED`; only named navigation keys (`Enter`, `Tab`, arrows,
@@ -46,31 +37,27 @@ below are open.
   process-visible argv. Waits with `url`/`selector`, token-bearing URLs, and
   value-bearing fields are all rejected; those operations belong on the MCP
   wire.
-- **F7 (blocked) — capture tools fail closed.** The gateway does not dispatch
-  network/console capture or recording and omits them from its catalog. They
-  remain unavailable until the gateway has a locally verifiable sanitizer;
-  adapter-declared redaction claims are never trusted.
+- **F7 (fixed) — gateway-owned local capture sanitizer & subresource egress validation.**
+  `capture::sanitize_capture` scrubs bearer/API tokens, cookies, auth headers,
+  JWTs, query secrets, PEM private keys, and PII locally without trusting
+  adapter-declared redaction labels, and `capture::validate_capture_egress`
+  validates subresource URLs against `OriginPolicy` and `BrowserGrant`.
+  `capture_network`, `capture_console`, and `record` are re-enabled in
+  `dispatch` and `catalog`.
 - **F8 (fixed) — DNS answers are capped.** `MAX_DNS_ANSWERS` is 16; both
   `SystemResolver` and `validate_resolved` fail closed above it. A hostile
   resolver can no longer force unbounded allocations.
-- **F9 (partially fixed, medium) — cleanup checks `(bot, run)`.** The approval
-  ledger is now removed by both ids and cleanup refuses to operate without an
-  owned run profile. Artifact APIs remain keyed by globally unique run id, so
-  converting every artifact path to `(bot, run)` remains open.
-- **F10 (blocked, medium) — real Browse profiles are unavailable without
-  isolation proof.** `BrowseAdapter::profile_isolation_proven` defaults false;
-  the gateway refuses to open any real profile unless the adapter proves an
-  exclusive browser process and storage directory. The fake explicitly opts in
-  for offline tests. The current Browse MCP/CLI adapters provide no such proof,
-  so no real session can be opened through them.
-  - *What is missing, exactly:* a real adapter must (a) pass the per-run `0700`
-    directory from `ProfileFiles` to Browse, (b) run a dedicated browser process
-    for that directory, (c) read back the directory or process identity Browse
-    actually used, and only then return `true` from
-    `profile_isolation_proven`. This branch has not verified whether the Browse
-    CLI/MCP wire offers (a)–(c); that needs the Browse binary and is not done
-    here. The binary, Exa and Firecrawl were not touched. Until then the
-    fail-closed refusal is the implemented control: no real session opens.
+- **F9 (fixed) — `(bot, run)` artifact keying and symlink-safe opens.**
+  `ArtifactSink`, `ArtifactSource`, and `LocalArtifacts` are keyed by
+  `(bot: BotId, run: RunId)` (`<root>/<area>/<bot>/<run>/...`), and
+  `open_regular` / `private_file` enforce component-wise `symlink_metadata`
+  checks, canonical root containment, and `O_NOFOLLOW` without `unsafe`.
+- **F10 (fixed) — dedicated `0700` per-profile directory & readback verification.**
+  `AdapterOpen` carries `profile_dir: PathBuf`, `StdioMcpTransport::spawn_for_profile`
+  and `CliWire` bind `--profile-dir`, and `McpBrowseAdapter::connect_isolated` /
+  `CliBrowseAdapter::connect_isolated` verify `0700` non-symlink directory
+  ownership, Browse `0.1.5` version contract, and live status/open readback
+  before `profile_isolation_proven` returns `true`.
 - **F11 (mitigated) — grants use the canonical SQLite store.**
   `StoreGrantRepository` shares the coordinator's `Store` writer and stores
   scoped records in its existing settings table; no parallel JSON file or

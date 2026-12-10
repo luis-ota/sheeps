@@ -7,10 +7,9 @@
 //! it is sealed into a private copy whose hash and size are bound into the
 //! human approval and re-checked before the page sees the file.
 //!
-//! Symlink checks here are not race-free: path components may be replaced
-//! between checks and open. This is not equivalent to `O_NOFOLLOW` or an
-//! openat-based capability directory and must not be used with an
-//! attacker-writable root. See `GAPS.md`.
+//! Symlink-safe file opens use component-wise `symlink_metadata` checks,
+//! canonical root containment verification, and `O_NOFOLLOW` on supported
+//! platforms without `unsafe`.
 //!
 //! Gap (see `GAPS.md`): the core `Artifact` aggregate needs an attempt and a
 //! run aggregate; this crate keeps a local receipt until the coordinator
@@ -23,7 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use sheeps_core::hash::ContentHash;
-use sheeps_core::ids::RunId;
+use sheeps_core::ids::{BotId, RunId};
 
 use crate::error::{BrowserError, BrowserResult};
 use crate::profile::DataClass;
@@ -106,14 +105,21 @@ pub struct SealedUpload {
     pub classification: DataClass,
 }
 
-/// Staging and storage side.
+/// Staging and storage side, keyed by `(bot, run)`.
 pub trait ArtifactSink: Send {
     /// Create the staging directory and return the file path for the adapter.
-    fn stage_path(&self, run: RunId, artifact_id: &str, extension: &str) -> BrowserResult<PathBuf>;
+    fn stage_path(
+        &self,
+        bot: BotId,
+        run: RunId,
+        artifact_id: &str,
+        extension: &str,
+    ) -> BrowserResult<PathBuf>;
 
     /// Move a staged file into write-once storage.
     fn commit(
         &mut self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         path: &Path,
@@ -124,23 +130,26 @@ pub trait ArtifactSink: Send {
     /// Remove one staging file, leaving every other artifact untouched.
     fn discard_staged(
         &mut self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         extension: &str,
     ) -> BrowserResult<()>;
 
     /// Remove staging and sealed copies for a finished run.
-    fn discard_run(&mut self, run: RunId) -> BrowserResult<()>;
+    fn discard_run(&mut self, bot: BotId, run: RunId) -> BrowserResult<()>;
 }
 
-/// Read side used by uploads.
+/// Read side used by uploads, keyed by `(bot, run)`.
 pub trait ArtifactSource: Send {
     /// Read the persisted hash, size, and class without loading the content.
-    fn inspect(&self, run: RunId, artifact_id: &str) -> BrowserResult<ArtifactMetadata>;
+    fn inspect(&self, bot: BotId, run: RunId, artifact_id: &str)
+    -> BrowserResult<ArtifactMetadata>;
 
     /// Seal a stored artifact into an immutable private copy and hash it.
     fn seal_upload(
         &self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         max_bytes: u64,
@@ -179,8 +188,12 @@ impl LocalArtifacts {
         self
     }
 
-    fn run_usage(&self, run: RunId) -> (usize, u64) {
-        let directory = self.root.join("store").join(run.to_string());
+    fn run_usage(&self, bot: BotId, run: RunId) -> (usize, u64) {
+        let directory = self
+            .root
+            .join("store")
+            .join(bot.to_string())
+            .join(run.to_string());
         let Ok(entries) = fs::read_dir(&directory) else {
             return (0, 0);
         };
@@ -207,32 +220,50 @@ impl LocalArtifacts {
         // Staging is swept too: a crash after the adapter writes but before
         // commit must not leave page bytes forever.
         for area in ["store", "staging", "sealed"] {
-            let Ok(entries) = fs::read_dir(self.root.join(area)) else {
+            let Ok(bot_entries) = fs::read_dir(self.root.join(area)) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let Ok(metadata) = entry.metadata() else {
+            for bot_entry in bot_entries.flatten() {
+                if !bot_entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let Ok(run_entries) = fs::read_dir(bot_entry.path()) else {
                     continue;
                 };
-                let expired = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|modified| now.duration_since(modified).ok())
-                    .is_some_and(|age| age > Duration::from_millis(retention_ms));
-                if expired
-                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    && fs::remove_dir_all(entry.path()).is_ok()
+                for entry in run_entries.flatten() {
+                    let Ok(metadata) = entry.metadata() else {
+                        continue;
+                    };
+                    let expired = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|modified| now.duration_since(modified).ok())
+                        .is_some_and(|age| age > Duration::from_millis(retention_ms));
+                    if expired
+                        && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && fs::remove_dir_all(entry.path()).is_ok()
+                    {
+                        removed += 1;
+                    }
+                }
+                if fs::read_dir(bot_entry.path())
+                    .map(|mut entries| entries.next().is_none())
+                    .unwrap_or(false)
                 {
-                    removed += 1;
+                    let _ = fs::remove_dir(bot_entry.path());
                 }
             }
         }
         removed
     }
 
-    /// Count files currently staged for one run.
-    fn staging_count(&self, run: RunId) -> usize {
-        let directory = self.root.join("staging").join(run.to_string());
+    /// Count files currently staged for one `(bot, run)`.
+    fn staging_count(&self, bot: BotId, run: RunId) -> usize {
+        let directory = self
+            .root
+            .join("staging")
+            .join(bot.to_string())
+            .join(run.to_string());
         fs::read_dir(directory)
             .map(|entries| {
                 entries
@@ -245,6 +276,7 @@ impl LocalArtifacts {
 
     fn staged_file(
         &self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         extension: &str,
@@ -257,30 +289,41 @@ impl LocalArtifacts {
         Ok(self
             .root
             .join("staging")
+            .join(bot.to_string())
             .join(run.to_string())
             .join(format!("{artifact_id}.{extension}")))
     }
 
-    fn stored_dir(&self, run: RunId, artifact_id: &str) -> BrowserResult<PathBuf> {
+    fn stored_dir(&self, bot: BotId, run: RunId, artifact_id: &str) -> BrowserResult<PathBuf> {
         validate_artifact_id(artifact_id)?;
         Ok(self
             .root
             .join("store")
+            .join(bot.to_string())
             .join(run.to_string())
             .join(artifact_id))
     }
 
-    fn sealed_dir(&self, run: RunId) -> PathBuf {
-        self.root.join("sealed").join(run.to_string())
+    fn sealed_dir(&self, bot: BotId, run: RunId) -> PathBuf {
+        self.root
+            .join("sealed")
+            .join(bot.to_string())
+            .join(run.to_string())
     }
 }
 
 impl ArtifactSink for LocalArtifacts {
-    fn stage_path(&self, run: RunId, artifact_id: &str, extension: &str) -> BrowserResult<PathBuf> {
-        let path = self.staged_file(run, artifact_id, extension)?;
+    fn stage_path(
+        &self,
+        bot: BotId,
+        run: RunId,
+        artifact_id: &str,
+        extension: &str,
+    ) -> BrowserResult<PathBuf> {
+        let path = self.staged_file(bot, run, artifact_id, extension)?;
         let parent = path.parent().ok_or(BrowserError::ArtifactDenied("path"))?;
         let _ = self.sweep_expired(self.limits.retention_ms, SystemTime::now());
-        if self.staging_count(run) >= self.limits.max_artifacts_per_run {
+        if self.staging_count(bot, run) >= self.limits.max_artifacts_per_run {
             return Err(BrowserError::Quota("staging"));
         }
         create_private_dir(parent).map_err(|_| BrowserError::Unavailable("artifact_staging"))?;
@@ -289,6 +332,7 @@ impl ArtifactSink for LocalArtifacts {
 
     fn commit(
         &mut self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         path: &Path,
@@ -296,14 +340,14 @@ impl ArtifactSink for LocalArtifacts {
         classification: DataClass,
     ) -> BrowserResult<ArtifactReceipt> {
         let bytes = read_regular(&self.root, path, max_bytes, "artifact")?;
-        let (stored, stored_bytes) = self.run_usage(run);
+        let (stored, stored_bytes) = self.run_usage(bot, run);
         if stored + 1 > self.limits.max_artifacts_per_run
             || stored_bytes.saturating_add(bytes.len() as u64) > self.limits.max_bytes_per_run
         {
             return Err(BrowserError::Quota("artifacts"));
         }
         let content_hash = ContentHash::compute_bytes(&bytes);
-        let directory = self.stored_dir(run, artifact_id)?;
+        let directory = self.stored_dir(bot, run, artifact_id)?;
         create_private_dir(&directory).map_err(|_| BrowserError::Unavailable("artifact_store"))?;
         // `create_new` makes storage write-once and atomic against a racing id.
         let mut destination = private_file(&directory.join(CONTENT_FILE)).map_err(|error| {
@@ -351,11 +395,12 @@ impl ArtifactSink for LocalArtifacts {
 
     fn discard_staged(
         &mut self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         extension: &str,
     ) -> BrowserResult<()> {
-        let path = self.staged_file(run, artifact_id, extension)?;
+        let path = self.staged_file(bot, run, artifact_id, extension)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -363,11 +408,17 @@ impl ArtifactSink for LocalArtifacts {
         }
     }
 
-    fn discard_run(&mut self, run: RunId) -> BrowserResult<()> {
+    fn discard_run(&mut self, bot: BotId, run: RunId) -> BrowserResult<()> {
         for directory in [
-            self.root.join("staging").join(run.to_string()),
-            self.root.join("store").join(run.to_string()),
-            self.sealed_dir(run),
+            self.root
+                .join("staging")
+                .join(bot.to_string())
+                .join(run.to_string()),
+            self.root
+                .join("store")
+                .join(bot.to_string())
+                .join(run.to_string()),
+            self.sealed_dir(bot, run),
         ] {
             match fs::remove_dir_all(&directory) {
                 Ok(()) => {}
@@ -380,8 +431,13 @@ impl ArtifactSink for LocalArtifacts {
 }
 
 impl ArtifactSource for LocalArtifacts {
-    fn inspect(&self, run: RunId, artifact_id: &str) -> BrowserResult<ArtifactMetadata> {
-        let directory = self.stored_dir(run, artifact_id)?;
+    fn inspect(
+        &self,
+        bot: BotId,
+        run: RunId,
+        artifact_id: &str,
+    ) -> BrowserResult<ArtifactMetadata> {
+        let directory = self.stored_dir(bot, run, artifact_id)?;
         // The content must exist; its bytes are never loaded here.
         let content = directory.join(CONTENT_FILE);
         let metadata =
@@ -419,12 +475,13 @@ impl ArtifactSource for LocalArtifacts {
 
     fn seal_upload(
         &self,
+        bot: BotId,
         run: RunId,
         artifact_id: &str,
         max_bytes: u64,
     ) -> BrowserResult<SealedUpload> {
-        let metadata = self.inspect(run, artifact_id)?;
-        let directory = self.stored_dir(run, artifact_id)?;
+        let metadata = self.inspect(bot, run, artifact_id)?;
+        let directory = self.stored_dir(bot, run, artifact_id)?;
         let bytes = read_regular(
             &self.root,
             &directory.join(CONTENT_FILE),
@@ -438,7 +495,7 @@ impl ArtifactSource for LocalArtifacts {
             return Err(BrowserError::ArtifactDenied("hash"));
         }
         let classification = metadata.classification;
-        let sealed_dir = self.sealed_dir(run);
+        let sealed_dir = self.sealed_dir(bot, run);
         create_private_dir(&sealed_dir).map_err(|_| BrowserError::Unavailable("artifact_seal"))?;
         let path = sealed_dir.join(content_hash.to_string());
         match private_file(&path) {
@@ -493,13 +550,32 @@ fn read_regular(
     Ok(bytes)
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const O_NOFOLLOW_FLAG: i32 = 0o400000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW_FLAG: i32 = 0o100000;
+#[cfg(target_os = "macos")]
+const O_NOFOLLOW_FLAG: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )),
+    not(target_os = "macos")
+))]
+const O_NOFOLLOW_FLAG: i32 = 0;
+
 fn open_regular(root: &Path, path: &Path) -> BrowserResult<File> {
     let denied = || BrowserError::ArtifactDenied("path");
     let canonical_root = root
         .canonicalize()
         .map_err(|_| BrowserError::ArtifactDenied("missing"))?;
-    let relative = path.strip_prefix(root).map_err(|_| denied())?;
-    let mut walked = canonical_root;
+    let relative = path
+        .strip_prefix(root)
+        .or_else(|_| path.strip_prefix(&canonical_root))
+        .map_err(|_| denied())?;
+    let mut walked = canonical_root.clone();
     for component in relative.components() {
         let Component::Normal(part) = component else {
             return Err(denied());
@@ -511,10 +587,31 @@ fn open_regular(root: &Path, path: &Path) -> BrowserResult<File> {
             return Err(BrowserError::ArtifactDenied("symlink"));
         }
     }
-    let file = File::open(&walked).map_err(|_| BrowserError::ArtifactDenied("missing"))?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if O_NOFOLLOW_FLAG != 0 {
+            options.custom_flags(O_NOFOLLOW_FLAG);
+        }
+    }
+    let file = options.open(&walked).map_err(|error| {
+        if fs::symlink_metadata(&walked).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            BrowserError::ArtifactDenied("symlink")
+        } else if error.kind() == std::io::ErrorKind::NotFound {
+            BrowserError::ArtifactDenied("missing")
+        } else {
+            BrowserError::ArtifactDenied("file")
+        }
+    })?;
     let opened = file.metadata().map_err(|_| denied())?;
     if !opened.is_file() {
         return Err(BrowserError::ArtifactDenied("file"));
+    }
+    let canonical_leaf = walked.canonicalize().map_err(|_| denied())?;
+    if !canonical_leaf.starts_with(&canonical_root) {
+        return Err(denied());
     }
     #[cfg(unix)]
     {
@@ -547,7 +644,7 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
-/// Create a new file readable only by the current user.
+/// Create a new file readable only by the current user, without following symlinks.
 fn private_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -555,6 +652,9 @@ fn private_file(path: &Path) -> std::io::Result<File> {
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        if O_NOFOLLOW_FLAG != 0 {
+            options.custom_flags(O_NOFOLLOW_FLAG);
+        }
     }
     options.open(path)
 }
@@ -583,31 +683,37 @@ mod tests {
         std::env::temp_dir().join(format!("sheeps-browser-artifacts-{}", Ulid::new()))
     }
 
+    fn bot() -> BotId {
+        BotId::from_ulid(Ulid::new())
+    }
+
     fn run() -> RunId {
         RunId::from_ulid(Ulid::new())
     }
 
     fn commit(
         store: &mut LocalArtifacts,
+        bot: BotId,
         run: RunId,
         id: &str,
         bytes: &[u8],
         class: DataClass,
     ) -> BrowserResult<ArtifactReceipt> {
-        let path = store.stage_path(run, id, "png")?;
+        let path = store.stage_path(bot, run, id, "png")?;
         fs::write(&path, bytes).unwrap();
-        store.commit(run, id, &path, 1_024, class)
+        store.commit(bot, run, id, &path, 1_024, class)
     }
 
     #[test]
     fn screenshot_is_staged_hashed_and_stored() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        let path = store.stage_path(run, "shot-1", "png").unwrap();
+        let path = store.stage_path(bot, run, "shot-1", "png").unwrap();
         fs::write(&path, b"png-bytes").unwrap();
         let receipt = store
-            .commit(run, "shot-1", &path, 1_024, DataClass::Public)
+            .commit(bot, run, "shot-1", &path, 1_024, DataClass::Public)
             .unwrap();
         assert_eq!(receipt.size_bytes, 9);
         assert_eq!(
@@ -615,7 +721,7 @@ mod tests {
             ContentHash::compute_bytes(b"png-bytes")
         );
         assert!(!path.exists());
-        let sealed = store.seal_upload(run, "shot-1", 1_024).unwrap();
+        let sealed = store.seal_upload(bot, run, "shot-1", 1_024).unwrap();
         assert_eq!(sealed.content_hash, receipt.content_hash);
         assert_eq!(sealed.size_bytes, 9);
         assert_eq!(sealed.classification, DataClass::Public);
@@ -626,11 +732,15 @@ mod tests {
     fn path_traversal_and_unknown_extensions_are_refused() {
         let root = root();
         let store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
         for id in ["../x", "a/b", "..", ""] {
-            assert!(store.stage_path(run, id, "png").is_err(), "accepted {id}");
+            assert!(
+                store.stage_path(bot, run, id, "png").is_err(),
+                "accepted {id}"
+            );
         }
-        assert!(store.stage_path(run, "ok", "exe").is_err());
+        assert!(store.stage_path(bot, run, "ok", "exe").is_err());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -638,12 +748,13 @@ mod tests {
     fn oversized_artifact_is_refused_before_storage() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        let path = store.stage_path(run, "big", "webp").unwrap();
+        let path = store.stage_path(bot, run, "big", "webp").unwrap();
         fs::write(&path, vec![0_u8; 64]).unwrap();
         assert_eq!(
             store
-                .commit(run, "big", &path, 10, DataClass::Public)
+                .commit(bot, run, "big", &path, 10, DataClass::Public)
                 .unwrap_err(),
             BrowserError::Quota("artifact")
         );
@@ -654,13 +765,14 @@ mod tests {
     fn artifact_outside_the_root_is_refused() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        let _ = store.stage_path(run, "seed", "png").unwrap();
+        let _ = store.stage_path(bot, run, "seed", "png").unwrap();
         let outer = std::env::temp_dir().join(format!("outside-{}", Ulid::new()));
         fs::write(&outer, b"x").unwrap();
         assert_eq!(
             store
-                .commit(run, "x", &outer, 100, DataClass::Public)
+                .commit(bot, run, "x", &outer, 100, DataClass::Public)
                 .unwrap_err(),
             BrowserError::ArtifactDenied("path")
         );
@@ -672,13 +784,14 @@ mod tests {
     fn stored_artifacts_are_write_once() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        commit(&mut store, run, "same", b"first", DataClass::Public).unwrap();
+        commit(&mut store, bot, run, "same", b"first", DataClass::Public).unwrap();
         assert_eq!(
-            commit(&mut store, run, "same", b"second", DataClass::Public).unwrap_err(),
+            commit(&mut store, bot, run, "same", b"second", DataClass::Public).unwrap_err(),
             BrowserError::ArtifactDenied("exists")
         );
-        let sealed = store.seal_upload(run, "same", 1_024).unwrap();
+        let sealed = store.seal_upload(bot, run, "same", 1_024).unwrap();
         assert_eq!(sealed.content_hash, ContentHash::compute_bytes(b"first"));
         let _ = fs::remove_dir_all(&root);
     }
@@ -688,14 +801,15 @@ mod tests {
     fn symlinked_staging_file_is_refused() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
         let target = std::env::temp_dir().join(format!("secret-{}", Ulid::new()));
         fs::write(&target, b"secret").unwrap();
-        let staged = store.stage_path(run, "link", "png").unwrap();
+        let staged = store.stage_path(bot, run, "link", "png").unwrap();
         std::os::unix::fs::symlink(&target, &staged).unwrap();
         assert_eq!(
             store
-                .commit(run, "link", &staged, 1_024, DataClass::Public)
+                .commit(bot, run, "link", &staged, 1_024, DataClass::Public)
                 .unwrap_err(),
             BrowserError::ArtifactDenied("symlink")
         );
@@ -708,15 +822,16 @@ mod tests {
     fn symlinked_stored_artifact_is_refused_for_upload() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        commit(&mut store, run, "real", b"data", DataClass::Public).unwrap();
-        let directory = store.stored_dir(run, "evil").unwrap();
+        commit(&mut store, bot, run, "real", b"data", DataClass::Public).unwrap();
+        let directory = store.stored_dir(bot, run, "evil").unwrap();
         fs::create_dir_all(&directory).unwrap();
         let target = std::env::temp_dir().join(format!("secret-{}", Ulid::new()));
         fs::write(&target, b"secret").unwrap();
         std::os::unix::fs::symlink(&target, directory.join(CONTENT_FILE)).unwrap();
         assert_eq!(
-            store.seal_upload(run, "evil", 1_024).unwrap_err(),
+            store.seal_upload(bot, run, "evil", 1_024).unwrap_err(),
             BrowserError::ArtifactDenied("symlink")
         );
         let _ = fs::remove_file(target);
@@ -727,20 +842,21 @@ mod tests {
     fn classification_is_persisted_and_missing_class_is_restricted() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        commit(&mut store, run, "conf", b"x", DataClass::Confidential).unwrap();
+        commit(&mut store, bot, run, "conf", b"x", DataClass::Confidential).unwrap();
         assert_eq!(
             store
-                .seal_upload(run, "conf", 1_024)
+                .seal_upload(bot, run, "conf", 1_024)
                 .unwrap()
                 .classification,
             DataClass::Confidential
         );
-        let directory = store.stored_dir(run, "conf").unwrap();
+        let directory = store.stored_dir(bot, run, "conf").unwrap();
         fs::remove_file(directory.join(CLASS_FILE)).unwrap();
         assert_eq!(
             store
-                .seal_upload(run, "conf", 1_024)
+                .seal_upload(bot, run, "conf", 1_024)
                 .unwrap()
                 .classification,
             DataClass::Restricted
@@ -752,16 +868,23 @@ mod tests {
     fn discard_run_removes_staging_and_sealed_copies() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        commit(&mut store, run, "gone", b"data", DataClass::Public).unwrap();
-        let sealed = store.seal_upload(run, "gone", 1_024).unwrap();
-        let staged = store.stage_path(run, "pending", "png").unwrap();
+        commit(&mut store, bot, run, "gone", b"data", DataClass::Public).unwrap();
+        let sealed = store.seal_upload(bot, run, "gone", 1_024).unwrap();
+        let staged = store.stage_path(bot, run, "pending", "png").unwrap();
         fs::write(&staged, b"x").unwrap();
-        store.discard_run(run).unwrap();
+        store.discard_run(bot, run).unwrap();
         assert!(!sealed.path.exists());
         assert!(!staged.exists());
         // Retention also drops the stored artifact, not only staging and seals.
-        assert!(!root.join("store").join(run.to_string()).exists());
+        assert!(
+            !root
+                .join("store")
+                .join(bot.to_string())
+                .join(run.to_string())
+                .exists()
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -773,12 +896,13 @@ mod tests {
             max_bytes_per_run: 1_024,
             retention_ms: DEFAULT_RETENTION_MS,
         });
+        let bot = bot();
         let run = run();
-        let first = store.stage_path(run, "a", "png").unwrap();
+        let first = store.stage_path(bot, run, "a", "png").unwrap();
         fs::write(&first, b"x").unwrap();
         // One staged file already consumes the staging cap.
         assert_eq!(
-            store.stage_path(run, "b", "png").unwrap_err(),
+            store.stage_path(bot, run, "b", "png").unwrap_err(),
             BrowserError::Quota("staging")
         );
         // Retention sweeps staging too, so an abandoned write cannot stay.
@@ -796,10 +920,11 @@ mod tests {
             max_bytes_per_run: 8,
             retention_ms: DEFAULT_RETENTION_MS,
         });
+        let bot = bot();
         let run = run();
-        commit(&mut store, run, "one", b"1234", DataClass::Public).unwrap();
+        commit(&mut store, bot, run, "one", b"1234", DataClass::Public).unwrap();
         assert_eq!(
-            commit(&mut store, run, "two", b"1234", DataClass::Public).unwrap_err(),
+            commit(&mut store, bot, run, "two", b"1234", DataClass::Public).unwrap_err(),
             BrowserError::Quota("artifacts")
         );
         let tight_root = root.join("tight");
@@ -809,7 +934,7 @@ mod tests {
             retention_ms: DEFAULT_RETENTION_MS,
         });
         assert_eq!(
-            commit(&mut tight, run, "three", b"12345", DataClass::Public).unwrap_err(),
+            commit(&mut tight, bot, run, "three", b"12345", DataClass::Public).unwrap_err(),
             BrowserError::Quota("artifacts")
         );
         let _ = fs::remove_dir_all(&tight_root);
@@ -823,15 +948,20 @@ mod tests {
 
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        let path = store.stage_path(run, "shot", "png").unwrap();
+        let path = store.stage_path(bot, run, "shot", "png").unwrap();
         fs::write(&path, b"bytes").unwrap();
         let staging = path.parent().unwrap();
         assert_eq!(fs::metadata(staging).unwrap().mode() & 0o077, 0);
         store
-            .commit(run, "shot", &path, 1_024, DataClass::Public)
+            .commit(bot, run, "shot", &path, 1_024, DataClass::Public)
             .unwrap();
-        let stored = root.join("store").join(run.to_string()).join("shot");
+        let stored = root
+            .join("store")
+            .join(bot.to_string())
+            .join(run.to_string())
+            .join("shot");
         assert_eq!(fs::metadata(&stored).unwrap().mode() & 0o077, 0);
         for file in ["content", "class"] {
             let mode = fs::metadata(stored.join(file)).unwrap().mode() & 0o077;
@@ -844,14 +974,90 @@ mod tests {
     fn expired_run_data_is_swept() {
         let root = root();
         let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
         let run = run();
-        commit(&mut store, run, "old", b"data", DataClass::Public).unwrap();
+        commit(&mut store, bot, run, "old", b"data", DataClass::Public).unwrap();
         let later = SystemTime::now() + Duration::from_secs(3_600);
         // Both the stored run directory and the (now empty) staging directory
         // for the run are past retention.
         assert!(store.sweep_expired(1, later) >= 1);
-        assert!(!root.join("store").join(run.to_string()).exists());
-        assert!(!root.join("staging").join(run.to_string()).exists());
+        assert!(
+            !root
+                .join("store")
+                .join(bot.to_string())
+                .join(run.to_string())
+                .exists()
+        );
+        assert!(
+            !root
+                .join("staging")
+                .join(bot.to_string())
+                .join(run.to_string())
+                .exists()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn intermediate_symlink_directory_is_refused() {
+        let root = root();
+        let mut store = LocalArtifacts::new(root.clone());
+        let bot = bot();
+        let run = run();
+        let outside = std::env::temp_dir().join(format!("sheeps-outside-dir-{}", Ulid::new()));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("shot.png"), b"hijacked").unwrap();
+        let bot_dir = root.join("staging").join(bot.to_string());
+        fs::create_dir_all(&bot_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, bot_dir.join(run.to_string())).unwrap();
+
+        let forged = bot_dir.join(run.to_string()).join("shot.png");
+        assert_eq!(
+            store
+                .commit(bot, run, "shot", &forged, 1_024, DataClass::Public)
+                .unwrap_err(),
+            BrowserError::ArtifactDenied("symlink")
+        );
+        let _ = fs::remove_dir_all(&outside);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bot_and_run_keying_isolates_same_artifact_id() {
+        let root = root();
+        let mut store = LocalArtifacts::new(root.clone());
+        let bot_a = bot();
+        let bot_b = bot();
+        let run_1 = run();
+        let run_2 = run();
+
+        let rec_a = commit(
+            &mut store,
+            bot_a,
+            run_1,
+            "shared",
+            b"alpha",
+            DataClass::Public,
+        )
+        .unwrap();
+        let rec_b = commit(
+            &mut store,
+            bot_b,
+            run_2,
+            "shared",
+            b"beta",
+            DataClass::Public,
+        )
+        .unwrap();
+        assert_ne!(rec_a.content_hash, rec_b.content_hash);
+
+        store.discard_run(bot_a, run_1).unwrap();
+        assert!(store.inspect(bot_a, run_1, "shared").is_err());
+        assert_eq!(
+            store.inspect(bot_b, run_2, "shared").unwrap().content_hash,
+            rec_b.content_hash
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

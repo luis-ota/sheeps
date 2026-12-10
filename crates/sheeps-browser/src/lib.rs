@@ -46,6 +46,7 @@ pub mod approval;
 pub mod artifact;
 pub mod audit;
 pub mod authorization;
+pub mod capture;
 pub mod class;
 pub mod detect;
 pub mod error;
@@ -66,15 +67,16 @@ pub use adapter::{
     AdapterText, BrowseAdapter, BrowseStatus, BrowserSummary, HandoffOutcome, HandoffStatus,
     HandoffTicket, ScreenshotFormat, SensitiveString, WaitCondition,
 };
-pub use approval::{ApprovalKey, ApprovalLedger};
+pub use approval::{ApprovalKey, ApprovalLedger, SignedStepUpVerifier};
 pub use artifact::{
     ArtifactLimits, ArtifactMetadata, ArtifactReceipt, ArtifactSink, ArtifactSource, ArtifactStore,
     LocalArtifacts, SealedUpload,
 };
-pub use audit::{AuditDecision, AuditEvent, AuditSink};
+pub use audit::{AuditDecision, AuditEvent, AuditSink, StoreAuditSink};
 pub use authorization::{
     ApprovalProof, ApprovalRequest, ApprovalSummary, BrowserGrant, ContentTaint, Principal,
 };
+pub use capture::{SanitizedCapture, sanitize_capture, validate_capture_egress};
 pub use class::{ApprovalClass, BrowserFamily, BrowserTool, ToolDescriptor};
 pub use detect::{
     BrowseDetector, DetectedBrowse, MINIMUM_VERSION, PINNED_VERSION, VersionVerdict, check_version,
@@ -85,8 +87,9 @@ pub use gateway::{BrowserGateway, RunEnd, StepUpVerifier, SystemClock, TestClock
 pub use limits::{BrowserLimits, QuotaLedger};
 pub use origin::{AddressResolver, Origin, OriginPolicy, PageUrl, SystemResolver};
 pub use profile::{
-    DataClass, EphemeralProfile, ProfileBinding, ProfileFiles, ProfileId, ProfileKind,
-    ProfileRegistry, close_ephemeral, open_ephemeral,
+    DataClass, EphemeralProfile, MemoryProfileAuthStore, ProfileAuthStore, ProfileBinding,
+    ProfileFiles, ProfileId, ProfileKind, ProfileRegistry, StoreProfileAuthStore, close_ephemeral,
+    open_ephemeral,
 };
 pub use protocol::{
     ActRequest, ActionOutcome, BrowserRequest, CaptureConsoleRequest, CaptureNetworkRequest,
