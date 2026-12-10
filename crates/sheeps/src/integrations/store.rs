@@ -64,6 +64,7 @@ pub fn activate(path: Option<&Path>, id: &str) -> Result<(), String> {
                 .map(|workspace| workspace.id.clone()),
             activated_at: Some(Timestamp::from_millis(now_millis())),
             activated_by: Some("owner".to_owned()),
+            bots: Vec::new(),
         };
         save(Some(path), config.integrations.with_grant(id, Some(grant)))
     })
