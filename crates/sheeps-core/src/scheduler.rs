@@ -841,12 +841,20 @@ impl RoutineScheduler {
 
     /// Computes exponential backoff in milliseconds with deterministic jitter.
     pub fn compute_backoff_ms(&self, consecutive_failures: u32, jitter_seed: u64) -> u64 {
-        let base_ms = self.policy.restart_backoff_seconds.saturating_mul(1000);
-        let max_ms = self.policy.max_backoff_seconds.saturating_mul(1000);
+        Self::compute_backoff_ms_for_policy(&self.policy, consecutive_failures, jitter_seed)
+    }
+
+    fn compute_backoff_ms_for_policy(
+        policy: &SchedulerPolicy,
+        consecutive_failures: u32,
+        jitter_seed: u64,
+    ) -> u64 {
+        let base_ms = policy.restart_backoff_seconds.saturating_mul(1000);
+        let max_ms = policy.max_backoff_seconds.saturating_mul(1000);
         let shift = consecutive_failures.saturating_sub(1).min(30);
         let exp_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
 
-        if self.policy.jitter_percent == 0 {
+        if policy.jitter_percent == 0 {
             return exp_ms;
         }
         // SplitMix64 mixing on jitter_seed for deterministic, allocation-free jitter.
@@ -855,7 +863,7 @@ impl RoutineScheduler {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^= z >> 31;
 
-        let max_jitter = exp_ms.saturating_mul(u64::from(self.policy.jitter_percent)) / 100;
+        let max_jitter = exp_ms.saturating_mul(u64::from(policy.jitter_percent)) / 100;
         let jitter = if max_jitter == 0 {
             0
         } else {
@@ -880,7 +888,11 @@ impl RoutineScheduler {
                 consecutive_failures: entry.consecutive_failures,
             }
         } else {
-            let backoff_ms = self.compute_backoff_ms(entry.consecutive_failures, jitter_seed);
+            let backoff_ms = Self::compute_backoff_ms_for_policy(
+                &self.policy,
+                entry.consecutive_failures,
+                jitter_seed,
+            );
             let retry_after = now
                 .checked_add(backoff_ms)
                 .unwrap_or_else(|| Timestamp::from_millis(u64::MAX));
