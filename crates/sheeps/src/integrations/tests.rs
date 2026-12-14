@@ -21,6 +21,7 @@ use sheeps_core::integrations::IntegrationsConfig;
 use sheeps_core::onboarding::OnboardingState;
 
 use super::install::{Kind, Manager, Tools, install_command};
+use super::parse;
 use super::process::{self, ExternalCommand, Found, PROBE_VARS, ProbeFailure, Trusted, find_in};
 use super::store;
 use super::tools::{Gcloud, Github, Instabox, Rclone, Stripe};
@@ -832,17 +833,17 @@ fn instabox_expired_auth_fixture_returns_needs_auth() {
 
 #[test]
 fn grant_mediation_denies_and_allows_per_sheep() {
-    use sheeps_core::BotId;
     use sheeps_core::config::SheepsConfig;
+    use sheeps_core::ids::BotId;
     use sheeps_core::integrations::{Grant, GrantDecision, GrantDenialReason};
 
-    let bot_allowed = BotId::new();
-    let bot_denied = BotId::new();
+    let bot_allowed = BotId::from_ulid(ulid::Ulid::new());
+    let bot_denied = BotId::from_ulid(ulid::Ulid::new());
     let mut config = SheepsConfig::default();
 
     assert!(matches!(
         super::authorize_integration_action(&config, "stripe", Some("ws-1"), bot_allowed),
-        GrantDecision::Denied(GrantDenialReason::NotGranted)
+        GrantDecision::Denied(GrantDenialReason::NoGrant)
     ));
 
     let grant = Grant {
@@ -874,13 +875,10 @@ fn concurrent_grant_and_onboarding_lock_preserves_both() {
     let config_path = dir.path().join("config.toml");
 
     let mut initial = sheeps_core::config::SheepsConfig::default();
-    initial.setup = Some(sheeps_core::config::SetupConfig {
-        confirmed_at: Some(sheeps_core::time::Timestamp::from_millis(1)),
-        ..Default::default()
-    });
+    initial.setup = Some(SetupConfig::new(OnboardingState::Done));
     initial.workspace = Some(sheeps_core::config::WorkspaceConfig {
         id: "ws-lock".to_owned(),
-        ..Default::default()
+        name: "lock-test".to_owned(),
     });
     crate::config_store::write_config(&config_path, &initial).expect("write initial");
 

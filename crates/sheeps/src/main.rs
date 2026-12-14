@@ -523,10 +523,13 @@ async fn doctor(json_output: bool) -> ExitCode {
         std::env::var("FIRECRAWL_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:3002".to_owned());
 
     let integration_reports = integrations::probe_all(&ctx.config.integrations);
-    let integrations_granted = integration_reports.iter().filter(|r| r.granted).count();
+    let integrations_granted = integration_reports
+        .iter()
+        .filter(|r| r.state == integrations::State::Active)
+        .count();
 
     let agy_found = integrations::process::find_on_path("agy");
-    let agy_trusted = integrations::process::trusted_or_none(agy_found.clone()).is_some();
+    let agy_trusted = integrations::process::trusted_or_none(agy_found).is_some();
     let agy_installed = agy_trusted;
 
     let config_dir = paths::config_dir();
