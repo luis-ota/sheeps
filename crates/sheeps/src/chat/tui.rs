@@ -1,6 +1,7 @@
 //! Chat TUI: flock sidebar, timeline, composer/gate, overlays and palette.
 
-use std::io;
+use std::collections::HashSet;
+use std::io::{self, Write as _};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -12,9 +13,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 use ratatui::style::Color;
 use sheeps_chat_proof::{CommandEvidence, PolicyEvidence, PolicyReview};
-use sheeps_core::chat::{DecisionKey, SessionId};
+use sheeps_core::chat::{ChatApprovalId, DecisionKey, SessionId, SessionState};
 
-use super::coordinator::{ChatCoordinator, SubmitResult};
+use super::coordinator::{ChatCoordinator, DiffScope, ExportFormat, SubmitResult};
 use super::keys::{ComposerAction, Mode, UiAction, edit_editor, handle_ctrl_c, map_key};
 use super::render::{ChatLayout, UiState, draw_with_layout};
 use crate::clipboard::ScreenSelection;
@@ -31,6 +32,16 @@ pub struct App {
     pub follow: bool,
     pub palette_query: String,
     pub palette_selected: usize,
+    pub queue_selected: usize,
+    pub sessions_selected: usize,
+    pub diag_selected: usize,
+    pub artifact_title: String,
+    pub artifact_body: String,
+    pub artifact_scroll: usize,
+    pub quit_prompt: Option<String>,
+    pub quiet: bool,
+    pub terminal_focused: bool,
+    pub pending_notifications: Vec<String>,
     pub notice: Option<String>,
     pub plain: bool,
     pub quit: bool,
@@ -46,6 +57,9 @@ pub struct App {
     visible_gate: Option<CommandEvidence>,
     policy_review: Option<PolicyReview>,
     policy_evidence: Option<PolicyEvidence>,
+    notified_gates: HashSet<ChatApprovalId>,
+    was_working: bool,
+    last_timeline_seq: u64,
 }
 
 impl App {
@@ -66,6 +80,16 @@ impl App {
             follow: true,
             palette_query: String::new(),
             palette_selected: 0,
+            queue_selected: 0,
+            sessions_selected: 0,
+            diag_selected: 0,
+            artifact_title: String::new(),
+            artifact_body: String::new(),
+            artifact_scroll: 0,
+            quit_prompt: None,
+            quiet: false,
+            terminal_focused: true,
+            pending_notifications: Vec::new(),
             notice: None,
             plain,
             quit: false,
@@ -81,6 +105,9 @@ impl App {
             visible_gate: None,
             policy_review,
             policy_evidence: None,
+            notified_gates: HashSet::new(),
+            was_working: false,
+            last_timeline_seq: 0,
         };
         if app.policy_review.is_some() {
             app.mode = Mode::PolicyReview;
@@ -93,9 +120,44 @@ impl App {
         self.notice = Some(notice.into());
     }
 
+    fn emit_notification(&mut self, message: &str) {
+        if self.quiet {
+            return;
+        }
+        let seq = format!("\x07\x1b]9;{message}\x07");
+        self.pending_notifications.push(seq.clone());
+        let mut stdout = io::stdout();
+        let _ = stdout.write_all(seq.as_bytes());
+        let _ = stdout.flush();
+    }
+
+    pub fn poll_timeline_incremental(&mut self) -> Result<usize, String> {
+        let page = self.coordinator.timeline(self.last_timeline_seq, 100)?;
+        let count = page.messages.len();
+        if let Some(last) = page.messages.last() {
+            self.last_timeline_seq = self.last_timeline_seq.max(last.seq);
+        }
+        Ok(count)
+    }
+
     pub fn refresh(&mut self) {
+        let _ = self.poll_timeline_incremental();
         match self.coordinator.snapshot() {
             Ok(snapshot) => {
+                if let Some(gate) = &snapshot.active.gate
+                    && self.notified_gates.insert(gate.id)
+                {
+                    self.emit_notification(&format!("sheeps gate: {}", gate.command));
+                }
+                let is_working = snapshot.active.state == SessionState::Working;
+                if self.was_working && !is_working && !self.terminal_focused {
+                    self.emit_notification(&format!(
+                        "sheeps turn ended: {}",
+                        snapshot.active.state.word()
+                    ));
+                }
+                self.was_working = is_working;
+
                 let gate_pending = snapshot.active.gate.is_some();
                 let limit_pending = snapshot.active.auto_continue_prompt.is_some();
                 if gate_pending && matches!(self.mode, Mode::Composer | Mode::AutoContinuePrompt) {
@@ -113,6 +175,16 @@ impl App {
                 }
                 if self.palette_selected >= snapshot.active.palette.len() {
                     self.palette_selected = 0;
+                }
+                if !snapshot.active.queue.is_empty()
+                    && self.queue_selected >= snapshot.active.queue.len()
+                {
+                    self.queue_selected = snapshot.active.queue.len().saturating_sub(1);
+                }
+                if !snapshot.sessions.is_empty()
+                    && self.sessions_selected >= snapshot.sessions.len()
+                {
+                    self.sessions_selected = snapshot.sessions.len().saturating_sub(1);
                 }
                 self.snapshot = Some(snapshot);
             }
@@ -155,8 +227,180 @@ impl App {
         self.last_draft = Instant::now();
     }
 
+    fn open_artifact_overlay(&mut self, selector: &str) {
+        match self.coordinator.open_artifact(selector) {
+            Ok(art) => {
+                self.artifact_title = art.title.unwrap_or_else(|| art.kind.word().to_owned());
+                self.artifact_body = art.content;
+                self.artifact_scroll = 0;
+                self.mode = Mode::Artifact;
+            }
+            Err(error) => {
+                self.artifact_title = format!("artifact ({selector})");
+                self.artifact_body = format!("unavailable: {error}");
+                self.artifact_scroll = 0;
+                self.mode = Mode::Artifact;
+                self.set_notice(error);
+            }
+        }
+    }
+
+    fn handle_slash_command(&mut self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if !trimmed.starts_with('/') {
+            return false;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        match cmd {
+            "/diff" => {
+                let Some(scope) = DiffScope::parse(arg) else {
+                    self.set_notice("usage: /diff [turn|working|branch]");
+                    return true;
+                };
+                match self.coordinator.capture_diff(scope) {
+                    Ok(art) => {
+                        self.artifact_title = art.title.unwrap_or_else(|| "git diff".to_owned());
+                        self.artifact_body = art.content;
+                        self.artifact_scroll = 0;
+                        self.mode = Mode::Artifact;
+                    }
+                    Err(error) => self.set_notice(error),
+                }
+            }
+            "/log" => {
+                let lines = if arg.is_empty() {
+                    200
+                } else {
+                    arg.parse::<u64>().unwrap_or(200)
+                };
+                match self.coordinator.capture_log(lines, &[]) {
+                    Ok(art) => {
+                        self.artifact_title =
+                            art.title.unwrap_or_else(|| "terminal log".to_owned());
+                        self.artifact_body = art.content;
+                        self.artifact_scroll = 0;
+                        self.mode = Mode::Artifact;
+                    }
+                    Err(error) => self.set_notice(error),
+                }
+            }
+            "/checks" => self.open_artifact_overlay("checks"),
+            "/open" => {
+                let selector = if arg.is_empty() { "diff" } else { arg };
+                self.open_artifact_overlay(selector);
+            }
+            "/export" => {
+                let Some(format) = ExportFormat::parse(arg) else {
+                    self.set_notice("usage: /export [md|json|both]");
+                    return true;
+                };
+                match self.coordinator.export_session(format, None, &[]) {
+                    Ok(outcome) => {
+                        let mut paths = Vec::new();
+                        if let Some(p) = outcome.markdown_path {
+                            paths.push(p.display().to_string());
+                        }
+                        if let Some(p) = outcome.json_path {
+                            paths.push(p.display().to_string());
+                        }
+                        self.set_notice(format!("exported: {}", paths.join(", ")));
+                    }
+                    Err(error) => self.set_notice(error),
+                }
+            }
+            "/attach" => {
+                if arg.is_empty() {
+                    self.set_notice("usage: /attach <workspace-relative-path>");
+                } else {
+                    match self.coordinator.attach_file(arg) {
+                        Ok(att) => {
+                            self.set_notice(format!("attached {} ({}B)", att.path, att.size_bytes))
+                        }
+                        Err(error) => self.set_notice(error),
+                    }
+                }
+            }
+            "/queue" => self.mode = Mode::Queue,
+            "/diag" => self.build_diag(),
+            "/help" => self.mode = Mode::Help,
+            "/sessions" => self.mode = Mode::Sessions,
+            "/bots" => match self.coordinator.sessions() {
+                Ok(sessions) => {
+                    let bots: Vec<String> = sessions
+                        .into_iter()
+                        .map(|s| format!("{} ({})", s.bot_id, s.state.word()))
+                        .collect();
+                    self.set_notice(format!("bots: {}", bots.join(", ")));
+                }
+                Err(error) => self.set_notice(error),
+            },
+            "/new" => {
+                let bot = (!arg.is_empty()).then_some(arg);
+                match self.coordinator.create_session(bot, None) {
+                    Ok(id) => self.set_notice(format!("switched to new session {id}")),
+                    Err(error) => self.set_notice(error),
+                }
+            }
+            "/archive" => {
+                let id = self.coordinator.session();
+                if let Err(error) = self.coordinator.archive_session(id, true) {
+                    self.set_notice(error);
+                }
+            }
+            "/restore" => {
+                let id = self.coordinator.session();
+                if let Err(error) = self.coordinator.archive_session(id, false) {
+                    self.set_notice(error);
+                }
+            }
+            "/approve" => {
+                let key = match arg.to_ascii_lowercase().as_str() {
+                    "" | "once" => DecisionKey::ApproveOnce,
+                    "turn" => DecisionKey::ApproveTurn,
+                    "flock" => DecisionKey::ApproveFlock,
+                    _ => {
+                        self.set_notice("usage: /approve [once|turn|flock]");
+                        return true;
+                    }
+                };
+                self.decide(key);
+            }
+            "/deny" => self.decide(DecisionKey::Deny),
+            "/reconnect" => {
+                if let Err(error) = self.coordinator.reconnect() {
+                    self.set_notice(error);
+                }
+            }
+            "/resume" => {
+                if let Err(error) = self.coordinator.resume_session() {
+                    self.set_notice(error);
+                }
+            }
+            "/quiet" => {
+                self.quiet = !self.quiet;
+                self.set_notice(if self.quiet {
+                    "notifications: quiet"
+                } else {
+                    "notifications: enabled"
+                });
+            }
+            _ => {
+                self.set_notice(format!("unknown command: {cmd} (try /help)"));
+                return true;
+            }
+        }
+        self.composer.clear();
+        self.refresh();
+        true
+    }
+
     fn submit(&mut self, force_queue: bool) {
         let text = self.composer.text().to_owned();
+        if self.handle_slash_command(&text) {
+            return;
+        }
         match self.coordinator.submit(&text, force_queue) {
             Ok(SubmitResult::Dispatched) => {
                 self.composer.clear();
@@ -372,38 +616,24 @@ impl App {
     }
 
     fn build_diag(&mut self) {
-        let mut lines = vec![
-            format!("session {}", self.coordinator.session()),
-            format!("flock {}", self.coordinator.flock_id()),
-            format!("bot {}", self.coordinator.bot()),
-            format!(
-                "adapter {} v{}",
-                self.coordinator.adapter_id(),
-                self.coordinator.manifest().adapter_version
-            ),
-            format!("schema {}", self.coordinator.manifest().schema_version),
-            format!(
-                "turn_end {:?} · stream {:?} · steer {}",
-                self.coordinator.manifest().capabilities.turn_end,
-                self.coordinator.manifest().capabilities.stream,
-                self.coordinator.manifest().capabilities.steer
-            ),
-            format!(
-                "tokens {} · cost {} · context {}",
-                self.coordinator.manifest().capabilities.tokens,
-                self.coordinator.manifest().capabilities.cost,
-                self.coordinator.manifest().capabilities.context
-            ),
-        ];
-        match self.coordinator.pending_gates() {
-            Ok(gates) => lines.push(format!("pending gates {}", gates.len())),
-            Err(error) => lines.push(error),
-        }
-        if let Some(notice) = &self.notice {
-            lines.push(format!("last note {notice}"));
-        }
-        self.diag = lines.join("\n");
+        self.diag = match self.coordinator.diag_summary() {
+            Ok(summary) => summary,
+            Err(error) => error,
+        };
+        self.diag_selected = 0;
         self.mode = Mode::Diag;
+    }
+
+    fn request_quit(&mut self) {
+        match self.coordinator.can_quit_safely() {
+            Ok(Some(prompt)) => {
+                self.quit_prompt = Some(prompt);
+                self.mode = Mode::QuitConfirm;
+            }
+            Ok(None) | Err(_) => {
+                self.quit = true;
+            }
+        }
     }
 
     fn run_action(&mut self, action: ComposerAction) {
@@ -420,8 +650,46 @@ impl App {
             ComposerAction::CopyLast => self.copy_last(),
             ComposerAction::Help => self.mode = Mode::Help,
             ComposerAction::Diag => self.build_diag(),
-            ComposerAction::Quiet => {}
-            ComposerAction::Quit => self.quit = true,
+            ComposerAction::Quiet => {
+                self.quiet = !self.quiet;
+                self.set_notice(if self.quiet {
+                    "notifications: quiet"
+                } else {
+                    "notifications: enabled"
+                });
+            }
+            ComposerAction::Quit => self.request_quit(),
+            ComposerAction::Diff => {
+                let _ = self.handle_slash_command("/diff");
+            }
+            ComposerAction::Log => {
+                let _ = self.handle_slash_command("/log");
+            }
+            ComposerAction::Checks => {
+                let _ = self.handle_slash_command("/checks");
+            }
+            ComposerAction::Export => {
+                let _ = self.handle_slash_command("/export");
+            }
+            ComposerAction::Bots => {
+                let _ = self.handle_slash_command("/bots");
+            }
+            ComposerAction::Sessions => self.mode = Mode::Sessions,
+            ComposerAction::NewSession => {
+                let _ = self.handle_slash_command("/new");
+            }
+            ComposerAction::ArchiveSession => {
+                let _ = self.handle_slash_command("/archive");
+            }
+            ComposerAction::Reconnect => {
+                let _ = self.handle_slash_command("/reconnect");
+            }
+            ComposerAction::ResumeSession => {
+                let _ = self.handle_slash_command("/resume");
+            }
+            ComposerAction::OpenArtifact => {
+                let _ = self.handle_slash_command("/open");
+            }
         }
     }
 
@@ -477,7 +745,7 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('q') => {
-                    self.quit = true;
+                    self.request_quit();
                     return;
                 }
                 KeyCode::Char('c') => {
@@ -485,7 +753,7 @@ impl App {
                         self.draft_dirty = true;
                         self.set_notice("cleared");
                     } else {
-                        self.quit = true;
+                        self.request_quit();
                     }
                     return;
                 }
@@ -525,9 +793,167 @@ impl App {
                 return;
             }
             Mode::Palette => return self.handle_palette(key),
-            Mode::Help | Mode::Queue | Mode::Diag => {
+            Mode::Help => {
                 if key.code == KeyCode::Esc {
                     self.mode = Mode::Composer;
+                }
+                return;
+            }
+            Mode::Artifact => {
+                match map_key(Mode::Artifact, key) {
+                    UiAction::CloseOverlay => self.mode = Mode::Composer,
+                    UiAction::MoveUp => {
+                        self.artifact_scroll = self.artifact_scroll.saturating_sub(1)
+                    }
+                    UiAction::MoveDown => {
+                        self.artifact_scroll = self.artifact_scroll.saturating_add(1)
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Mode::Queue => {
+                let len = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.active.queue.len())
+                    .unwrap_or(0);
+                match map_key(Mode::Queue, key) {
+                    UiAction::CloseOverlay => self.mode = Mode::Composer,
+                    UiAction::MoveUp => {
+                        self.queue_selected = self.queue_selected.saturating_sub(1);
+                    }
+                    UiAction::MoveDown => {
+                        if len > 0 {
+                            self.queue_selected = (self.queue_selected + 1).min(len - 1);
+                        }
+                    }
+                    UiAction::CancelQueueItem => {
+                        if let Some(seq) = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|s| s.active.queue.get(self.queue_selected))
+                            .map(|r| r.seq)
+                        {
+                            if let Err(err) = self.coordinator.cancel_queue_item(seq) {
+                                self.set_notice(err);
+                            }
+                            self.refresh();
+                        }
+                    }
+                    UiAction::ResendQueueItem => {
+                        if let Some(seq) = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|s| s.active.queue.get(self.queue_selected))
+                            .map(|r| r.seq)
+                        {
+                            if let Err(err) = self.coordinator.resend_queue_item(seq) {
+                                self.set_notice(err);
+                            }
+                            self.refresh();
+                        }
+                    }
+                    UiAction::MarkDelivered => {
+                        if let Some(seq) = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|s| s.active.queue.get(self.queue_selected))
+                            .map(|r| r.seq)
+                        {
+                            if let Err(err) = self
+                                .coordinator
+                                .mark_queue_item_delivered(seq, "confirmed in queue overlay")
+                            {
+                                self.set_notice(err);
+                            }
+                            self.refresh();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Mode::Diag => {
+                match map_key(Mode::Diag, key) {
+                    UiAction::CloseOverlay => self.mode = Mode::Composer,
+                    UiAction::RevokeGrant => {
+                        if let Ok(grants) = self.coordinator.active_grants()
+                            && let Some(grant) = grants.get(self.diag_selected)
+                        {
+                            let id = grant.id;
+                            if let Err(err) = self.coordinator.revoke_grant(id) {
+                                self.set_notice(err);
+                            }
+                            self.build_diag();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Mode::Sessions => {
+                let len = self
+                    .snapshot
+                    .as_ref()
+                    .map(|s| s.sessions.len())
+                    .unwrap_or(0);
+                match map_key(Mode::Sessions, key) {
+                    UiAction::CloseOverlay => self.mode = Mode::Composer,
+                    UiAction::MoveUp => {
+                        self.sessions_selected = self.sessions_selected.saturating_sub(1);
+                    }
+                    UiAction::MoveDown => {
+                        if len > 0 {
+                            self.sessions_selected = (self.sessions_selected + 1).min(len - 1);
+                        }
+                    }
+                    UiAction::Select => {
+                        if let Some(id) = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|s| s.sessions.get(self.sessions_selected))
+                            .map(|r| r.id)
+                        {
+                            if let Err(err) = self.coordinator.switch_session(id) {
+                                self.set_notice(err);
+                            }
+                            self.mode = Mode::Composer;
+                            self.refresh();
+                        }
+                    }
+                    UiAction::ArchiveSession => {
+                        if let Some((id, archived)) = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|s| s.sessions.get(self.sessions_selected))
+                            .map(|r| (r.id, r.archived))
+                        {
+                            if let Err(err) = self.coordinator.archive_session(id, !archived) {
+                                self.set_notice(err);
+                            }
+                            self.refresh();
+                        }
+                    }
+                    UiAction::NewSession => {
+                        if let Err(err) = self.coordinator.create_session(None, None) {
+                            self.set_notice(err);
+                        }
+                        self.mode = Mode::Composer;
+                        self.refresh();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Mode::QuitConfirm => {
+                match map_key(Mode::QuitConfirm, key) {
+                    UiAction::QuitConfirmYes => self.quit = true,
+                    UiAction::QuitConfirmNo => {
+                        self.quit_prompt = None;
+                        self.mode = Mode::Composer;
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -608,7 +1034,7 @@ impl App {
             }
             UiAction::Help => self.mode = Mode::Help,
             UiAction::CopyLast => self.copy_last(),
-            UiAction::Quit => self.quit = true,
+            UiAction::Quit => self.request_quit(),
             UiAction::Diag => self.build_diag(),
             UiAction::ApproveOnce
             | UiAction::ApproveTurn
@@ -616,7 +1042,18 @@ impl App {
             | UiAction::Deny
             | UiAction::AutoContinueOnce
             | UiAction::AutoContinueAlways
-            | UiAction::AutoContinueManual => {}
+            | UiAction::AutoContinueManual
+            | UiAction::QuitConfirmYes
+            | UiAction::QuitConfirmNo
+            | UiAction::MoveUp
+            | UiAction::MoveDown
+            | UiAction::Select
+            | UiAction::CancelQueueItem
+            | UiAction::ResendQueueItem
+            | UiAction::MarkDelivered
+            | UiAction::RevokeGrant
+            | UiAction::ArchiveSession
+            | UiAction::NewSession => {}
             UiAction::CloseOverlay | UiAction::Ignore => {
                 match self.composer.handle_key(key, wrap_width) {
                     EditOutcome::Changed => {
@@ -640,6 +1077,13 @@ impl App {
             scroll_from_bottom: self.scroll_from_bottom,
             palette_query: self.palette_query.clone(),
             palette_selected: self.palette_selected,
+            queue_selected: self.queue_selected,
+            sessions_selected: self.sessions_selected,
+            diag_selected: self.diag_selected,
+            artifact_title: self.artifact_title.clone(),
+            artifact_body: self.artifact_body.clone(),
+            artifact_scroll: self.artifact_scroll,
+            quit_prompt: self.quit_prompt.clone(),
             notice: self.notice.clone(),
             plain: self.plain,
             diag: self.diag.clone(),
@@ -691,6 +1135,8 @@ pub fn run(coordinator: ChatCoordinator, plain: bool) -> Result<(), String> {
                     app.composer_dragging = false;
                 }
                 Ok(Event::Paste(text)) => app.handle_paste(&text),
+                Ok(Event::FocusGained) => app.terminal_focused = true,
+                Ok(Event::FocusLost) => app.terminal_focused = false,
                 Ok(_) => {}
                 Err(error) => break Err(format!("event: {error}")),
             },

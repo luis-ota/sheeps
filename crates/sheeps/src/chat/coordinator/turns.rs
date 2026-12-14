@@ -131,6 +131,15 @@ impl ChatCoordinator {
         {
             let _ = self.observe_limit_text(last_text, None);
         }
+        // Best-effort turn log capture and episode sealing.
+        let _ = self.capture_log(200, &[]);
+        let _ = self.record_and_seal_turn_episode(
+            turn,
+            outcome,
+            &format!("chat turn {turn}"),
+            Vec::new(),
+            error_class.map(|c| vec![c.to_owned()]).unwrap_or_default(),
+        );
         self.system_message(text, Some(turn))
     }
 }

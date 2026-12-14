@@ -63,6 +63,12 @@ impl ChatCoordinator {
         else {
             return Ok(false);
         };
+        if let Some(reason) = self.incompatible_generation.clone() {
+            self.abort_claimed(item.id, "incompatible_generation", now)?;
+            self.notice = Some(reason.clone());
+            self.system_message(&format!("dispatch refused: {reason}"), None)?;
+            return Ok(false);
+        }
         let message = match self.store.chat_message_at_seq(session.id, item.seq) {
             Ok(message) => message,
             Err(error) => {
@@ -169,6 +175,7 @@ impl ChatCoordinator {
                         .map_err(|unknown| format!("ack: {error}; unknown: {unknown}"))?;
                     return Err(format!("ack: {error}"));
                 }
+                self.snapshot_turn_base_ref(session.id);
             }
             DeliveryReceipt::Ambiguous { class } => {
                 self.store

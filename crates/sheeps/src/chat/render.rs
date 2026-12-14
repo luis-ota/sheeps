@@ -7,7 +7,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
 use super::keys::Mode;
-use super::view::{ActiveView, ChatSnapshot, PaletteEntry, PartStyle, SessionSummary};
+use super::view::{
+    ActiveView, ChatSnapshot, PaletteEntry, PaletteGroup, PartStyle, SessionSummary,
+    help_lines_from_palette,
+};
 use crate::text_editor::{DEFAULT_MAX_VISIBLE_ROWS, TextEditor, VisualLine};
 
 /// Ephemeral UI state that does not belong to the domain.
@@ -18,6 +21,13 @@ pub struct UiState {
     pub scroll_from_bottom: usize,
     pub palette_query: String,
     pub palette_selected: usize,
+    pub queue_selected: usize,
+    pub sessions_selected: usize,
+    pub diag_selected: usize,
+    pub artifact_title: String,
+    pub artifact_body: String,
+    pub artifact_scroll: usize,
+    pub quit_prompt: Option<String>,
     pub notice: Option<String>,
     pub plain: bool,
     pub diag: String,
@@ -241,6 +251,12 @@ fn timeline_lines(active: &ActiveView, plain: bool, width: usize) -> Vec<Line<'s
 
 fn header_line(active: &ActiveView, plain: bool, compact: bool) -> Line<'static> {
     let mut text = format!("{} · {}", active.bot, active.role);
+    if active.limited_adapter {
+        text.push_str(" · [limited adapter]");
+    }
+    if active.ungated {
+        text.push_str(" · [ungated]");
+    }
     if !compact {
         text.push_str(&format!(
             "        gate {} · queue {} · {}",
@@ -250,6 +266,9 @@ fn header_line(active: &ActiveView, plain: bool, compact: bool) -> Line<'static>
         ));
         text.push_str(&format!(" · tokens {}", active.tokens.display()));
         text.push_str(&format!(" · cost {}", active.cost.display()));
+        if active.context.value.is_some() {
+            text.push_str(&format!(" · ctx {}", active.context.display()));
+        }
     }
     Line::from(Span::styled(text, accent(plain, Color::White)))
 }
@@ -279,12 +298,20 @@ fn filtered_palette(entries: &[PaletteEntry], query: &str) -> Vec<PaletteEntry> 
 }
 
 fn draw_palette(frame: &mut Frame, area: Rect, ui: &UiState, entries: &[PaletteEntry]) {
-    let rect = overlay_rect(area, area.width.saturating_sub(2).min(72), 16);
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(76), 20);
     frame.render_widget(Clear, rect);
     let filtered = filtered_palette(entries, &ui.palette_query);
     let mut lines = Vec::new();
     lines.push(Line::from(format!("> {}", ui.palette_query)));
-    for (index, entry) in filtered.iter().enumerate().take(12) {
+    let mut last_group: Option<PaletteGroup> = None;
+    for (index, entry) in filtered.iter().enumerate().take(14) {
+        if last_group != Some(entry.group) {
+            lines.push(Line::from(Span::styled(
+                format!("  [{}]", entry.group.label()),
+                muted(ui.plain),
+            )));
+            last_group = Some(entry.group);
+        }
         let marker = if index == ui.palette_selected {
             "▸"
         } else {
@@ -320,63 +347,63 @@ fn draw_palette(frame: &mut Frame, area: Rect, ui: &UiState, entries: &[PaletteE
     );
 }
 
-fn draw_help(frame: &mut Frame, area: Rect, plain: bool) {
-    let rect = overlay_rect(area, area.width.saturating_sub(2).min(70), 16);
+fn draw_help(frame: &mut Frame, area: Rect, entries: &[PaletteEntry], plain: bool) {
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(74), 22);
     frame.render_widget(Clear, rect);
-    let lines = vec![
-        Line::from("enter send · ctrl+enter queue · shift+enter newline"),
-        Line::from("ctrl+a select all · ctrl+v paste · ctrl+c clear / quit"),
-        Line::from("esc esc cancel turn · ctrl+p palette · ctrl+b sidebar"),
-        Line::from("a approve once · t this turn · f this flock · d deny"),
-        Line::from("y copy last reply · drag selects & copies · ctrl+q quit"),
-        Line::from(""),
-        Line::from(Span::styled(
-            "gate decisions require the exact command to be visible",
-            muted(plain),
-        )),
-        Line::from(Span::styled(
-            "enter alone never approves; unknown is a visible outcome",
-            muted(plain),
-        )),
-    ];
+    let mut lines: Vec<Line> = help_lines_from_palette(entries)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "gate decisions require the exact command to be visible; enter alone never approves",
+        muted(plain),
+    )));
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" help ")),
+        Paragraph::new(lines).block(Block::bordered().title(" help · esc closes ")),
         rect,
     );
 }
 
-fn draw_queue(frame: &mut Frame, area: Rect, active: &ActiveView, plain: bool) {
-    let rect = overlay_rect(area, area.width.saturating_sub(2).min(80), 16);
+fn draw_queue(frame: &mut Frame, area: Rect, ui: &UiState, active: &ActiveView, plain: bool) {
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(84), 18);
     frame.render_widget(Clear, rect);
     let mut lines = Vec::new();
     if active.queue.is_empty() {
         lines.push(Line::from(Span::styled("queue is empty", muted(plain))));
     }
-    for row in &active.queue {
+    for (idx, row) in active.queue.iter().enumerate() {
+        let marker = if idx == ui.queue_selected { "▸" } else { " " };
         let retry = row
             .retry_of
             .map(|seq| format!(" · resend of #{seq}"))
             .unwrap_or_default();
+        let mut style = state_style(row.state.label(), plain);
+        if idx == ui.queue_selected {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
         lines.push(Line::from(Span::styled(
             format!(
-                "#{:<4} {:<10} {:<6} {}{}",
+                "{marker} #{:<4} {:<10} {:<6} {}{}",
                 row.seq,
                 row.state.label(),
                 row.age,
                 row.preview,
                 retry
             ),
-            state_style(row.state.label(), plain),
+            style,
         )));
     }
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" queue · esc closes ")),
+        Paragraph::new(lines).block(
+            Block::bordered().title(" queue · c cancel · r resend · m delivered · esc close "),
+        ),
         rect,
     );
 }
 
 fn draw_diag(frame: &mut Frame, area: Rect, ui: &UiState) {
-    let rect = overlay_rect(area, area.width.saturating_sub(2).min(88), 18);
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(88), 20);
     frame.render_widget(Clear, rect);
     let lines: Vec<Line> = ui
         .diag
@@ -384,7 +411,80 @@ fn draw_diag(frame: &mut Frame, area: Rect, ui: &UiState) {
         .map(|line| Line::from(line.to_owned()))
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" diagnostics · esc closes ")),
+        Paragraph::new(lines)
+            .block(Block::bordered().title(" diagnostics · x revoke grant · esc close ")),
+        rect,
+    );
+}
+
+fn draw_sessions(
+    frame: &mut Frame,
+    area: Rect,
+    ui: &UiState,
+    sessions: &[SessionSummary],
+    plain: bool,
+) {
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(80), 18);
+    frame.render_widget(Clear, rect);
+    let mut lines = Vec::new();
+    if sessions.is_empty() {
+        lines.push(Line::from(Span::styled("no sessions", muted(plain))));
+    }
+    for (idx, s) in sessions.iter().enumerate() {
+        let marker = if idx == ui.sessions_selected {
+            "▸"
+        } else {
+            " "
+        };
+        let active_tag = if s.active { " [active]" } else { "" };
+        let arch_tag = if s.archived { " [archived]" } else { "" };
+        let mut style = state_style(s.state.word(), plain);
+        if idx == ui.sessions_selected {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        lines.push(Line::from(Span::styled(
+            format!(
+                "{marker} {} ({}) · {}{}{}",
+                s.bot,
+                s.id,
+                s.state.word(),
+                active_tag,
+                arch_tag
+            ),
+            style,
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(Block::bordered().title(" sessions · enter switch · a archive · n new · esc ")),
+        rect,
+    );
+}
+
+fn draw_artifact(frame: &mut Frame, area: Rect, ui: &UiState) {
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(96), 22);
+    frame.render_widget(Clear, rect);
+    let inner_height = rect.height.saturating_sub(2) as usize;
+    let lines: Vec<Line> = ui
+        .artifact_body
+        .lines()
+        .skip(ui.artifact_scroll)
+        .take(inner_height.max(1))
+        .map(|line| Line::from(line.to_owned()))
+        .collect();
+    let title = format!(" {} · ↑/↓ scroll · esc close ", ui.artifact_title);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(title)),
+        rect,
+    );
+}
+
+fn draw_quit_confirm(frame: &mut Frame, area: Rect, prompt: &str, plain: bool) {
+    let rect = overlay_rect(area, area.width.saturating_sub(2).min(68), 5);
+    frame.render_widget(Clear, rect);
+    let lines = vec![Line::from(Span::styled(prompt.to_owned(), base(plain)))];
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" confirm quit · y / n ")),
         rect,
     );
 }
@@ -648,7 +748,11 @@ pub fn draw_with_layout(
         Mode::Gate => "a approve once · t this turn · f this flock · d deny · esc focus",
         Mode::AutoContinuePrompt => "1 this time · 2 always · 3 / esc keep manual",
         Mode::Palette => "type to filter · enter run · esc close",
-        Mode::Help | Mode::Queue | Mode::Diag | Mode::PolicyReview => "esc closes",
+        Mode::Help | Mode::PolicyReview | Mode::Artifact => "esc closes",
+        Mode::Queue => "↑/↓ select · c cancel · r resend · m mark delivered · esc close",
+        Mode::Diag => "x revoke grant · esc close",
+        Mode::Sessions => "↑/↓ select · enter switch · a archive · n new · esc close",
+        Mode::QuitConfirm => "y quit anyway · n / esc cancel",
         Mode::Composer => {
             if ui.notice.is_some() {
                 ""
@@ -669,9 +773,19 @@ pub fn draw_with_layout(
 
     match ui.mode {
         Mode::Palette => draw_palette(frame, area, ui, &snapshot.active.palette),
-        Mode::Help => draw_help(frame, area, ui.plain),
-        Mode::Queue => draw_queue(frame, area, &snapshot.active, ui.plain),
+        Mode::Help => draw_help(frame, area, &snapshot.active.palette, ui.plain),
+        Mode::Queue => draw_queue(frame, area, ui, &snapshot.active, ui.plain),
         Mode::Diag => draw_diag(frame, area, ui),
+        Mode::Sessions => draw_sessions(frame, area, ui, &snapshot.sessions, ui.plain),
+        Mode::Artifact => draw_artifact(frame, area, ui),
+        Mode::QuitConfirm => draw_quit_confirm(
+            frame,
+            area,
+            ui.quit_prompt
+                .as_deref()
+                .unwrap_or("active work in progress; quit anyway?"),
+            ui.plain,
+        ),
         Mode::Composer | Mode::Gate | Mode::AutoContinuePrompt | Mode::PolicyReview => {}
     }
     (visible_gate, layout)

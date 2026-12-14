@@ -4,32 +4,47 @@
 //! reads a view model; it never talks to `hc` nor interprets a terminal.
 
 mod actions;
+mod artifacts;
 mod delivery;
 mod gates;
 mod health;
+mod hooks;
 mod turns;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use sheeps_core::accounts::{AutoContinueChoice, should_auto_continue};
 use sheeps_core::chat::{
-    ChatApproval, ChatApprovalId, Fence, FencePolicy, GateState, Manifest, MessageId, Origin, Part,
-    PartId, QueueState, SessionId, SessionState, TrustedExecutables, TurnId,
+    AdapterHealth, ApprovalMode, ChatApproval, ChatApprovalId, EnsureTerminalRequest, Fence,
+    FencePolicy, GateState, Grant, GrantId, Manifest, MessageId, Origin, PROTOCOL_GENERATION, Part,
+    PartId, QueueState, SessionId, SessionState, TerminalBinding, TrustedExecutables, TurnEndMode,
+    TurnId,
 };
+use sheeps_core::memory::EpisodeId;
 use sheeps_core::ports::{Clock, IdGenerator, UlidIdGenerator};
 use sheeps_core::time::Timestamp;
 use sheeps_store::chat_model::{
     ChatConnection, ChatSessionRecord, ChatTimelinePage, NewChatMessage, NewChatPart,
-    NewChatSession, NewQueueItem, SubmitChatMessage,
+    NewChatSession, NewQueueItem, ResendChatItem, SubmitChatMessage,
 };
 use sheeps_store::{SetWaitAutoContinue, Store};
 
-use super::view::{AutoContinuePromptView, ChatSnapshot, ViewContext, build_snapshot};
+use super::view::{
+    AdapterMetricsView, ArtifactSummary, AutoContinuePromptView, ChatSnapshot, ViewContext,
+    build_snapshot,
+};
 use actions::ActiveActionPolicy;
 
 #[allow(unused_imports)]
 pub use actions::{ActionPolicy, ActionRule};
+#[allow(unused_imports)]
+pub use artifacts::{
+    ComposerAttachment, DiffFileEntry, DiffScope, ExportFormat, ExportOutcome, GitDiffReport,
+    redact_sensitive,
+};
+#[allow(unused_imports)]
+pub use hooks::{ActiveAccountLease, FROZEN_CORE_TOKEN_BUDGET, account_codex_home};
 
 pub(crate) const ACK_TIMEOUT_MS: u64 = 90_000;
 pub(crate) const TURN_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
@@ -157,6 +172,20 @@ pub struct ChatCoordinator {
     config_path: Option<PathBuf>,
     auto_continue_once_sessions: HashSet<SessionId>,
     pending_auto_continue: Option<PendingAutoContinuePrompt>,
+    pub(crate) write_scopes: artifacts::WriteScopeTracker,
+    pub(crate) turn_base_refs: BTreeMap<SessionId, String>,
+    pub(crate) pending_attachments: Vec<ComposerAttachment>,
+    pub(crate) last_core_id: Option<String>,
+    pub(crate) event_seq: u64,
+    pub(crate) limited_adapter: bool,
+    pub(crate) manifest_hash: Option<String>,
+    pub(crate) incompatible_generation: Option<String>,
+    pub(crate) reconnect_attempts: u32,
+    pub(crate) next_reconnect_at: Option<Timestamp>,
+    pub(crate) last_metrics: AdapterMetricsView,
+    pub(crate) active_account_lease: Option<ActiveAccountLease>,
+    pub(crate) last_episode_id: Option<EpisodeId>,
+    pub(crate) frozen_core_context: Option<String>,
 }
 
 impl ChatCoordinator {
@@ -172,9 +201,14 @@ impl ChatCoordinator {
         let mut ids = UlidIdGenerator;
         let now = clock.now();
         let mut store = store;
+        let mut adapter = adapter;
+        let initial_core_id = match adapter.health() {
+            AdapterHealth::Ready { core_id } => Some(core_id),
+            AdapterHealth::Unavailable { .. } => None,
+        };
         store
-            .reconcile_chat(now)
-            .map_err(|error| format!("chat reconcile: {error}"))?;
+            .reconcile_chat_boot(initial_core_id.as_deref(), now)
+            .map_err(|error| format!("chat boot reconcile: {error}"))?;
         store
             .expire_chat_approvals(now)
             .map_err(|error| format!("chat approvals: {error}"))?;
@@ -262,6 +296,28 @@ impl ChatCoordinator {
             .as_ref()
             .map(|active| active.fence_policy.clone())
             .unwrap_or_else(|| FencePolicy::restrictive("policy-1", executables.clone()));
+        let manifest = adapter.manifest().clone();
+        let manifest_hash = manifest.hash().map(|h| h.to_string());
+        if let Ok(manifest_json) = serde_json::to_value(&manifest) {
+            let _ = store.upsert_adapter_manifest(
+                &manifest.adapter_id,
+                &manifest.adapter_version,
+                manifest_json,
+                now,
+            );
+        }
+        let limited_adapter = manifest.adapter_version == "0"
+            && manifest.capabilities.approvals == ApprovalMode::None
+            && !manifest.capabilities.steer
+            && manifest.capabilities.turn_end == TurnEndMode::Timeout;
+        let incompatible_generation =
+            (manifest.core_generation != PROTOCOL_GENERATION).then(|| {
+                format!(
+                    "incompatible core_generation {} (expected {})",
+                    manifest.core_generation, PROTOCOL_GENERATION
+                )
+            });
+
         let mut coordinator = Self {
             store,
             adapter,
@@ -283,14 +339,31 @@ impl ChatCoordinator {
             session,
             notice: None,
             waiting_notified: HashSet::new(),
-            metrics_manifest: Manifest::minimal("stub"),
+            metrics_manifest: manifest,
             last_sweep: None,
             config_path: crate::config_store::config_file(),
             auto_continue_once_sessions: HashSet::new(),
             pending_auto_continue: None,
+            write_scopes: artifacts::WriteScopeTracker::default(),
+            turn_base_refs: BTreeMap::new(),
+            pending_attachments: Vec::new(),
+            last_core_id: initial_core_id,
+            event_seq: 0,
+            limited_adapter,
+            manifest_hash,
+            incompatible_generation,
+            reconnect_attempts: 0,
+            next_reconnect_at: None,
+            last_metrics: AdapterMetricsView::default(),
+            active_account_lease: None,
+            last_episode_id: None,
+            frozen_core_context: None,
         };
-        coordinator.metrics_manifest = coordinator.adapter.manifest().clone();
-        coordinator.refresh_health();
+        if let Some(reason) = &coordinator.incompatible_generation {
+            coordinator.notice = Some(reason.clone());
+        } else {
+            coordinator.refresh_health();
+        }
         Ok(coordinator)
     }
 
@@ -429,6 +502,11 @@ impl ChatCoordinator {
                 "adapter disconnected; ctrl+enter queues".to_owned(),
             ));
         }
+        if let Some(reason) = &self.incompatible_generation
+            && !force_queue
+        {
+            return Ok(SubmitResult::Blocked(reason.clone()));
+        }
 
         let queued_only = force_queue || record.state == SessionState::Working;
         let now = self.now();
@@ -444,6 +522,26 @@ impl ChatCoordinator {
             .ids
             .queue_item_id()
             .map_err(|_| "id generation failed".to_owned())?;
+        let mut parts = vec![NewChatPart {
+            id: part_id,
+            ordinal: 0,
+            part: Part::Text {
+                text: body.to_owned(),
+                markdown: true,
+            },
+        }];
+        let attachments = std::mem::take(&mut self.pending_attachments);
+        for (idx, attachment) in attachments.iter().enumerate() {
+            let att_part_id = self
+                .ids
+                .part_id()
+                .map_err(|_| "id generation failed".to_owned())?;
+            parts.push(NewChatPart {
+                id: att_part_id,
+                ordinal: (idx + 1) as u32,
+                part: attachment.to_part(),
+            });
+        }
         let submission = SubmitChatMessage {
             session_id: self.session,
             message: NewChatMessage {
@@ -452,14 +550,7 @@ impl ChatCoordinator {
                 origin: Origin::Human,
                 author_id: Some(actor),
                 reply_to: None,
-                parts: vec![NewChatPart {
-                    id: part_id,
-                    ordinal: 0,
-                    part: Part::Text {
-                        text: body.to_owned(),
-                        markdown: true,
-                    },
-                }],
+                parts,
                 created_at: now,
             },
             queue: Some(NewQueueItem {
@@ -517,8 +608,14 @@ impl ChatCoordinator {
             self.store
                 .expire_chat_approvals(now)
                 .map_err(|error| format!("gate expiry: {error}"))?;
-            self.refresh_health();
+            let health_due = self
+                .next_reconnect_at
+                .is_none_or(|next| now.as_millis() >= next.as_millis());
+            if health_due {
+                self.refresh_health();
+            }
             self.poll_turns(now)?;
+            let _ = self.heartbeat_account_lease();
             self.last_sweep = Some(now);
         }
         self.dispatch(now)?;
@@ -588,6 +685,7 @@ impl ChatCoordinator {
     /// only then will a decision be accepted.
     pub fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
         let now = self.now();
+        let ungated = self.metrics_manifest.capabilities.approvals == ApprovalMode::None;
         let mut snapshot = build_snapshot(
             &mut self.store,
             self.session,
@@ -597,9 +695,24 @@ impl ChatCoordinator {
                 manifest: &self.metrics_manifest,
                 policy_version: &self.policy.version,
                 role: &self.role,
+                limited_adapter: self.limited_adapter,
+                ungated,
+                metrics: &self.last_metrics,
+                pending_attachments: &self.pending_attachments,
             },
         )
         .map_err(|error| format!("view: {error}"))?;
+        if let Ok(artifacts) = self.store.list_chat_artifacts(self.session, None, None, 20) {
+            snapshot.active.artifacts = artifacts
+                .into_iter()
+                .map(|art| ArtifactSummary {
+                    id: art.id,
+                    kind: art.kind.word().to_owned(),
+                    title: art.title.unwrap_or_else(|| art.kind.word().to_owned()),
+                    size_bytes: art.size_bytes,
+                })
+                .collect();
+        }
         if let Some(gate) = &mut snapshot.active.gate {
             let candidate = ulid::Ulid::new().to_string();
             self.store
@@ -777,11 +890,372 @@ impl ChatCoordinator {
     pub fn role(&self) -> &str {
         &self.role
     }
+
+    pub fn set_limited_adapter(&mut self, limited: bool) {
+        self.limited_adapter = limited;
+    }
+
+    pub fn set_manifest_hash(&mut self, hash: Option<String>) {
+        self.manifest_hash = hash;
+    }
+
+    pub fn is_limited_adapter(&self) -> bool {
+        self.limited_adapter
+    }
+
+    pub fn is_ungated(&self) -> bool {
+        self.metrics_manifest.capabilities.approvals == ApprovalMode::None
+    }
+
+    pub fn core_id(&self) -> Option<&str> {
+        self.last_core_id.as_deref()
+    }
+
+    /// Updates capability-aware metrics reported by the adapter.
+    pub fn record_metrics(
+        &mut self,
+        tokens: Option<u64>,
+        cost_usd: Option<f64>,
+        context_used: Option<u64>,
+        context_limit: Option<u64>,
+    ) {
+        if self.metrics_manifest.capabilities.tokens {
+            self.last_metrics.tokens = tokens;
+        }
+        if self.metrics_manifest.capabilities.cost {
+            self.last_metrics.cost_usd = cost_usd;
+        }
+        if self.metrics_manifest.capabilities.context {
+            self.last_metrics.context_used = context_used;
+            self.last_metrics.context_limit = context_limit;
+        }
+    }
+
+    /// Cancels a queued item by its visible sequence number.
+    pub fn cancel_queue_item(&mut self, seq: u64) -> Result<(), String> {
+        let now = self.now();
+        let actor = self
+            .actor()
+            .map_err(|reason| format!("human identity unavailable: {reason}"))?
+            .to_owned();
+        let items = self
+            .store
+            .chat_queue(self.session)
+            .map_err(|error| format!("queue: {error}"))?;
+        let item = items
+            .into_iter()
+            .find(|item| item.seq == seq)
+            .ok_or_else(|| format!("queue item #{seq} not found"))?;
+        self.store
+            .cancel_chat_item(item.id, &actor, false, now)
+            .map_err(|error| format!("cancel #{seq}: {error}"))?;
+        self.notice = Some(format!("cancelled queue item #{seq}"));
+        Ok(())
+    }
+
+    /// Resends an `unknown` or `failed` queue item (`retry_of`), never auto-retrying.
+    pub fn resend_queue_item(&mut self, seq: u64) -> Result<u64, String> {
+        let now = self.now();
+        let actor = self
+            .actor()
+            .map_err(|reason| format!("human identity unavailable: {reason}"))?
+            .to_owned();
+        let items = self
+            .store
+            .chat_queue(self.session)
+            .map_err(|error| format!("queue: {error}"))?;
+        let old = items
+            .into_iter()
+            .find(|item| item.seq == seq)
+            .ok_or_else(|| format!("queue item #{seq} not found"))?;
+        let new_id = self
+            .ids
+            .queue_item_id()
+            .map_err(|_| "id generation failed".to_owned())?;
+        let message_id = self
+            .ids
+            .message_id()
+            .map_err(|_| "id generation failed".to_owned())?;
+        let part_id = self
+            .ids
+            .part_id()
+            .map_err(|_| "id generation failed".to_owned())?;
+        let created = self
+            .store
+            .resend_chat_item(ResendChatItem {
+                old_id: old.id,
+                new_item: NewQueueItem {
+                    id: new_id,
+                    body: old.body,
+                    created_at: now,
+                    retry_of: Some(old.id),
+                },
+                message_id,
+                part_id,
+                actor_id: actor,
+            })
+            .map_err(|error| format!("resend #{seq}: {error}"))?;
+        self.notice = Some(format!("queued resend #{} of #{seq}", created.seq));
+        Ok(created.seq)
+    }
+
+    /// Marks an `unknown` queue item as delivered with a human note.
+    pub fn mark_queue_item_delivered(&mut self, seq: u64, note: &str) -> Result<(), String> {
+        let now = self.now();
+        let actor = self
+            .actor()
+            .map_err(|reason| format!("human identity unavailable: {reason}"))?
+            .to_owned();
+        let items = self
+            .store
+            .chat_queue(self.session)
+            .map_err(|error| format!("queue: {error}"))?;
+        let item = items
+            .into_iter()
+            .find(|item| item.seq == seq)
+            .ok_or_else(|| format!("queue item #{seq} not found"))?;
+        self.store
+            .mark_chat_delivered(item.id, &actor, note, now)
+            .map_err(|error| format!("mark delivered #{seq}: {error}"))?;
+        self.notice = Some(format!("marked #{seq} delivered"));
+        Ok(())
+    }
+
+    /// Creates a new chat session in the same flock and switches to it (`/new`).
+    pub fn create_session(
+        &mut self,
+        bot: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<SessionId, String> {
+        let now = self.now();
+        let id = self
+            .ids
+            .session_id()
+            .map_err(|_| "id generation failed".to_owned())?;
+        let target_bot = bot
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.bot)
+            .to_owned();
+        let session_title = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("chat with {target_bot}"));
+        self.store
+            .create_chat_session(NewChatSession {
+                id,
+                flock_id: self.flock_id.clone(),
+                bot_id: target_bot.clone(),
+                title: session_title,
+                adapter_id: self.adapter_id.clone(),
+                created_at: now,
+            })
+            .map_err(|error| format!("create session: {error}"))?;
+        if let Ok(Some(sheep)) = self.store.active_bot_id_by_name(&target_bot) {
+            let _ = self.store.pin_chat_sheep_bot_id(id, sheep);
+        }
+        self.session = id;
+        self.waiting_notified.clear();
+        self.notice = Some(format!("created session {id} for {target_bot}"));
+        Ok(id)
+    }
+
+    /// Archives or restores a session in the flock.
+    pub fn archive_session(&mut self, session: SessionId, archived: bool) -> Result<(), String> {
+        let now = self.now();
+        self.store
+            .archive_chat_session(session, archived, now)
+            .map_err(|error| format!("archive session: {error}"))?;
+        self.notice = Some(if archived {
+            format!("archived {session}")
+        } else {
+            format!("restored {session}")
+        });
+        Ok(())
+    }
+
+    /// Active grants for the current session and flock (`/diag`).
+    pub fn active_grants(&mut self) -> Result<Vec<Grant>, String> {
+        let now = self.now();
+        self.store
+            .active_grants(&self.flock_id, Some(self.session), now)
+            .map_err(|error| format!("active grants: {error}"))
+    }
+
+    /// Revokes an active grant by id (`/diag`).
+    pub fn revoke_grant(&mut self, grant_id: GrantId) -> Result<(), String> {
+        let now = self.now();
+        let actor = self
+            .actor()
+            .map_err(|reason| format!("human identity unavailable: {reason}"))?
+            .to_owned();
+        self.store
+            .revoke_grant(grant_id, &actor, now)
+            .map_err(|error| format!("revoke grant: {error}"))?;
+        self.notice = Some(format!("revoked grant {grant_id}"));
+        Ok(())
+    }
+
+    /// Reconnects to the adapter immediately, clearing any pending backoff.
+    pub fn reconnect(&mut self) -> Result<(), String> {
+        self.reconnect_attempts = 0;
+        self.next_reconnect_at = None;
+        self.refresh_health();
+        Ok(())
+    }
+
+    /// Resumes a session whose terminal was lost by bumping `generation + 1` and
+    /// calling `ensure_terminal`.
+    pub fn resume_session(&mut self) -> Result<(), String> {
+        let now = self.now();
+        let record = self
+            .store
+            .get_chat_session(self.session)
+            .map_err(|error| format!("session: {error}"))?;
+        let next_gen = record.generation.saturating_add(1).max(1);
+        let binding = self
+            .adapter
+            .ensure_terminal(EnsureTerminalRequest {
+                session_id: record.id,
+                bot_id: record.bot_id.clone(),
+                sheep_bot_id: record.sheep_bot_id,
+                flock_id: self.flock_id.clone(),
+                generation: next_gen,
+                argv: self.command.clone(),
+                cwd: self.cwd.display().to_string(),
+            })
+            .map_err(|error| format!("resume session: {}", error.message))?;
+        let binding = TerminalBinding {
+            generation: next_gen,
+            ..binding
+        };
+        self.store
+            .set_chat_binding(record.id, Some(&binding), next_gen, ChatConnection::Ok, now)
+            .map_err(|error| format!("set binding: {error}"))?;
+        self.notice = Some(format!("resumed session (generation {next_gen})"));
+        Ok(())
+    }
+
+    /// Handles an `events.subscribe` gap (`missed` / `events_lost` / `seq_gap`).
+    pub fn handle_event_gap(
+        &mut self,
+        reason: &str,
+        expected_seq: u64,
+        observed_seq: Option<u64>,
+    ) -> Result<(), String> {
+        let now = self.now();
+        self.store
+            .reconcile_chat(now)
+            .map_err(|error| format!("reconcile on event gap: {error}"))?;
+        if let Some(core_id) = self.last_core_id.as_deref() {
+            let seq = observed_seq.unwrap_or(self.event_seq);
+            let _ = self.store.set_event_cursor(self.session, core_id, seq);
+            self.event_seq = seq;
+        }
+        self.system_message(
+            &format!(
+                "reconciled after event gap ({reason}): expected seq {expected_seq}, observed {:?}",
+                observed_seq
+            ),
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Updates the persisted `event_cursors` row for the active session.
+    pub fn update_event_cursor(&mut self, core_id: &str, seq: u64) -> Result<(), String> {
+        self.event_seq = seq;
+        self.last_core_id = Some(core_id.to_owned());
+        self.store
+            .set_event_cursor(self.session, core_id, seq)
+            .map(|_| ())
+            .map_err(|error| format!("event cursor: {error}"))
+    }
+
+    /// Returns `Some(reason)` if quitting now could abandon an active turn or gate.
+    pub fn can_quit_safely(&mut self) -> Result<Option<String>, String> {
+        let record = self
+            .store
+            .get_chat_session(self.session)
+            .map_err(|error| format!("session: {error}"))?;
+        let pending = self
+            .store
+            .pending_chat_approvals(self.session)
+            .map_err(|error| format!("gates: {error}"))?;
+        if !pending.is_empty() {
+            return Ok(Some(format!(
+                "{} pending approval gate(s); quit anyway? [y/N]",
+                pending.len()
+            )));
+        }
+        if record.state == SessionState::Working {
+            return Ok(Some(
+                "turn is currently working; quit anyway? [y/N]".to_owned(),
+            ));
+        }
+        Ok(None)
+    }
+
+    /// Returns a diagnostic report string for `/diag`.
+    pub fn diag_summary(&mut self) -> Result<String, String> {
+        let session = self
+            .store
+            .get_chat_session(self.session)
+            .map_err(|error| format!("session: {error}"))?;
+        let grants = self.active_grants()?;
+        let cursor = self.store.get_event_cursor(self.session).ok().flatten();
+        let mut lines = vec![
+            format!("session: {}", session.id),
+            format!("flock: {}", self.flock_id),
+            format!(
+                "adapter: {} (v{})",
+                self.adapter_id, self.metrics_manifest.adapter_version
+            ),
+            format!(
+                "manifest_hash: {}",
+                self.manifest_hash.as_deref().unwrap_or("—")
+            ),
+            format!("policy_version: {}", self.policy.version),
+            format!("core_id: {}", self.last_core_id.as_deref().unwrap_or("—")),
+            format!(
+                "terminal_binding: {}",
+                session
+                    .terminal_binding
+                    .as_ref()
+                    .and_then(|v| v.get("terminal_id").and_then(|t| t.as_str()))
+                    .unwrap_or("none")
+            ),
+            format!(
+                "badges: limited_adapter={} ungated={}",
+                self.limited_adapter,
+                self.is_ungated()
+            ),
+            format!(
+                "event_cursor: {}",
+                cursor
+                    .map(|c| format!("{}@{}", c.core_id, c.last_core_seq))
+                    .unwrap_or_else(|| "none".to_owned())
+            ),
+            format!("active_grants: {}", grants.len()),
+        ];
+        for g in &grants {
+            lines.push(format!(
+                "  - {} [{}] {}",
+                g.id,
+                g.scope.word(),
+                g.command_pattern
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
 }
 
 #[cfg(test)]
 mod auto_continue_tests;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod m4_m6_tests;
 #[cfg(test)]
 mod tests;
