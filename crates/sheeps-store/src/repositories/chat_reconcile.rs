@@ -321,10 +321,10 @@ fn freeze_session_unknown(
     now: Timestamp,
     report: &mut crate::chat_model::ChatBootReconcileReport,
 ) -> Result<(), StoreError> {
-    let (state, archived): (String, Option<i64>) = transaction.query_row(
-        "SELECT state, archived_at_ms FROM chat_sessions WHERE id = ?1",
+    let archived: Option<i64> = transaction.query_row(
+        "SELECT archived_at_ms FROM chat_sessions WHERE id = ?1",
         [session.to_string()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     )?;
     if archived.is_some() {
         return Ok(());
@@ -334,9 +334,7 @@ fn freeze_session_unknown(
         rusqlite::params![session.to_string(), ms(now)],
     )?;
     let new_state = refresh_session_state(transaction, session, now)?;
-    if state != "unknown" && new_state == sheeps_core::chat::SessionState::Unknown {
-        report.sessions_frozen_unknown += 1;
-    } else if new_state == sheeps_core::chat::SessionState::Unknown {
+    if new_state == sheeps_core::chat::SessionState::Unknown {
         report.sessions_frozen_unknown += 1;
     }
     event(

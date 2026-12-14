@@ -1,8 +1,9 @@
 use sheeps_core::chat::{SessionId, SessionState};
 use sheeps_core::ids::{BotId, MemoryId, RunId};
 use sheeps_core::memory::{
-    Confidence, MemoryActor, MemoryKind, MemoryOrigin, MemoryQuery, MemoryReadScope, MemoryScope,
-    MemoryStatus, MemoryWriteContext, NewMemory, Trust, Verification, WorkspaceId,
+    Confidence, MemoryActor, MemoryKind, MemoryOrigin, MemoryQuery, MemoryReadScope,
+    MemoryRevision, MemoryScope, MemoryStatus, MemoryWriteContext, NewMemory, Trust, Verification,
+    WorkspaceId,
 };
 use sheeps_core::model::HumanId;
 use sheeps_core::secret::SecretRef;
@@ -636,7 +637,7 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
                 },
                 kind: MemoryKind::Fact,
                 subject: "Database".to_owned(),
-                body: "Postgres is shared on core".to_owned(),
+                body: "Postgres temporary note".to_owned(),
                 tags: vec!["infra".to_owned()],
                 status: MemoryStatus::Active,
                 trust: Trust::Trusted,
@@ -657,6 +658,18 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
         )
         .unwrap()
         .record;
+    let m2_dup = store
+        .revise_memory(
+            m2_dup.id,
+            MemoryRevision {
+                body: Some("Postgres is shared on core".to_owned()),
+                ..MemoryRevision::default()
+            },
+            human.clone(),
+            Some("converge duplicate content"),
+            Timestamp::from_millis(1_150),
+        )
+        .unwrap();
 
     let m3_stale = store
         .create_memory(
