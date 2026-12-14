@@ -226,7 +226,7 @@ pub fn run_grants(command: GrantsCommand) -> Result<(), String> {
             Ok(())
         }
         GrantsAction::Revoke { grant_id, json } => {
-            let id: GrantId = grant_id.parse().map_err(|e| e.to_string())?;
+            let id = GrantId::parse(&grant_id).map_err(|e| e.to_string())?;
             let mut store = ctx.open_store().map_err(|e| e.to_string())?;
             let revoked = store
                 .revoke_grant(id, "human:cli", now_ts())

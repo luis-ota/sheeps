@@ -23,7 +23,7 @@ use sheeps_web_tools::class::{SearchTool, WebTool};
 use sheeps_web_tools::egress::{OriginAllowlist, VerifiedEgressCell};
 use sheeps_web_tools::error::{ToolError, ToolResult};
 use sheeps_web_tools::ports::{EgressProof, NotificationSink};
-use sheeps_web_tools::protocol::{CacheLayer, ToolOutcome};
+use sheeps_web_tools::protocol::ToolOutcome;
 use sheeps_web_tools::search::SqliteSearchCacheStore;
 use sheeps_web_tools::web::AddressResolver;
 use sheeps_web_tools::{
@@ -323,7 +323,7 @@ async fn production_composition_executes_against_local_fake_servers_and_persists
     match first_search {
         ToolOutcome::Search(outcome) => {
             assert_eq!(outcome.results.len(), 1);
-            assert_eq!(outcome.cache.layer, None);
+            assert!(!outcome.cache.hit);
         }
         other => panic!("unexpected search outcome: {other:?}"),
     }
@@ -346,10 +346,7 @@ async fn production_composition_executes_against_local_fake_servers_and_persists
         .unwrap();
     match second_search {
         ToolOutcome::Search(outcome) => {
-            assert!(matches!(
-                outcome.cache.layer,
-                Some(CacheLayer::L1 | CacheLayer::L2)
-            ));
+            assert!(outcome.cache.hit);
         }
         other => panic!("unexpected cached search outcome: {other:?}"),
     }
