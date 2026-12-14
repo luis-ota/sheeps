@@ -155,7 +155,13 @@ class PtySession:
 
     def screen_lines(self) -> list[str]:
         if self.screen is not None:
-            return list(self.screen.display)
+            lines: list[str] = []
+            for y in range(self.screen.lines):
+                row = self.screen.buffer[y]
+                lines.append(
+                    "".join((row[x].data or " ") for x in range(self.screen.columns))
+                )
+            return lines
         return clean(bytes(self.raw)).splitlines()
 
     def screen_text(self) -> str:
@@ -165,7 +171,7 @@ class PtySession:
         """Return 1-based (col, row) of `needle` on the rendered VT100 screen."""
         if self.screen is None:
             return None
-        for row_idx, line in enumerate(self.screen.display):
+        for row_idx, line in enumerate(self.screen_lines()):
             col_idx = line.find(needle)
             if col_idx >= 0:
                 return (col_idx + 1, row_idx + 1)

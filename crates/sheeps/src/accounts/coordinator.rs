@@ -1,6 +1,7 @@
 use std::io::IsTerminal;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use super::runtime::{CoordinatorLock, actor, engine_root, now_ms};
 /// Embeddable background handle for the accounts coordinator (TUI & `sheeps serve` startup).
 pub struct CoordinatorHandle {
     stop_flag: Arc<AtomicBool>,
+    stop_tx: Option<Sender<()>>,
     join_handle: Option<JoinHandle<()>>,
 }
 
@@ -38,12 +40,19 @@ impl CoordinatorHandle {
         }
         let stop_flag = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop_flag);
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let join_handle = thread::Builder::new()
             .name("sheeps-accounts-coordinator".to_string())
             .spawn(move || {
-                while !worker_stop.load(Ordering::Relaxed) {
+                while !worker_stop.load(Ordering::Acquire) {
                     let _ = coordinator_tick_with_context(&context);
-                    thread::sleep(Duration::from_millis(interval_ms));
+                    if worker_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match stop_rx.recv_timeout(Duration::from_millis(interval_ms)) {
+                        Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
                 }
             })
             .map_err(|err| {
@@ -51,6 +60,7 @@ impl CoordinatorHandle {
             })?;
         Ok(Self {
             stop_flag,
+            stop_tx: Some(stop_tx),
             join_handle: Some(join_handle),
         })
     }
@@ -68,7 +78,10 @@ impl CoordinatorHandle {
 
     /// Signals the background coordinator to stop and joins its thread if still running.
     pub fn shutdown(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
