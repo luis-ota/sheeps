@@ -80,7 +80,7 @@ pub enum GrantsAction {
 fn now_ts() -> Timestamp {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0);
     Timestamp::from_millis(ms)
 }
@@ -193,7 +193,7 @@ pub fn run_grants(command: GrantsCommand) -> Result<(), String> {
                 }
             };
             let session_id = match session {
-                Some(s) => Some(s.parse::<SessionId>().map_err(|e| e.to_string())?),
+                Some(s) => Some(SessionId::parse(&s).map_err(|e| e.to_string())?),
                 None => None,
             };
             let grants = if ctx.state_path.exists() {
@@ -218,8 +218,8 @@ pub fn run_grants(command: GrantsCommand) -> Result<(), String> {
             } else {
                 for g in grants {
                     println!(
-                        "{}  scope={:?}  action={}  expires={}",
-                        g.id, g.scope, g.action_kind, g.expires_at
+                        "{}  scope={:?}  command={}  expires={}",
+                        g.id, g.scope, g.command_hash, g.expires_at
                     );
                 }
             }

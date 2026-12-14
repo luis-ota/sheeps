@@ -131,11 +131,12 @@ fn wire_composition(
     let bot_id = BotId::from_ulid(ulid::Ulid::new());
     let run_id = RunId::from_ulid(ulid::Ulid::new());
 
-    let mut search_grant = SearchGrant::empty().tools([SearchTool::Search, SearchTool::Status]);
+    let mut search_grant = SearchGrant::empty().tools([SearchTool::Query, SearchTool::Status]);
     search_grant.max_class = ApprovalClass::A1;
     search_grant.region = region;
 
-    let mut web_grant = WebGrant::empty().tools([WebTool::Fetch, WebTool::Crawl, WebTool::Status]);
+    let mut web_grant =
+        WebGrant::empty().tools([WebTool::Read, WebTool::CrawlStart, WebTool::CrawlStatus]);
     web_grant.max_class = ApprovalClass::A1;
     web_grant.allow_http = allow_http;
     if let Some(orig) = origin {
@@ -157,8 +158,8 @@ fn wire_composition(
     let netns_root = std::env::var_os("SHEEPS_WEB_NETNS_ROOT").map(PathBuf::from);
     let cell_digest = std::env::var("SHEEPS_WEB_CELL_DIGEST")
         .ok()
-        .and_then(|s| ContentHash::parse(&s).ok())
-        .unwrap_or_else(|| ContentHash::sha256_bytes(b"sheeps-web-cell"));
+        .and_then(|s| ContentHash::from_hex(&s).ok())
+        .unwrap_or_else(|| ContentHash::compute_bytes(b"sheeps-web-cell"));
 
     let wiring = LocalCellWiring {
         audit_path: audit_db_path(ctx),

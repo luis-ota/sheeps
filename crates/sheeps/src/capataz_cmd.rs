@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use serde_json::json;
+use sheeps_core::ContentHash;
+use sheeps_core::models::ModelPlan;
 use sheeps_core::policy::CliRoutingConfig;
 use sheeps_store::{CapatazPhase, WorkspaceRecord};
 
@@ -161,13 +163,15 @@ pub fn run(command: CapatazCommand) -> Result<(), String> {
             };
             let routing_preview = CliRoutingConfig {
                 primary_cli: cfg.brain.cli.clone().unwrap_or_else(|| "codex".to_owned()),
+                models: ModelPlan {
+                    simple: cfg.brain.simple_model.clone(),
+                    medium: cfg.brain.medium_model.clone(),
+                    complex: cfg.brain.complex_model.clone(),
+                },
                 fallback_cli: cfg.brain.fallback_cli.clone(),
-                simple_model: cfg.brain.simple_model.clone(),
-                medium_model: cfg.brain.medium_model.clone(),
-                complex_model: cfg.brain.complex_model.clone(),
-                simple_max_input_tokens: cfg.brain.routing.simple_max_input_tokens,
-                complex_min_plan_steps: cfg.brain.routing.complex_min_plan_steps,
-                audit: cfg.brain.routing.audit,
+                fallback_models: None,
+                config_version: 1,
+                detection_snapshot_hash: ContentHash::compute_bytes(b"preview"),
             };
             if json || !std::io::stdout().is_terminal() {
                 println!(
@@ -177,9 +181,9 @@ pub fn run(command: CapatazCommand) -> Result<(), String> {
                         "routing": {
                             "primary_cli": routing_preview.primary_cli,
                             "fallback_cli": routing_preview.fallback_cli,
-                            "simple_model": routing_preview.simple_model,
-                            "medium_model": routing_preview.medium_model,
-                            "complex_model": routing_preview.complex_model,
+                            "simple_model": routing_preview.models.simple,
+                            "medium_model": routing_preview.models.medium,
+                            "complex_model": routing_preview.models.complex,
                         }
                     }))
                     .map_err(|e| e.to_string())?
@@ -240,12 +244,19 @@ pub fn run(command: CapatazCommand) -> Result<(), String> {
             json,
         } => {
             let store = ctx.open_store().map_err(|e| e.to_string())?;
-            let bindings = store
-                .list_steward_bindings(&workspace, steward.as_deref(), true)
+            let mut bindings = store
+                .list_steward_bindings(&workspace)
                 .map_err(|e| e.to_string())?;
-            let shares = store
-                .list_sheep_shares_for_target(&workspace, true)
+            bindings.retain(|b| {
+                b.active
+                    && steward
+                        .as_deref()
+                        .is_none_or(|steward_id| b.steward_id == steward_id)
+            });
+            let mut shares = store
+                .list_sheep_shares_for_target(&workspace, None)
                 .map_err(|e| e.to_string())?;
+            shares.retain(|s| s.revoked_at_ms.is_none());
             if json || !std::io::stdout().is_terminal() {
                 println!(
                     "{}",

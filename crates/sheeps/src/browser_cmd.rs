@@ -1,6 +1,6 @@
 //! Browser runtime and capability grant CLI (`sheeps browser`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -11,8 +11,8 @@ use sheeps_browser::adapter::cli::SystemCommandRunner;
 use sheeps_browser::detect::{PINNED_VERSION, probe_path};
 use sheeps_browser::{
     ApprovalClass, ApprovalKey, BrowserGrant, BrowserRuntime, BrowserTool, CliBrowseAdapter,
-    ContentTaint, DataClass, LocalArtifacts, Origin, Principal, ProfileFiles, ProfileId,
-    StoreAuditSink, StoreGrantRepository, SystemClock, ToolCall, UlidHandleGenerator,
+    ContentTaint, LocalArtifacts, Origin, Principal, ProfileFiles, ProfileId, StoreAuditSink,
+    StoreGrantRepository, SystemClock, ToolCall, UlidHandleGenerator,
 };
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_store::NewBrowserGrant;
@@ -203,11 +203,17 @@ fn load_effective_grant(
         .list_active_browser_grants(workspace, bot_id, now_ms())
         .map_err(|e| e.to_string())?;
     if let Some(rec) = records.into_iter().next() {
+        let max_class = match rec.max_class {
+            sheeps_store::BrowserApprovalClass::A0 => ApprovalClass::A0,
+            sheeps_store::BrowserApprovalClass::A1 => ApprovalClass::A1,
+            sheeps_store::BrowserApprovalClass::A2 => ApprovalClass::A2,
+            sheeps_store::BrowserApprovalClass::A3 => ApprovalClass::A3,
+        };
         let mut grant = BrowserGrant::empty()
-            .max_class(ApprovalClass::from_word(rec.max_class.word()).unwrap_or(ApprovalClass::A0))
+            .max_class(max_class)
             .authenticated_sessions(rec.allow_authenticated_sessions);
         for t in rec.tools {
-            if let Some(parsed) = BrowserTool::parse(&t) {
+            if let Ok(parsed) = BrowserTool::parse(&t) {
                 grant.tools.insert(parsed);
             }
         }
@@ -262,7 +268,7 @@ pub fn run(command: BrowserCommand) -> Result<(), String> {
             let profiles = if ctx.state_path.exists() {
                 let store = ctx.open_store().map_err(|e| e.to_string())?;
                 store
-                    .list_browser_profile_auth(workspace.as_deref())
+                    .list_browser_profile_auth(workspace.as_deref().unwrap_or("default"))
                     .map_err(|e| e.to_string())?
             } else {
                 Vec::new()
@@ -357,14 +363,14 @@ pub fn run(command: BrowserCommand) -> Result<(), String> {
                     workspace_id: workspace,
                     bot_id,
                     run_id: None,
-                    tools: tools_set,
+                    tools: tools_set.into_iter().collect(),
                     max_class: class,
-                    origins: origins_set,
-                    profiles: profiles_set,
+                    origins: origins_set.into_iter().collect(),
+                    profiles: profiles_set.into_iter().collect(),
                     provider_clearance: sheeps_store::BrowserDataClass::Public,
                     allow_new_origins: false,
                     upload_clearance: sheeps_store::BrowserDataClass::Public,
-                    upload_destinations: BTreeMap::new(),
+                    upload_destinations: json!({}),
                     allow_authenticated_sessions: allow_auth,
                     version: 1,
                     issued_by: "cli-operator".to_owned(),
@@ -433,15 +439,7 @@ pub fn run(command: BrowserCommand) -> Result<(), String> {
             let outcome = runtime
                 .invoke(&principal, ToolCall::new(tool, parsed_args))
                 .map_err(|e| e.to_string())?;
-            if json || !std::io::stdout().is_terminal() {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
-                );
-            } else {
-                println!("{outcome:?}");
-            }
-            Ok(())
+            emit_outcome(json, &outcome)
         }
         BrowserAction::Handoff {
             profile,
@@ -467,15 +465,20 @@ pub fn run(command: BrowserCommand) -> Result<(), String> {
             let outcome = runtime
                 .invoke(&principal, call)
                 .map_err(|e| e.to_string())?;
-            if json || !std::io::stdout().is_terminal() {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?
-                );
-            } else {
-                println!("{outcome:?}");
-            }
-            Ok(())
+            emit_outcome(json, &outcome)
         }
     }
+}
+
+fn emit_outcome(json: bool, outcome: &sheeps_browser::ToolOutcome) -> Result<(), String> {
+    if json || !std::io::stdout().is_terminal() {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({ "outcome": format!("{outcome:?}") }))
+                .map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("{outcome:?}");
+    }
+    Ok(())
 }
