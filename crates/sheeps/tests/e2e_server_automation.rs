@@ -477,7 +477,7 @@ async fn server_http_runs_idempotency_cancel_and_sse_resume() {
         .send()
         .await
         .expect("POST /v1/runs/{id}/cancel");
-    assert_eq!(cancelled.status().as_u16(), 200);
+    assert_eq!(cancelled.status().as_u16(), 202);
     let cancelled_json: Value = cancelled.json().await.expect("parse cancel response");
     assert_eq!(cancelled_json["run_id"], json!(run_id));
 
