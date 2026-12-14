@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use serde_json::json;
+use sheeps_core::ids::MemoryId;
 use sheeps_core::memory::{
-    Confidence, EpisodeFilter, EpisodeId, EpisodeSeal, MemoryActor, MemoryId, MemoryKind,
-    MemoryOrigin, MemoryQuery, MemoryReadScope, MemoryScope, MemoryStatus, MemoryWriteContext,
-    NewMemory, Trust, Verification, WorkspaceId,
+    Confidence, EpisodeFilter, EpisodeId, EpisodeSeal, MemoryActor, MemoryKind, MemoryOrigin,
+    MemoryQuery, MemoryReadScope, MemoryScope, MemoryStatus, MemoryWriteContext, NewMemory, Trust,
+    Verification, WorkspaceId,
 };
 use sheeps_core::model::HumanId;
 use sheeps_core::time::Timestamp;
@@ -75,7 +76,7 @@ pub enum MemoryAction {
     Verify {
         /// memory ULID
         id: String,
-        /// verification state (verified, disputed, unverified)
+        /// verification state (verified, rejected, unverified)
         #[arg(long, default_value = "verified")]
         state: String,
         /// emit json output
@@ -149,9 +150,33 @@ pub enum MemoryAction {
 fn now_ts() -> Timestamp {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0);
     Timestamp::from_millis(ms)
+}
+
+fn purge_entry_json(entry: &sheeps_store::PurgeQueueEntry) -> serde_json::Value {
+    json!({
+        "record_id": entry.record_id,
+        "requested_by": entry.requested_by,
+        "approved_by": entry.approved_by,
+        "reason": entry.reason,
+        "execute_after_ms": entry.execute_after.as_millis(),
+        "created_at_ms": entry.created_at.as_millis(),
+        "cancelled_at_ms": entry.cancelled_at.map(Timestamp::as_millis),
+        "purged_at_ms": entry.purged_at.map(Timestamp::as_millis),
+    })
+}
+
+fn projection_report_json(report: &sheeps_store::MemoryProjectionReport) -> serde_json::Value {
+    json!({
+        "path": report.path,
+        "record_count": report.record_count,
+        "active_tokens": report.active_tokens,
+        "content_hash": report.content_hash,
+        "document_hash": report.document_hash,
+        "backup_path": report.backup_path,
+    })
 }
 
 fn human_ctx() -> Result<MemoryWriteContext, String> {
@@ -176,11 +201,7 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
             json,
         } => {
             let ws = WorkspaceId::new(&workspace).map_err(|e| e.to_string())?;
-            let read_scope = MemoryReadScope {
-                workspace: ws,
-                channels: Vec::new(),
-                sheep: None,
-            };
+            let read_scope = MemoryReadScope::workspace(ws);
             let mut mem_query = MemoryQuery::new(read_scope).with_text(query);
             mem_query.limit = limit.clamp(1, 50);
             let store = ctx.open_store().map_err(|e| e.to_string())?;
@@ -195,11 +216,11 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
             } else {
                 for hit in page.hits {
                     println!(
-                        "{}  [{}]  {}  (score={})",
+                        "{}  [{}]  {}  (rank={:?})",
                         hit.record.id,
                         hit.record.kind.as_str(),
                         hit.record.subject,
-                        hit.score
+                        hit.rank
                     );
                 }
             }
@@ -287,11 +308,11 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
             let mem_id = parse_memory_id(&id)?;
             let verification = match state.to_ascii_lowercase().as_str() {
                 "verified" => Verification::Verified,
-                "disputed" => Verification::Disputed,
+                "rejected" => Verification::Rejected,
                 "unverified" => Verification::Unverified,
                 _ => {
                     return Err(format!(
-                        "invalid state '{state}'; expected verified|disputed|unverified"
+                        "invalid state '{state}'; expected verified|rejected|unverified"
                     ));
                 }
             };
@@ -319,7 +340,7 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
             let mut store = ctx.open_store().map_err(|e| e.to_string())?;
             let now = now_ts();
             if delay_secs > 0 {
-                let delay_ms = i64::try_from(delay_secs.saturating_mul(1000)).unwrap_or(i64::MAX);
+                let delay_ms = delay_secs.saturating_mul(1000);
                 let after = Timestamp::from_millis(now.as_millis().saturating_add(delay_ms));
                 let entry = store
                     .enqueue_memory_forget(mem_id, human_ctx()?, &reason, after, now)
@@ -327,12 +348,14 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                 if json || !std::io::stdout().is_terminal() {
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&entry).map_err(|e| e.to_string())?
+                        serde_json::to_string_pretty(&purge_entry_json(&entry))
+                            .map_err(|e| e.to_string())?
                     );
                 } else {
                     println!(
                         "enqueued forget for {} (execute_after_ms={})",
-                        entry.record_id, entry.execute_after_ms
+                        entry.record_id,
+                        entry.execute_after.as_millis()
                     );
                 }
             } else {
@@ -389,9 +412,10 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                     .list_purge_queue(include_completed)
                     .map_err(|e| e.to_string())?;
                 if json || !std::io::stdout().is_terminal() {
+                    let json_entries: Vec<_> = entries.iter().map(purge_entry_json).collect();
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(&json!({ "purge_queue": entries }))
+                        serde_json::to_string_pretty(&json!({ "purge_queue": json_entries }))
                             .map_err(|e| e.to_string())?
                     );
                 } else if entries.is_empty() {
@@ -400,7 +424,9 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                     for e in entries {
                         println!(
                             "{}  execute_after_ms={}  reason={}",
-                            e.record_id, e.execute_after_ms, e.reason
+                            e.record_id,
+                            e.execute_after.as_millis(),
+                            e.reason
                         );
                     }
                 }
@@ -420,10 +446,9 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                     .map_err(|e| format!("invalid episode ULID '{ep_str}': {e}"))?;
                 let ep_id = EpisodeId::from_ulid(ulid);
                 let seal_report = EpisodeSeal {
-                    summary: summary.unwrap_or_else(|| "sealed by cli operator".to_owned()),
-                    outcome: "completed".to_owned(),
-                    lessons: Vec::new(),
-                    decisions: Vec::new(),
+                    failures: Vec::new(),
+                    lessons: summary.into_iter().collect(),
+                    open_threads: Vec::new(),
                 };
                 let episode = store
                     .seal_episode(ep_id, seal_report, now_ts())
@@ -438,10 +463,7 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                 }
             } else {
                 let ws = WorkspaceId::new(&workspace).map_err(|e| e.to_string())?;
-                let filter = EpisodeFilter {
-                    workspace: Some(ws),
-                    ..Default::default()
-                };
+                let filter = EpisodeFilter::new(ws);
                 let episodes = store.list_episodes(filter).map_err(|e| e.to_string())?;
                 if json || !std::io::stdout().is_terminal() {
                     println!(
@@ -453,7 +475,13 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                     println!("no episodes recorded.");
                 } else {
                     for ep in episodes {
-                        println!("{}  run={}  status={:?}", ep.id, ep.run_id, ep.status);
+                        println!(
+                            "{}  run={}  outcome={:?}  sealed={}",
+                            ep.id,
+                            ep.run_id,
+                            ep.outcome,
+                            ep.is_sealed()
+                        );
                     }
                 }
             }
@@ -487,9 +515,10 @@ pub fn run(command: MemoryCommand) -> Result<(), String> {
                     .map_err(|e| e.to_string())?,
             };
             if json || !std::io::stdout().is_terminal() {
+                let json_reports: Vec<_> = reports.iter().map(projection_report_json).collect();
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&json!({ "projections": reports }))
+                    serde_json::to_string_pretty(&json!({ "projections": json_reports }))
                         .map_err(|e| e.to_string())?
                 );
             } else {

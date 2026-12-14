@@ -7,14 +7,14 @@ use std::path::PathBuf;
 
 use sheeps_core::accounts::{ContinuityMode, RouteRequest};
 use sheeps_core::chat::{MessageId, Origin, Part, PartId, TurnId, TurnOutcome};
-use sheeps_core::ids::{RunId, SheepId, WorkspaceId};
+use sheeps_core::ids::RunId;
 use sheeps_core::memory::{
-    EpisodeId, EpisodeOutcome, EpisodeSeal, MemoryQuery, MemoryReadScope, MemoryScope,
-    MemoryStatus, NewEpisode,
+    EpisodeId, EpisodeOutcome, EpisodeSeal, MemoryQuery, MemoryReadScope, MemoryStatus, NewEpisode,
+    SheepId, WorkspaceId,
 };
 use sheeps_store::account_model::{AdmitOutcome, AdmitRoute, HeartbeatAccountLease};
 use sheeps_store::chat_model::{NewChatMessage, NewChatPart};
-use sheeps_store::memory::projection::DEFAULT_CORE_BUDGET_TOKENS;
+use sheeps_store::memory::DEFAULT_CORE_BUDGET_TOKENS;
 use ulid::Ulid;
 
 use super::ChatCoordinator;
@@ -146,12 +146,16 @@ impl ChatCoordinator {
             .admit_route(AdmitRoute {
                 request: RouteRequest {
                     run_id,
+                    attempt_id: None,
                     pool_id: pool_id.to_owned(),
                     model: model.to_owned(),
                     model_family: None,
                     tier: None,
                     workspace: self.cwd.display().to_string(),
-                    continuity_mode: ContinuityMode::Fresh,
+                    preferred_account_id: None,
+                    required_account_id: None,
+                    current_account_id: None,
+                    continuity_mode: ContinuityMode::NewThread,
                 },
                 owner: owner.clone(),
                 reserved_tokens: 0,
@@ -179,10 +183,11 @@ impl ChatCoordinator {
                 self.active_account_lease = Some(binding.clone());
                 Ok(Some(binding))
             }
-            AdmitOutcome::Waiting { ticket, .. } => {
-                let _ = self.notify_rate_limit("pool capacity wait", Some(ticket.ticket_id));
+            AdmitOutcome::Waiting { ticket_id, .. } => {
+                let _ = self.notify_rate_limit("pool capacity wait", Some(ticket_id));
                 Ok(None)
             }
+            AdmitOutcome::Blocked { reason } => Err(format!("account route blocked: {reason:?}")),
         }
     }
 
@@ -214,15 +219,19 @@ impl ChatCoordinator {
         failures: Vec<String>,
     ) -> Result<EpisodeId, String> {
         let now = self.now();
-        let episode_id = EpisodeId::new();
-        let run_id = RunId::new();
-        let workspace = WorkspaceId::new();
-        let sheep = SheepId::new();
+        let episode_id = EpisodeId::from_ulid(Ulid::new());
+        let run_id = RunId::from_ulid(Ulid::new());
+        let workspace = WorkspaceId::new(&self.flock_id)
+            .or_else(|_| WorkspaceId::new("chat-workspace"))
+            .map_err(|error| format!("workspace id: {error}"))?;
+        let sheep = SheepId::new(&self.bot)
+            .or_else(|_| SheepId::new("chat-sheep"))
+            .map_err(|error| format!("sheep id: {error}"))?;
         let ep_outcome = match outcome {
             TurnOutcome::Succeeded => EpisodeOutcome::Succeeded,
             TurnOutcome::Failed => EpisodeOutcome::Failed,
             TurnOutcome::Cancelled => EpisodeOutcome::Cancelled,
-            TurnOutcome::Unknown => EpisodeOutcome::TimedOut,
+            TurnOutcome::Unknown => EpisodeOutcome::Unknown,
         };
         let created = self
             .store
@@ -282,8 +291,7 @@ impl ChatCoordinator {
     ) -> Result<String, String> {
         let budget = budget_tokens.clamp(1, FROZEN_CORE_TOKEN_BUDGET);
         let char_budget = budget.saturating_mul(4);
-        let scope = MemoryScope::workspace(workspace);
-        let read_scope = MemoryReadScope::new(workspace, vec![scope]);
+        let read_scope = MemoryReadScope::workspace(workspace);
         let page = self
             .store
             .search_memory(MemoryQuery {
@@ -308,7 +316,7 @@ impl ChatCoordinator {
             let line = format!(
                 "- [{}] {}: {}\n",
                 hit.record.kind.as_str(),
-                hit.record.key,
+                hit.record.subject,
                 hit.record.body
             );
             if out.len() + line.len() > char_budget {

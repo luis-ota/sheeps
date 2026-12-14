@@ -4,13 +4,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use sheeps_core::accounts::{WaitReason, WaitState};
 use sheeps_core::config::BrainRoutingConfig;
 use sheeps_core::models::ModelTier;
 use sheeps_core::policy::router::{
     CliRoutingConfig, FallbackTrigger, RoutingAuditEvent, RoutingDecision, RoutingSignals,
     route_turn,
 };
-use sheeps_store::{AdmitOutcome, RouteAdmission, WaitTicketRecord};
+use sheeps_store::AdmitOutcome;
 
 use super::AccountCliError;
 
@@ -20,13 +21,23 @@ use super::AccountCliError;
 pub enum M5RouteResult {
     /// An account in the pool was admitted and leased.
     PrimaryAccount {
-        admission: RouteAdmission,
+        route_id: String,
+        account_id: String,
+        lease_id: String,
+        fencing_token: u64,
+        selection_cycle: u64,
         decision: RoutingDecision,
         audit: RoutingAuditEvent,
     },
     /// The account pool was exhausted (or hit 429) and routed to `fallback_cli`.
     FallbackCli {
-        wait_ticket: WaitTicketRecord,
+        ticket_id: String,
+        reason: WaitReason,
+        candidate_accounts: Vec<String>,
+        wake_at_ms: Option<i64>,
+        generation: u64,
+        probe_count: u32,
+        ticket_state: WaitState,
         decision: RoutingDecision,
         audit: RoutingAuditEvent,
     },
@@ -37,16 +48,12 @@ pub fn map_tier_from_brain_config(
     brain_routing: &BrainRoutingConfig,
     signals: &RoutingSignals,
 ) -> ModelTier {
-    if signals.input_tokens >= brain_routing.complex_min_tokens
-        || signals.diff_lines >= brain_routing.complex_min_diff_lines
-    {
+    if signals.plan_steps >= brain_routing.complex_min_plan_steps {
         ModelTier::Complex
-    } else if signals.input_tokens >= brain_routing.medium_min_tokens
-        || signals.files_touched >= brain_routing.medium_min_files
-    {
-        ModelTier::Medium
-    } else {
+    } else if signals.input_tokens <= brain_routing.simple_max_input_tokens {
         ModelTier::Simple
+    } else {
+        ModelTier::Medium
     }
 }
 
@@ -63,7 +70,13 @@ pub fn route_with_fallback_on_exhaustion(
     fallback_tier_override: Option<ModelTier>,
 ) -> Result<M5RouteResult, AccountCliError> {
     match admit {
-        AdmitOutcome::Selected { admission, .. } => {
+        AdmitOutcome::Selected {
+            route_id,
+            account_id,
+            lease_id,
+            fencing_token,
+            selection_cycle,
+        } => {
             let (decision, audit) = route_turn(
                 config,
                 signals,
@@ -73,12 +86,24 @@ pub fn route_with_fallback_on_exhaustion(
             )
             .map_err(|code| AccountCliError::new(3, format!("routing policy denied: {code:?}")))?;
             Ok(M5RouteResult::PrimaryAccount {
-                admission,
+                route_id,
+                account_id,
+                lease_id,
+                fencing_token,
+                selection_cycle,
                 decision,
                 audit,
             })
         }
-        AdmitOutcome::Waiting { ticket, .. } => {
+        AdmitOutcome::Waiting {
+            ticket_id,
+            reason,
+            candidate_accounts,
+            wake_at_ms,
+            generation,
+            probe_count,
+            ticket_state,
+        } => {
             let (decision, audit) = route_turn(
                 config,
                 signals,
@@ -93,11 +118,21 @@ pub fn route_with_fallback_on_exhaustion(
                 )
             })?;
             Ok(M5RouteResult::FallbackCli {
-                wait_ticket: ticket,
+                ticket_id,
+                reason,
+                candidate_accounts,
+                wake_at_ms,
+                generation,
+                probe_count,
+                ticket_state,
                 decision,
                 audit,
             })
         }
+        AdmitOutcome::Blocked { reason } => Err(AccountCliError::new(
+            3,
+            format!("account admission blocked: {reason:?}"),
+        )),
     }
 }
 
@@ -168,9 +203,6 @@ pub fn prepare_cross_account_resume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sheeps_core::accounts::{
-        AccountId, PoolId, RouteDecision, RouteRequest, WaitReason, WaitState,
-    };
     use sheeps_core::hash::ContentHash;
     use sheeps_core::models::ModelPlan;
 
@@ -189,7 +221,7 @@ mod tests {
                 complex: Some("gemini-4-neon".to_string()),
             }),
             config_version: 1,
-            detection_snapshot_hash: ContentHash::from_bytes(b"snapshot"),
+            detection_snapshot_hash: ContentHash::from_bytes([0u8; 32]),
         }
     }
 
@@ -205,8 +237,17 @@ mod tests {
             ModelTier::Simple
         );
 
+        let medium = RoutingSignals {
+            input_tokens: brain_cfg.simple_max_input_tokens + 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            map_tier_from_brain_config(&brain_cfg, &medium),
+            ModelTier::Medium
+        );
+
         let complex = RoutingSignals {
-            input_tokens: brain_cfg.complex_min_tokens,
+            plan_steps: brain_cfg.complex_min_plan_steps,
             ..Default::default()
         };
         assert_eq!(
@@ -223,32 +264,14 @@ mod tests {
             plan_steps: 4,
             ..Default::default()
         };
-        let wait_ticket = WaitTicketRecord {
-            ticket_id: "wt-1".to_string(),
-            request: RouteRequest {
-                engine: "codex".to_string(),
-                provider: "openai".to_string(),
-                workspace: "/tmp/ws".to_string(),
-                pool_id: Some(PoolId::from("pool-1")),
-                estimated_tokens: 1000,
-                estimated_spend_micros: 0,
-            },
-            owner: "owner-1".to_string(),
-            state: WaitState::Waiting,
-            reason: WaitReason::QuotaExhausted,
-            generation: 1,
-            auto_continue_once: false,
-            reserved_tokens: 1000,
-            reserved_spend_micros: 0,
-            lease_ttl_ms: 60_000,
-            next_probe_at_ms: 0,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            last_error_code: Some("429".to_string()),
-        };
         let admit = AdmitOutcome::Waiting {
-            ticket: wait_ticket,
-            decision: RouteDecision::Wait,
+            ticket_id: "wt-1".to_string(),
+            reason: WaitReason::Capacity,
+            candidate_accounts: vec!["acct-1".to_string()],
+            wake_at_ms: Some(0),
+            generation: 1,
+            probe_count: 0,
+            ticket_state: WaitState::Waiting,
         };
         let result = route_with_fallback_on_exhaustion(admit, &cfg, &signals, true, None).unwrap();
         match result {
@@ -271,8 +294,8 @@ mod tests {
     fn prepares_portable_cross_account_resume_with_isolated_home() {
         let ctx = PortableResumeContext {
             run_id: "run-42".to_string(),
-            previous_account_id: AccountId::from("acct-1").to_string(),
-            target_account_id: AccountId::from("acct-2").to_string(),
+            previous_account_id: "acct-1".to_string(),
+            target_account_id: "acct-2".to_string(),
             engine: "codex".to_string(),
             provider: "openai".to_string(),
             workspace: "/tmp/ws".to_string(),

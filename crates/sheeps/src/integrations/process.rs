@@ -409,7 +409,15 @@ impl ExternalCommand {
         let request = sheeps_herdr::SpawnRequest {
             argv,
             cwd,
-            environment: foreground_env().into_iter().collect(),
+            environment: foreground_env()
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect(),
             labels,
             parent,
             keep: false,

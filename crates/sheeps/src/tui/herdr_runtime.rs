@@ -1058,25 +1058,34 @@ mod tests {
         remember(&known, &terminals, &record);
 
         let bound = terminal_for_bot(&known, &terminals, bot).expect("bound terminal");
-        let mut resized = None;
-        let res = rt.block_on(resize_with(bound.clone(), 42, 132, |t, r, c| async move {
-            resized = Some((t.as_display(), r, c));
-            Ok(())
+        let resized = Arc::new(Mutex::new(None));
+        let resized_slot = Arc::clone(&resized);
+        let res = rt.block_on(resize_with(bound.clone(), 42, 132, |t, r, c| {
+            let resized_slot = Arc::clone(&resized_slot);
+            async move {
+                *resized_slot.lock().unwrap() = Some((t.as_display(), r, c));
+                Ok(())
+            }
         }));
         assert!(res.is_ok());
-        assert_eq!(resized, Some((bound.as_display(), 42, 132)));
+        assert_eq!(
+            *resized.lock().unwrap(),
+            Some((bound.as_display(), 42, 132))
+        );
 
-        let mut mouse_bytes = None;
+        let mouse_bytes = Arc::new(Mutex::new(None));
+        let mouse_slot = Arc::clone(&mouse_bytes);
         let mouse_res = rt.block_on(send_mouse_with(bound.clone(), b"\x1b[<0;10;5M", |t, b| {
             let captured = b.to_vec();
+            let mouse_slot = Arc::clone(&mouse_slot);
             async move {
-                mouse_bytes = Some((t.as_display(), captured));
+                *mouse_slot.lock().unwrap() = Some((t.as_display(), captured));
                 Ok(())
             }
         }));
         assert!(mouse_res.is_ok());
         assert_eq!(
-            mouse_bytes,
+            *mouse_bytes.lock().unwrap(),
             Some((bound.as_display(), b"\x1b[<0;10;5M".to_vec()))
         );
     }
@@ -1084,10 +1093,9 @@ mod tests {
     #[test]
     fn store_approve_and_reject_project_and_clear_pending_approvals() {
         use sheeps_core::chat::{
-            ActionCommand, ActionKind, ChatApproval, ChatApprovalId, ChatSession, RiskClass,
-            SessionId,
+            ActionCommand, ActionKind, ChatApproval, ChatApprovalId, RiskClass, SessionId,
         };
-        use sheeps_store::chat_model::NewChatApproval;
+        use sheeps_store::chat_model::{NewChatApproval, NewChatSession};
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
@@ -1095,27 +1103,25 @@ mod tests {
         let now = Timestamp::from_millis(10_000);
         let bot_id = BotId::parse("01K46SHEEPS000000000000060").unwrap();
         let session_id = SessionId::from_ulid(ulid::Ulid::new());
-        let mut session = ChatSession::new(
-            session_id,
-            "flock-tui",
-            "mimosa",
-            "/tmp/ws",
-            "opencode",
-            now,
-        )
-        .expect("session");
-        session.sheep_bot_id = Some(bot_id);
-        store.create_chat_session(&session).expect("create session");
+        store
+            .create_chat_session(NewChatSession {
+                id: session_id,
+                flock_id: "flock-tui".into(),
+                bot_id: "mimosa".into(),
+                title: "/tmp/ws".into(),
+                adapter_id: "opencode".into(),
+                created_at: now,
+            })
+            .expect("create session");
         store
             .pin_chat_sheep_bot_id(session_id, bot_id)
             .expect("pin bot");
 
         let app_id_1 = ChatApprovalId::from_ulid(ulid::Ulid::new());
         let cmd_1 = ActionCommand::new(
-            ActionKind::Shell,
-            "/tmp/ws",
+            ActionKind::Exec,
             vec!["echo".into(), "hi".into()],
-            vec![],
+            "/tmp/ws",
             vec![],
         )
         .expect("cmd");
@@ -1124,7 +1130,7 @@ mod tests {
             session_id,
             None,
             cmd_1,
-            RiskClass::Low,
+            RiskClass::Execute,
             Some("run echo".into()),
             "v1",
             now,
@@ -1132,10 +1138,13 @@ mod tests {
         )
         .expect("approval");
         store
-            .request_chat_approval(NewChatApproval {
-                flock_id: "flock-tui".into(),
-                approval: approval_1,
-            })
+            .request_chat_approval(
+                NewChatApproval {
+                    flock_id: "flock-tui".into(),
+                    approval: approval_1,
+                },
+                now,
+            )
             .expect("insert approval");
 
         let pending = read_pending_approvals(Some(&path), 10_000);
@@ -1148,20 +1157,14 @@ mod tests {
         assert!(!after.contains_key(&bot_id));
 
         let app_id_2 = ChatApprovalId::from_ulid(ulid::Ulid::new());
-        let cmd_2 = ActionCommand::new(
-            ActionKind::Shell,
-            "/tmp/ws",
-            vec!["ls".into()],
-            vec![],
-            vec![],
-        )
-        .expect("cmd2");
+        let cmd_2 = ActionCommand::new(ActionKind::Exec, vec!["ls".into()], "/tmp/ws", vec![])
+            .expect("cmd2");
         let approval_2 = ChatApproval::request(
             app_id_2,
             session_id,
             None,
             cmd_2,
-            RiskClass::Low,
+            RiskClass::Execute,
             Some("list".into()),
             "v1",
             now,
@@ -1169,10 +1172,13 @@ mod tests {
         )
         .expect("approval2");
         store
-            .request_chat_approval(NewChatApproval {
-                flock_id: "flock-tui".into(),
-                approval: approval_2,
-            })
+            .request_chat_approval(
+                NewChatApproval {
+                    flock_id: "flock-tui".into(),
+                    approval: approval_2,
+                },
+                now,
+            )
             .expect("insert approval2");
         decide_approval_in_store(&path, bot_id, &app_id_2.to_string(), false, 10_600)
             .expect("reject chat gate");

@@ -148,7 +148,10 @@ pub fn run(command: ScheduleCommand) -> Result<(), String> {
             let timezone = IanaTimezone::parse(&tz).map_err(|e| e.to_string())?;
             let now = now_ms();
             let next = expr
-                .next_fire_after(Timestamp::from_millis(now), &timezone)
+                .next_fire_after(
+                    Timestamp::from_millis(u64::try_from(now).unwrap_or(0)),
+                    &timezone,
+                )
                 .map_err(|e| e.to_string())?;
             let missed_policy = match missed.to_ascii_lowercase().as_str() {
                 "skip" => MissedPolicy::Skip,
@@ -174,7 +177,10 @@ pub fn run(command: ScheduleCommand) -> Result<(), String> {
                     timezone: tz,
                     payload: payload_val,
                     state: ScheduleState::Enabled,
-                    next_fire_at_ms: Some(next.as_millis()),
+                    next_fire_at_ms: Some(
+                        i64::try_from(next.as_millis())
+                            .map_err(|_| "next fire timestamp overflow".to_owned())?,
+                    ),
                     missed_policy,
                     created_at_ms: now,
                 })
@@ -224,14 +230,20 @@ pub fn run(command: ScheduleCommand) -> Result<(), String> {
             let timezone = IanaTimezone::parse(&current.timezone).map_err(|e| e.to_string())?;
             let now = now_ms();
             let next = expr
-                .next_fire_after(Timestamp::from_millis(now), &timezone)
+                .next_fire_after(
+                    Timestamp::from_millis(u64::try_from(now).unwrap_or(0)),
+                    &timezone,
+                )
                 .map_err(|e| e.to_string())?;
             let record = store
                 .mark_schedule_fired(MarkScheduleFired {
                     schedule_id: id,
                     expected_next_fire_at_ms: expected_next,
                     fired_at_ms: now,
-                    next_fire_at_ms: Some(next.as_millis()),
+                    next_fire_at_ms: Some(
+                        i64::try_from(next.as_millis())
+                            .map_err(|_| "next fire timestamp overflow".to_owned())?,
+                    ),
                 })
                 .map_err(|e| e.to_string())?;
             emit_schedule(json, "fired", &record)

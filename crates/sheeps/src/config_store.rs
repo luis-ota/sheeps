@@ -205,7 +205,7 @@ mod tests {
             Some(&project_dir),
             vec![(
                 "SHEEPS_COORDINATOR__RESTART_BACKOFF_SECONDS".to_owned(),
-                "15".to_owned(),
+                "[15]".to_owned(),
             )],
             vec![("ui.leader".to_owned(), "ctrl+b".to_owned())],
         )
@@ -216,7 +216,10 @@ mod tests {
             resolved.origins.get("coordinator.max_concurrent_bots"),
             Some(&ConfigOrigin::Project)
         );
-        assert_eq!(resolved.config.coordinator.restart_backoff_seconds, 15);
+        assert_eq!(
+            resolved.config.coordinator.restart_backoff_seconds,
+            vec![15]
+        );
         assert_eq!(
             resolved.origins.get("coordinator.restart_backoff_seconds"),
             Some(&ConfigOrigin::Env)

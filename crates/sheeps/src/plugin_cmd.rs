@@ -106,14 +106,10 @@ impl SubprocessPluginHost {
 
         if let Some(expected) = &manifest.digest {
             let actual = sha256_file(PathBuf::from(&manifest.executable).as_path())?;
-            if actual != expected.as_str() {
+            if actual != expected.to_string() {
                 return Err(PluginError::new(
                     PluginErrorCode::DigestMismatch,
-                    format!(
-                        "plugin executable digest mismatch: expected {}, got {}",
-                        expected.as_str(),
-                        actual
-                    ),
+                    format!("plugin executable digest mismatch: expected {expected}, got {actual}"),
                 ));
             }
         }
@@ -285,7 +281,7 @@ fn sha256_file(path: &std::path::Path) -> Result<String, PluginError> {
         )
     })?;
     let digest = Sha256::digest(&bytes);
-    Ok(format!("sha256:{}", hex::encode(digest)))
+    Ok(hex::encode(digest))
 }
 
 fn now_ms() -> i64 {
@@ -320,13 +316,11 @@ pub fn run(command: PluginCommand) -> Result<(), String> {
             };
             let actual_hex = sha256_file(&resolved_exec).map_err(|e| e.to_string())?;
             if let Some(expected) = &manifest.digest
-                && expected.as_str() != actual_hex
+                && expected.to_string() != actual_hex
             {
                 return Err(format!(
-                    "{}: expected {}, got {}",
+                    "{}: expected {expected}, got {actual_hex}",
                     PluginErrorCode::DigestMismatch,
-                    expected.as_str(),
-                    actual_hex
                 ));
             }
             manifest.executable = resolved_exec.display().to_string();
@@ -346,7 +340,7 @@ pub fn run(command: PluginCommand) -> Result<(), String> {
                     protocol_version: manifest.protocol_version,
                     digest,
                     executable_path: manifest.executable,
-                    enabled,
+                    enabled: enable,
                     created_at_ms: now_ms(),
                 })
                 .map_err(|e| e.to_string())?;
@@ -447,7 +441,7 @@ pub fn run(command: PluginCommand) -> Result<(), String> {
                         .map_err(|e| e.to_string())?
                         .ok_or_else(|| format!("plugin '{target}' is not enabled"))?,
                 };
-                let digest = ContentHash::parse(record.digest.as_str())
+                let digest = ContentHash::from_hex(record.digest.as_str())
                     .map_err(|e| format!("invalid stored digest: {e}"))?;
                 PluginManifest {
                     name: record.name,

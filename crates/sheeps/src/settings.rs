@@ -95,19 +95,19 @@ fn run_with_path(command: SettingsCommand, path: Option<&std::path::Path>) -> Re
             let updated = config_store::with_lock(path, || {
                 let mut config = config_store::load(Some(path))?;
                 if let Some(cli) = cli {
-                    config.brain.routing.cli = Some(cli);
+                    config.brain.cli = Some(cli);
                 }
                 if let Some(model) = simple_model {
-                    config.brain.routing.simple_model = Some(model);
+                    config.brain.simple_model = Some(model);
                 }
                 if let Some(model) = medium_model {
-                    config.brain.routing.medium_model = Some(model);
+                    config.brain.medium_model = Some(model);
                 }
                 if let Some(model) = complex_model {
-                    config.brain.routing.complex_model = Some(model);
+                    config.brain.complex_model = Some(model);
                 }
                 if let Some(fallback) = fallback_cli {
-                    config.brain.routing.fallback_cli = Some(fallback);
+                    config.brain.fallback_cli = Some(fallback);
                 }
                 config_store::write_config(path, &config)?;
                 Ok(config)
@@ -128,13 +128,11 @@ fn emit_config(as_json: bool, config: &sheeps_core::config::SheepsConfig) -> Res
                 "restart_backoff_seconds": config.coordinator.restart_backoff_seconds,
             },
             "brain": {
-                "routing": {
-                    "cli": config.brain.routing.cli,
-                    "simple_model": config.brain.routing.simple_model,
-                    "medium_model": config.brain.routing.medium_model,
-                    "complex_model": config.brain.routing.complex_model,
-                    "fallback_cli": config.brain.routing.fallback_cli,
-                }
+                "cli": config.brain.cli,
+                "simple_model": config.brain.simple_model,
+                "medium_model": config.brain.medium_model,
+                "complex_model": config.brain.complex_model,
+                "fallback_cli": config.brain.fallback_cli,
             }
         });
         let text = serde_json::to_string(&value).map_err(|error| error.to_string())?;
@@ -149,16 +147,16 @@ fn emit_config(as_json: bool, config: &sheeps_core::config::SheepsConfig) -> Res
             }
         );
         println!(
-            "coordinator: max_concurrent_bots={}, restart_backoff_seconds={}",
+            "coordinator: max_concurrent_bots={}, restart_backoff_seconds={:?}",
             config.coordinator.max_concurrent_bots, config.coordinator.restart_backoff_seconds
         );
         println!(
             "routing: cli={:?}, simple={:?}, medium={:?}, complex={:?}, fallback={:?}",
-            config.brain.routing.cli,
-            config.brain.routing.simple_model,
-            config.brain.routing.medium_model,
-            config.brain.routing.complex_model,
-            config.brain.routing.fallback_cli
+            config.brain.cli,
+            config.brain.simple_model,
+            config.brain.medium_model,
+            config.brain.complex_model,
+            config.brain.fallback_cli
         );
     }
     Ok(())

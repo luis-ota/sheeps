@@ -11,7 +11,7 @@
 pub mod cli;
 mod install;
 mod parse;
-mod process;
+pub(crate) mod process;
 pub mod store;
 mod tools;
 

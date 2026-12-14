@@ -18,7 +18,7 @@ use sheeps_store::migrations::SCHEMA_VERSION;
 use sheeps_store::{ReaderStore, Store};
 use ulid::Ulid;
 
-use super::{FOREMAN_ID, MAX_QUEUED, MessageFeed, Tracker, push, to_event};
+use super::{FOREMAN_ID, MAX_QUEUED, MessageFeed, Tracker, pulse_kind, push, to_event};
 use crate::tui::App;
 use crate::tui::TuiOptions;
 use crate::tui::canvas::{Endpoint, MessageEvent};

@@ -10,9 +10,9 @@ use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 use sheeps_store::{ReaderStore, Store};
 
-use super::app::App;
-use super::input::{HitArea, HitLayer, HitTarget};
-use super::ui::truncate;
+use crate::tui::app::App;
+use crate::tui::input::{HitArea, HitLayer, HitTarget};
+use crate::tui::ui::truncate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapatazPhase {
@@ -237,22 +237,35 @@ impl AccountPoolState {
                     let inspected = reader.inspect_pool(&pool.pool_id).ok();
                     let (active, cooldown, exhausted, waiting_tickets) = match inspected {
                         Some(info) => (
-                            info.members
+                            info.accounts
                                 .iter()
-                                .filter(|m| m.account.cooldown_until_ms.is_none())
+                                .filter(|acc| {
+                                    acc.state.accepts_new_work()
+                                        && !acc
+                                            .quota_windows
+                                            .iter()
+                                            .any(|w| w.blocking || w.not_before_ms.is_some())
+                                })
                                 .count(),
-                            info.members
+                            info.accounts
                                 .iter()
-                                .filter(|m| m.account.cooldown_until_ms.is_some())
+                                .filter(|acc| {
+                                    acc.quota_windows
+                                        .iter()
+                                        .any(|w| w.not_before_ms.is_some() && !w.blocking)
+                                })
                                 .count(),
-                            0,
-                            info.wait_tickets.len(),
+                            info.accounts
+                                .iter()
+                                .filter(|acc| acc.quota_windows.iter().any(|w| w.blocking))
+                                .count(),
+                            info.waiting_tickets.len(),
                         ),
                         None => (0, 0, 0, 0),
                     };
                     PoolSummary {
                         id: pool.pool_id,
-                        provider: pool.provider_kind.word().to_owned(),
+                        provider: pool.provider,
                         active,
                         cooldown,
                         exhausted,
@@ -261,13 +274,13 @@ impl AccountPoolState {
                 })
                 .collect();
         }
-        if let Ok(accounts) = reader.list_accounts(None, None) {
+        if let Ok(accounts) = reader.list_accounts(None, None, false) {
             self.accounts = accounts
                 .into_iter()
                 .map(|acc| AccountEntry {
                     id: acc.account_id,
-                    provider: acc.provider_kind.word().to_owned(),
-                    status: acc.status.word().to_owned(),
+                    provider: acc.provider,
+                    status: acc.state.word().to_owned(),
                 })
                 .collect();
         }
@@ -735,6 +748,7 @@ mod tests {
         App::new(
             Box::new(MockRuntime::new()),
             TuiOptions {
+                plain: false,
                 color_level: ColorLevel::NoColor,
                 unicode: true,
                 animation: false,
@@ -752,7 +766,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
             .draw(|frame| {
-                ui::draw(frame, app);
+                ui::draw(app, frame);
             })
             .expect("draw");
         let buf = terminal.backend().buffer();

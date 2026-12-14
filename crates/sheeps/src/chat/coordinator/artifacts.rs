@@ -489,14 +489,17 @@ impl ChatCoordinator {
             .collect();
 
         let declared = self.write_scopes.declared.get(&self.session).cloned();
-        let observed = self.write_scopes.observed.entry(self.session).or_default();
 
         for raw in paths {
             let path = raw.trim().trim_start_matches("./").to_owned();
             if path.is_empty() {
                 continue;
             }
-            observed.insert(path.clone());
+            self.write_scopes
+                .observed
+                .entry(self.session)
+                .or_default()
+                .insert(path.clone());
             if let Some(scope) = &declared
                 && !scope.is_empty()
                 && !scope

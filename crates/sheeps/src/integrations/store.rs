@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use sheeps_core::config::SheepsConfig;
+use sheeps_core::ids::BotId;
 use sheeps_core::integrations::{Grant, IntegrationsConfig};
 use sheeps_core::time::Timestamp;
 
@@ -58,11 +59,7 @@ pub fn activate(path: Option<&Path>, id: &str) -> Result<(), String> {
 
 /// Records the owner's permission for `id`, scoped to the flock's workspace
 /// and optionally restricted to specific `bots` (empty = all bots in workspace).
-pub fn activate_for_bots(
-    path: Option<&Path>,
-    id: &str,
-    bots: Vec<sheeps_core::BotId>,
-) -> Result<(), String> {
+pub fn activate_for_bots(path: Option<&Path>, id: &str, bots: Vec<BotId>) -> Result<(), String> {
     let path = path.ok_or_else(|| "config directory unavailable".to_owned())?;
     config_store::with_lock(path, || {
         let config = load(Some(path))?;
@@ -85,7 +82,7 @@ pub fn authorize_integration_action(
     config: &SheepsConfig,
     integration_id: &str,
     workspace_id: Option<&str>,
-    bot_id: sheeps_core::BotId,
+    bot_id: BotId,
 ) -> sheeps_core::integrations::GrantDecision {
     sheeps_core::integrations::authorize_grant(
         &config.integrations,
