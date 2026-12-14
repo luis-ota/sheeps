@@ -331,8 +331,10 @@ pub async fn run_serve(args: ServeArgs) -> Result<(), String> {
 
     let store = ctx.open_store().map_err(|e| e.to_string())?;
     let server_store = ServerStore::from_backend(Box::new(store));
-    let mut config = ServerConfig::default();
-    config.allow_local_approvals = args.allow_local_approvals;
+    let config = ServerConfig {
+        allow_local_approvals: args.allow_local_approvals,
+        ..ServerConfig::default()
+    };
 
     let state = Arc::new(ServerState::new(
         server_store,

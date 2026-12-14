@@ -703,10 +703,20 @@ impl ChatCoordinator {
             .store
             .get_chat_session(self.session)
             .map_err(|error| format!("session: {error}"))?;
-        let page = self
-            .store
-            .chat_timeline_latest(self.session, 1_000)
-            .map_err(|error| format!("timeline: {error}"))?;
+        let mut messages = Vec::new();
+        let mut after_seq = 0;
+        loop {
+            let page = self
+                .store
+                .chat_timeline(self.session, after_seq, 500)
+                .map_err(|error| format!("timeline: {error}"))?;
+            after_seq = page.last_seq;
+            let has_more = page.has_more;
+            messages.extend(page.messages);
+            if !has_more {
+                break;
+            }
+        }
         let queue = self
             .store
             .chat_queue(self.session)
@@ -729,8 +739,8 @@ impl ChatCoordinator {
             session.adapter_id,
             session.state.word()
         );
-        let mut json_messages = Vec::with_capacity(page.messages.len());
-        for msg in &page.messages {
+        let mut json_messages = Vec::with_capacity(messages.len());
+        for msg in &messages {
             let author = match &msg.origin {
                 sheeps_core::chat::Origin::Human => "you".to_owned(),
                 sheeps_core::chat::Origin::Sheep => {

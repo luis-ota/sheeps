@@ -211,7 +211,7 @@ pub async fn run(command: WebCommand) -> Result<(), String> {
             let _ = ensure_private_state_root(&ctx);
             let audit_exists = audit_db_path(&ctx).exists();
             let cache_exists = cache_db_path(&ctx).exists();
-            let _ = SqliteSearchCacheStore::open(&cache_db_path(&ctx));
+            let _ = SqliteSearchCacheStore::open(cache_db_path(&ctx));
             if json || !std::io::stdout().is_terminal() {
                 println!(
                     "{}",

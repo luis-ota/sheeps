@@ -1093,9 +1093,13 @@ mod tests {
     #[test]
     fn store_approve_and_reject_project_and_clear_pending_approvals() {
         use sheeps_core::chat::{
-            ActionCommand, ActionKind, ChatApproval, ChatApprovalId, RiskClass, SessionId,
+            ActionCommand, ActionKind, ChatApproval, ChatApprovalId, MessageId, Origin, Part,
+            PartId, QueueItemId, RiskClass, SessionId, Turn, TurnId,
         };
-        use sheeps_store::chat_model::{NewChatApproval, NewChatSession};
+        use sheeps_store::chat_model::{
+            NewChatApproval, NewChatMessage, NewChatPart, NewChatSession, NewQueueItem,
+            SubmitChatMessage,
+        };
 
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("state.sqlite3");
@@ -1117,6 +1121,60 @@ mod tests {
             .pin_chat_sheep_bot_id(session_id, bot_id)
             .expect("pin bot");
 
+        let msg_id = MessageId::from_ulid(ulid::Ulid::new());
+        let item_id = QueueItemId::from_ulid(ulid::Ulid::new());
+        store
+            .submit_chat_message(
+                SubmitChatMessage {
+                    session_id,
+                    message: NewChatMessage {
+                        id: msg_id,
+                        turn_id: None,
+                        origin: Origin::Human,
+                        author_id: Some("tester".to_owned()),
+                        reply_to: None,
+                        parts: vec![NewChatPart {
+                            id: PartId::from_ulid(ulid::Ulid::new()),
+                            ordinal: 0,
+                            part: Part::Text {
+                                text: "run".to_owned(),
+                                markdown: false,
+                            },
+                        }],
+                        created_at: now,
+                    },
+                    queue: Some(NewQueueItem {
+                        id: item_id,
+                        body: "run".to_owned(),
+                        created_at: now,
+                        retry_of: None,
+                    }),
+                },
+                now,
+            )
+            .expect("submit message");
+        store
+            .claim_chat_item(session_id, now)
+            .expect("claim item")
+            .expect("claimed");
+        let turn_id = TurnId::from_ulid(ulid::Ulid::new());
+        store
+            .record_chat_dispatch(
+                item_id,
+                Turn::pending(
+                    turn_id,
+                    session_id,
+                    msg_id,
+                    item_id,
+                    1,
+                    format!("n_{turn_id}"),
+                    now,
+                ),
+                Timestamp::from_millis(now.as_millis().saturating_add(90_000)),
+                now,
+            )
+            .expect("record dispatch");
+
         let app_id_1 = ChatApprovalId::from_ulid(ulid::Ulid::new());
         let cmd_1 = ActionCommand::new(
             ActionKind::Exec,
@@ -1128,7 +1186,7 @@ mod tests {
         let approval_1 = ChatApproval::request(
             app_id_1,
             session_id,
-            None,
+            Some(turn_id),
             cmd_1,
             RiskClass::Execute,
             Some("run echo".into()),
@@ -1163,7 +1221,7 @@ mod tests {
         let approval_2 = ChatApproval::request(
             app_id_2,
             session_id,
-            None,
+            Some(turn_id),
             cmd_2,
             RiskClass::Execute,
             Some("list".into()),
