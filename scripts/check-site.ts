@@ -69,7 +69,7 @@ for (const page of pages) {
     html.includes("curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh"),
     `${page.path}: missing quick install command`,
   );
-  assert(html.includes("v0.2.0"), `${page.path}: missing v0.2.0 release version`);
+  assert(html.includes("v0.3.0"), `${page.path}: missing v0.3.0 release version`);
   assert(!/no release has been published yet|nenhuma release foi publicada ainda/i.test(html), `${page.path}: stale release wording`);
   assert(!/no installer is promised|instalador prometido/.test(html), `${page.path}: stale installer wording`);
   assert(html.includes("sheeps-banner.png") && html.includes('property="og:image:width"'), `${page.path}: og:image must be the png`);

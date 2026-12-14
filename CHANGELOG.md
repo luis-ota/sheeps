@@ -6,6 +6,18 @@ shipped feature, and an entry here describes only behavior the code has.
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Full local control plane wiring all 9 workspace crates into `sheeps` (`sheeps-core`, `sheeps-store`, `sheeps-herdr`, `sheeps-browser`, `sheeps-web-tools`, `sheeps-server`, `sheeps-tools-contracts`, `sheeps-chat-proof`, and `sheeps`), verified end-to-end across 1,539 workspace tests.
+- CLI & HTTP edge (`sheeps serve`, `sheeps automation`, `sheeps send`, `sheeps runs`): loopback REST/SSE run API with idempotency, cancellation (`202 Accepted`), SSE resume, and runtime reconciliation.
+- Browser & web tools (`sheeps browser`, `sheeps web`): persistent/isolated browser profiles, tainted-URL enforcement, durable approval/audit gates, and local egress-checked web search/fetch composition.
+- Schedules, plugins, secrets, config & grants (`sheeps schedule`, `sheeps plugin`, `sheeps secret`, `sheeps config`, `sheeps grants`): non-overlapping local routines, 5-layer configuration with settings routing, grant mediation, and offline expiry checks.
+- Capataz & memory (`sheeps capataz`, `sheeps memory`): F0–F3 policy model, evaluator, model router, purge/curator, and SQLite migrations `0016`–`0018` with boot I1–I10 reconciliation.
+- Bot Chat M0–M6 & TUI/Canvas: `HerdrRuntime` mouse/resize/approval gates, CJK-safe canvas pastures and message pulses, Capataz/Accounts/Memory panels, and `pty_mouse_smoke` + `e2e_chat_tui` PTY suites.
+- Account Routing M5 & diagnostics: `fallback_cli` routing, portable resume, coordinator handle, and full `sheeps doctor --json` checks.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

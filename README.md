@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/release-v0.2.0-8BDDB5?style=for-the-badge" alt="Release: v0.2.0">
+  <img src="https://img.shields.io/badge/release-v0.3.0-8BDDB5?style=for-the-badge" alt="Release: v0.3.0">
   <img src="https://img.shields.io/badge/core-herdr--core-FFF6D6?style=for-the-badge" alt="Core: herdr-core">
   <img src="https://img.shields.io/badge/stack-Rust-BEAAEB?style=for-the-badge" alt="Stack: Rust">
   <img src="https://img.shields.io/badge/license-Apache--2.0-92A491?style=for-the-badge" alt="License: Apache-2.0">
@@ -15,7 +15,7 @@
 
 > **Project page (English and Portuguese):** https://luis-ota.github.io/sheeps/ (`/pt-br/` for Portuguese). It goes live only after the repository is made public and GitHub Pages is enabled.
 >
-> **Current phase:** `v0.2.0` local control plane. The `sheeps` binary ships the TUI, onboarding, durable memory, chat M0–M3, `agy` engine support, and the Codex/OpenAI account registry, deterministic admission and durable capacity-wait scheduler (all on `main`). **The browser, web-tools and server crates (`sheeps-browser`, `sheeps-web-tools`, `sheeps-server`) are not wired to the binary**: no `browser.*`, `web.*`, `search.*` or HTTP edge is reachable from `sheeps` today. The remaining product milestones are still proposals.
+> **Current phase:** `v0.3.0` full local control plane. ALL 9 workspace crates are wired into the `sheeps` binary and verified end-to-end (`serve` / `automation` / `send`, `browser`, `web`, `schedule`, `plugin`, `secret`, `config`, `grants`, `capataz`, `memory`, `runs`, Bot Chat M0–M6, TUI + Canvas + `HerdrRuntime`, Account Routing M5, and full `doctor --json`).
 
 ---
 
@@ -77,9 +77,9 @@ Sandbox / VM / dedicated user / remote host
 - [x] One Herdr terminal per run
 - [x] SQLite WAL with durable queue and outbox
 - [x] Allow/deny policy and human approval (opt-in chat action mediation)
-- [ ] Artifacts, checks and audit trail (audit log shipped; chat `/diff` and `/checks` planned)
+- [x] Artifacts, checks and audit trail (durable audit log, artifacts, checks, and chat `/diff` & `/checks`)
 - [x] Basic memory and sheep templates (`bento` onboarding and durable memory)
-- [ ] Local routines without overlap (`sheeps-server` not wired to binary)
+- [x] Local routines without overlap (`sheeps-server` and `sheeps schedule` wired into `sheeps`)
 - [x] JSON output for CI and automation
 
 ### First increment after the MVP: `capataz`
@@ -187,7 +187,7 @@ See [bot chat, §7.1](docs/product/bot-chat.md) and
 
 ## 🚧 Out of scope for this phase
 
-- public server, model hosting or managed cloud (`sheeps-server` exists as a crate but is not wired to the binary);
+- public server, model hosting or managed cloud (`sheeps-server` binds to loopback for local control-plane automation);
 - model training or hosting;
 - cloning a chat workspace;
 - a generic bot marketplace;
@@ -201,11 +201,11 @@ gh repo clone luis-ota/sheeps
 cd sheeps
 ```
 
-## Installation (`v0.2.0`)
+## Installation (`v0.3.0`)
 
 ### Binary installation (Linux x86_64)
 
-Quick install for the latest published release (`v0.2.0`):
+Quick install for the latest published release (`v0.3.0`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh | sh
@@ -222,7 +222,7 @@ Or inspect the installer before running it:
 curl -fsSLo install.sh https://raw.githubusercontent.com/luis-ota/sheeps/main/install.sh
 less install.sh
 sh install.sh             # latest stable release
-sh install.sh v0.2.0      # an explicit published version
+sh install.sh v0.3.0      # an explicit published version
 sh install.sh --quiet     # no animation and no step lines
 ```
 
