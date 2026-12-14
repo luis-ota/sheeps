@@ -21,6 +21,7 @@ use sheeps_core::model::IdempotencyKey;
 use sheeps_core::ports::{
     BlockedReason, RuntimePort, RuntimeStatus, SpawnRequest as CoreSpawnRequest,
 };
+use sheeps_herdr::capabilities::REQUIRED_METHODS;
 use sheeps_herdr::chat::{
     ChatAdapterConfig, EventPollOutcome, HerdrChatAdapter, load_manifest_from_path,
     load_manifest_from_str, parse_metrics,
@@ -33,17 +34,25 @@ use sheeps_herdr::model::{
 use sheeps_herdr::transport::Transport;
 use sheeps_herdr::{
     EventSubscription, HerdrClient, HerdrConfig, HerdrCoreRuntimePort, HerdrError, HerdrPort,
-    PROTOCOL_GENERATION, REQUIRED_METHODS, SUPPORTED_CORE_VERSION,
+    PROTOCOL_GENERATION, SUPPORTED_CORE_VERSION,
 };
 use tokio::sync::{Mutex, mpsc};
 use ulid::Ulid;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct MockHcTransport {
     sent: Arc<StdMutex<Vec<Value>>>,
     inbound_tx: mpsc::UnboundedSender<Value>,
     inbound_rx: Arc<Mutex<mpsc::UnboundedReceiver<Value>>>,
     responder: Arc<dyn Fn(u64, &str, &Value) -> Value + Send + Sync>,
+}
+
+impl std::fmt::Debug for MockHcTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockHcTransport")
+            .field("sent", &self.sent)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MockHcTransport {
