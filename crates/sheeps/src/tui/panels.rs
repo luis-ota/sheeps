@@ -280,7 +280,7 @@ impl AccountPoolState {
                 .map(|acc| AccountEntry {
                     id: acc.account_id,
                     provider: acc.provider,
-                    status: acc.state.word().to_owned(),
+                    status: acc.state.as_str().to_owned(),
                 })
                 .collect();
         }
@@ -736,6 +736,7 @@ pub(crate) fn draw_memory(app: &App, area: Rect, buf: &mut Buffer, hits: &mut Ve
 mod tests {
     use super::*;
     use crate::tui::app::TuiOptions;
+    use crate::tui::input::InputEvent;
     use crate::tui::runtime::MockRuntime;
     use crate::tui::state::Overlay;
     use crate::tui::theme::ColorLevel;
@@ -743,6 +744,7 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use std::time::Instant;
 
     fn test_app() -> App {
         App::new(
@@ -786,16 +788,16 @@ mod tests {
         let sidebar_frame = render_text(&mut app, 100, 30);
         assert!(sidebar_frame.contains("@ bento"));
 
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char('c'))));
+        app.handle_event(InputEvent::Key(key(KeyCode::Char('c'))), Instant::now());
         assert_eq!(app.overlay, Overlay::Capataz);
 
         for ch in "deploy fix".chars() {
-            app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char(ch))));
+            app.handle_event(InputEvent::Key(key(KeyCode::Char(ch))), Instant::now());
         }
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Tab)));
+        app.handle_event(InputEvent::Key(key(KeyCode::Tab)), Instant::now());
         assert_eq!(app.capataz.gate_class, GateClass::A2);
 
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Enter)));
+        app.handle_event(InputEvent::Key(key(KeyCode::Enter)), Instant::now());
         let card = app.capataz.plan_card.as_ref().expect("plan card");
         assert_eq!(card.summary, "deploy fix");
         assert_eq!(card.status, PlanStatus::Draft);
@@ -806,16 +808,16 @@ mod tests {
         assert!(overlay_text.contains("[d] deny"));
         assert!(overlay_text.contains("[a2]"));
 
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char('a'))));
+        app.handle_event(InputEvent::Key(key(KeyCode::Char('a'))), Instant::now());
         assert_eq!(
             app.capataz.plan_card.as_ref().unwrap().status,
             PlanStatus::Created
         );
 
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char('e'))));
+        app.handle_event(InputEvent::Key(key(KeyCode::Char('e'))), Instant::now());
         assert!(app.capataz.composing);
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Enter)));
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char('d'))));
+        app.handle_event(InputEvent::Key(key(KeyCode::Enter)), Instant::now());
+        app.handle_event(InputEvent::Key(key(KeyCode::Char('d'))), Instant::now());
         assert_eq!(
             app.capataz.plan_card.as_ref().unwrap().status,
             PlanStatus::Denied
@@ -861,9 +863,9 @@ mod tests {
         let mem_text = render_text(&mut app, 100, 30);
         assert!(mem_text.contains("always use uv"));
 
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char('v'))));
+        app.handle_event(InputEvent::Key(key(KeyCode::Char('v'))), Instant::now());
         assert!(app.memory.items[0].verified);
-        app.handle_event(crossterm::event::Event::Key(key(KeyCode::Char('f'))));
+        app.handle_event(InputEvent::Key(key(KeyCode::Char('f'))), Instant::now());
         assert_eq!(app.memory.items[0].status, "forgotten");
     }
 }
