@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use rusqlite::OptionalExtension;
 use sheeps_core::ids::MemoryId;
 use sheeps_core::memory::{
-    MemoryAction, MemoryActor, MemoryOrigin, MemoryRecord, MemoryScope, MemorySourceKind,
-    MemoryStatus, MemoryWriteContext, NewMemory, WorkspaceId,
+    MemoryAction, MemoryActor, MemoryOrigin, MemoryRecord, MemoryScope, MemoryStatus,
+    MemoryWriteContext, NewMemory, SheepId, WorkspaceId,
 };
 use sheeps_core::time::Timestamp;
 
@@ -121,8 +121,8 @@ impl Store {
             ));
         }
         validate_text(reason, "reason", 4096)?;
-        let requested_by = context.actor.id().unwrap_or("human");
-        validate_text(requested_by, "requested_by", 200)?;
+        let requested_by = context.actor.id().unwrap_or_else(|| "human".to_owned());
+        validate_text(&requested_by, "requested_by", 200)?;
 
         let now_ms = timestamp_to_ms(now)?;
         let exec_ms = timestamp_to_ms(execute_after)?;
@@ -243,7 +243,7 @@ impl Store {
             ));
         }
         let now_ms = timestamp_to_ms(now)?;
-        let approved_by = context.actor.id().unwrap_or("human");
+        let approved_by = context.actor.id().unwrap_or_else(|| "human".to_owned());
 
         let tx = self.transaction()?;
         let mut due_ids: Vec<String> = Vec::new();
@@ -404,8 +404,8 @@ impl Store {
             let rows = stmt.query_map([workspace_id.as_str()], read_raw)?;
             for row in rows {
                 let record = decode_record(row?)?;
-                let scope_key = record.scope.scope_key();
-                let hash_key = record.content_hash.as_str().to_owned();
+                let scope_key = record.scope.key();
+                let hash_key = record.content_hash.to_string();
                 groups
                     .entry((scope_key, hash_key))
                     .or_default()
@@ -505,29 +505,30 @@ impl Store {
         }
 
         let new_memory = NewMemory {
-            id: MemoryId::new(),
-            scope: MemoryScope::workspace(target_workspace_id.clone()),
+            id: MemoryId::from_ulid(ulid::Ulid::new()),
+            scope: MemoryScope::Workspace {
+                workspace: target_workspace_id.clone(),
+            },
             kind: source.kind,
             subject: source.subject,
             body: source.body,
             tags: source.tags,
+            status: MemoryStatus::Active,
             trust: source.trust,
             confidence: source.confidence,
-            origin: MemoryOrigin {
-                source_kind: MemorySourceKind::Sheep,
-                source_id: Some(source.id.to_string()),
-                run_id: context.run_id,
-                episode_id: source.origin.episode_id,
-                observed_at: now,
-            },
+            verification: source.verification,
+            origin: MemoryOrigin::Sheep(SheepId::new(sheep_id).map_err(domain_to_store)?),
+            run_id: context.run_id,
+            episode_id: source.episode_id,
+            observed_at: now,
             stale_after: source.stale_after,
             expires_at: source.expires_at,
             supersedes_id: None,
             pinned: false,
             locked: false,
-            active: true,
+            now,
         };
-        let outcome = self.create_memory(new_memory, context, now)?;
+        let outcome = self.create_memory(new_memory, context)?;
         Ok(outcome.record)
     }
 }

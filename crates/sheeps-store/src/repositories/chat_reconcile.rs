@@ -8,7 +8,9 @@ use ulid::Ulid;
 use super::chat_queue::{
     event, item_to_domain, load_item, load_turn, persist_item, refresh_state, transition_error,
 };
-use super::chat_support::{append_audit, ms, parse_queue_item, parse_session, parse_turn};
+use super::chat_support::{
+    append_audit, ms, parse_queue_item, parse_session, parse_turn, refresh_session_state,
+};
 use super::chat_turn::close_turn;
 use crate::StoreError;
 use crate::chat_model::ChatReconcileReport;
@@ -331,7 +333,7 @@ fn freeze_session_unknown(
         "UPDATE chat_sessions SET connection = 'unknown', updated_at_ms = ?2 WHERE id = ?1",
         rusqlite::params![session.to_string(), ms(now)],
     )?;
-    let new_state = refresh_state(transaction, session, now)?;
+    let new_state = refresh_session_state(transaction, session, now)?;
     if state != "unknown" && new_state == sheeps_core::chat::SessionState::Unknown {
         report.sessions_frozen_unknown += 1;
     } else if new_state == sheeps_core::chat::SessionState::Unknown {
