@@ -109,6 +109,18 @@ fn state_root(ctx: &AppContext) -> PathBuf {
         .to_path_buf()
 }
 
+fn ensure_private_state_root(ctx: &AppContext) -> Result<PathBuf, String> {
+    let root = state_root(ctx);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(root)
+}
+
 fn audit_db_path(ctx: &AppContext) -> PathBuf {
     state_root(ctx).join("web_audit.sqlite3")
 }
@@ -148,7 +160,7 @@ fn wire_composition(
         .with_search_grant(search_grant.clone())
         .with_web_grant(web_grant.clone());
 
-    let root = state_root(ctx);
+    let root = ensure_private_state_root(ctx)?;
     let firecrawl_endpoint =
         std::env::var("FIRECRAWL_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:3002".to_owned());
     let exa_endpoint = std::env::var("EXA_ENDPOINT").ok();
@@ -196,6 +208,7 @@ pub async fn run(command: WebCommand) -> Result<(), String> {
                 std::env::var("EXA_ENDPOINT").unwrap_or_else(|_| "https://api.exa.ai".to_owned());
             let firecrawl_endpoint = std::env::var("FIRECRAWL_ENDPOINT")
                 .unwrap_or_else(|_| "http://127.0.0.1:3002".to_owned());
+            let _ = ensure_private_state_root(&ctx);
             let audit_exists = audit_db_path(&ctx).exists();
             let cache_exists = cache_db_path(&ctx).exists();
             let _ = SqliteSearchCacheStore::open(&cache_db_path(&ctx));
@@ -277,6 +290,7 @@ pub async fn run(command: WebCommand) -> Result<(), String> {
             emit_outcome(json, &outcome)
         }
         WebAction::Audit { verify, json } => {
+            ensure_private_state_root(&ctx)?;
             let ledger = SqliteAuditLedger::open(audit_db_path(&ctx)).map_err(|e| e.to_string())?;
             let head_hash = ledger.head_hash().map_err(|e| e.to_string())?;
             let verified_count = if verify {

@@ -39,12 +39,14 @@ use sheeps_herdr::{
 use tokio::sync::{Mutex, mpsc};
 use ulid::Ulid;
 
+type HandlerFn = Arc<dyn Fn(u64, &str, &Value) -> Value + Send + Sync>;
+
 #[derive(Clone)]
 struct MockHcTransport {
     sent: Arc<StdMutex<Vec<Value>>>,
     inbound_tx: mpsc::UnboundedSender<Value>,
     inbound_rx: Arc<Mutex<mpsc::UnboundedReceiver<Value>>>,
-    responder: Arc<dyn Fn(u64, &str, &Value) -> Value + Send + Sync>,
+    responder: HandlerFn,
 }
 
 impl std::fmt::Debug for MockHcTransport {
@@ -270,47 +272,53 @@ async fn runtime_port_lifecycle_over_mock_hc() {
             .await
             .expect("connect"),
     );
-    let runtime_port = HerdrCoreRuntimePort::new(client).expect("runtime port");
 
-    let run_id = RunId::from_ulid(Ulid::from_parts(10, 1));
-    let attempt_id = AttemptId::from_ulid(Ulid::from_parts(10, 2));
-    let bot_id = BotId::from_ulid(Ulid::from_parts(10, 3));
-    let spawn_req = CoreSpawnRequest::new(
-        run_id,
-        attempt_id,
-        bot_id,
-        vec!["claude".into(), "--print".into()],
-        PathBuf::from("/repo"),
-        IdempotencyKey::new("idem-1").unwrap(),
-    )
-    .unwrap();
+    let (run_id, sent) = tokio::task::spawn_blocking(move || {
+        let runtime_port = HerdrCoreRuntimePort::new(client).expect("runtime port");
 
-    let terminal = runtime_port.spawn(spawn_req).expect("spawn");
-    assert_eq!(terminal.terminal_id, "t42");
-    assert_eq!(runtime_port.core_id().as_deref(), Some("core-prod"));
+        let run_id = RunId::from_ulid(Ulid::from_parts(10, 1));
+        let attempt_id = AttemptId::from_ulid(Ulid::from_parts(10, 2));
+        let bot_id = BotId::from_ulid(Ulid::from_parts(10, 3));
+        let spawn_req = CoreSpawnRequest::new(
+            run_id,
+            attempt_id,
+            bot_id,
+            vec!["claude".into(), "--print".into()],
+            PathBuf::from("/repo"),
+            IdempotencyKey::new("idem-1").unwrap(),
+        )
+        .unwrap();
 
-    runtime_port.send(&terminal, "hello sheep").expect("send");
+        let terminal = runtime_port.spawn(spawn_req).expect("spawn");
+        assert_eq!(terminal.terminal_id, "t42");
+        assert_eq!(runtime_port.core_id().as_deref(), Some("core-prod"));
 
-    assert_eq!(
-        runtime_port.observe(&terminal).unwrap().status,
-        RuntimeStatus::Working
-    );
-    assert_eq!(
-        runtime_port.observe(&terminal).unwrap().status,
-        RuntimeStatus::Blocked(BlockedReason::Question)
-    );
-    assert_eq!(
-        runtime_port.observe(&terminal).unwrap().status,
-        RuntimeStatus::Done
-    );
-    assert_eq!(
-        runtime_port.observe(&terminal).unwrap().status,
-        RuntimeStatus::Exited { code: 0 }
-    );
+        runtime_port.send(&terminal, "hello sheep").expect("send");
 
-    runtime_port.stop(&terminal).expect("stop");
+        assert_eq!(
+            runtime_port.observe(&terminal).unwrap().status,
+            RuntimeStatus::Working
+        );
+        assert_eq!(
+            runtime_port.observe(&terminal).unwrap().status,
+            RuntimeStatus::Blocked(BlockedReason::Question)
+        );
+        assert_eq!(
+            runtime_port.observe(&terminal).unwrap().status,
+            RuntimeStatus::Done
+        );
+        assert_eq!(
+            runtime_port.observe(&terminal).unwrap().status,
+            RuntimeStatus::Exited { code: 0 }
+        );
 
-    let sent = transport.sent();
+        runtime_port.stop(&terminal).expect("stop");
+
+        (run_id, transport.sent())
+    })
+    .await
+    .expect("runtime port lifecycle task");
+
     let run_msg = sent
         .iter()
         .find(|m| m["method"] == "terminal.run")

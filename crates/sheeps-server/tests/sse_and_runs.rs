@@ -392,7 +392,8 @@ async fn worker_tick_runtime_port_invoker_and_reconciliation() {
     );
 
     // Tick 1: claims work item, prepares run, spawns terminal, sends task.
-    let report = state.tick(&invoker, TS * 1_000 + 10).unwrap();
+    let now = sheeps_server::store::now_ms();
+    let report = state.tick(&invoker, now + 10).unwrap();
     assert_eq!(report.run_id.as_deref(), Some(run_id.as_str()));
     assert_eq!(runtime.spawns().len(), 1);
     assert_eq!(
@@ -415,7 +416,7 @@ async fn worker_tick_runtime_port_invoker_and_reconciliation() {
 
     // Runtime transitions to Done -> next tick reconciles run to needs_review.
     runtime.set_status(RuntimeStatus::Done);
-    let reconcile_tick = state.tick(&invoker, TS * 1_000 + 20).unwrap();
+    let reconcile_tick = state.tick(&invoker, now + 20).unwrap();
     assert!(reconcile_tick.run_id.is_none());
 
     let after = exchange(
@@ -459,7 +460,9 @@ async fn approval_gate_rejects_bearer_403_and_runs_after_human_approval() {
         StoreCoordinator::new(&state),
     );
 
-    let gate_tick = state.tick(&invoker, TS * 1_000 + 10).unwrap();
+    let gate_tick = state
+        .tick(&invoker, sheeps_server::store::now_ms() + 10)
+        .unwrap();
     assert!(gate_tick.blocked);
     let approval_id = gate_tick.approval_id.unwrap();
     assert!(runtime.spawns().is_empty());
@@ -497,7 +500,9 @@ async fn approval_gate_rejects_bearer_403_and_runs_after_human_approval() {
     );
 
     // Next tick consumes approval and invokes RuntimePort.
-    let run_tick = state.tick(&invoker, TS * 1_000 + 20).unwrap();
+    let run_tick = state
+        .tick(&invoker, sheeps_server::store::now_ms() + 20)
+        .unwrap();
     assert!(run_tick.run_id.is_some());
     assert_eq!(runtime.spawns().len(), 1);
 

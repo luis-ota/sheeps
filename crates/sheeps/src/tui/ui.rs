@@ -355,8 +355,9 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     } else {
         Style::new().fg(p.mint)
     };
+    let bento_sep = if app.options.unicode { "·" } else { "-" };
     let bento_label = truncate(
-        &format!("@ bento · {} [c]", app.capataz.gate_class.code()),
+        &format!("@ bento {bento_sep} {} [c]", app.capataz.gate_class.code()),
         bento_slot.width as usize,
     );
     Paragraph::new(Line::from(Span::styled(bento_label, bento_style))).render(bento_slot, buf);

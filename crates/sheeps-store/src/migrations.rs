@@ -714,7 +714,7 @@ mod tests {
         drop(connection);
 
         let store = Store::open(&path).expect("base v8 database upgrades to latest");
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 18);
         let connection = store.connection();
         assert_eq!(count(connection, "SELECT COUNT(*) FROM approvals"), 2);
         assert_eq!(count(connection, "SELECT COUNT(*) FROM audit_events"), 1);

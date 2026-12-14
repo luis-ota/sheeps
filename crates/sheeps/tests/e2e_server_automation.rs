@@ -26,6 +26,7 @@ struct IsolatedEnv {
     data: PathBuf,
     state: PathBuf,
     cache: PathBuf,
+    bin: PathBuf,
     workspace: PathBuf,
 }
 
@@ -37,9 +38,16 @@ impl IsolatedEnv {
         let data = root.path().join("data");
         let state = root.path().join("state");
         let cache = root.path().join("cache");
+        let bin = root.path().join("bin");
         let workspace = root.path().join("workspace");
-        for dir in [&home, &config, &data, &state, &cache, &workspace] {
+        for dir in [&home, &config, &data, &state, &cache, &bin, &workspace] {
             std::fs::create_dir_all(dir).expect("create isolated dir");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod bin dir");
         }
         Self {
             _root: root,
@@ -48,13 +56,38 @@ impl IsolatedEnv {
             data,
             state,
             cache,
+            bin,
             workspace,
         }
     }
 
+    fn install_synthetic_engine(&self) {
+        let exe = self.bin.join("opencode");
+        std::fs::write(&exe, "#!/bin/sh\necho 'opencode 1.0.0'\n").expect("write fake opencode");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake opencode");
+        }
+        let auth_dir = self.data.join("opencode");
+        std::fs::create_dir_all(&auth_dir).expect("create opencode auth dir");
+        std::fs::write(
+            auth_dir.join("auth.json"),
+            r#"{"opencode":{"type":"api","key":"e2e-synthetic-token"}}"#,
+        )
+        .expect("write fake opencode auth");
+    }
+
     fn cmd(&self) -> Command {
+        let mut path_entries = vec![self.bin.clone()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path_entries.extend(std::env::split_paths(&existing));
+        }
+        let joined_path = std::env::join_paths(path_entries).expect("join PATH");
         let mut cmd = Command::new(BIN);
-        cmd.env("HOME", &self.home)
+        cmd.env("PATH", joined_path)
+            .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_DATA_HOME", &self.data)
             .env("XDG_STATE_HOME", &self.state)
@@ -256,6 +289,7 @@ async fn serve_binary_healthz_readyz_and_sigint_shutdown() {
 #[tokio::test]
 async fn server_http_runs_idempotency_cancel_and_sse_resume() {
     let env = IsolatedEnv::new();
+    env.install_synthetic_engine();
 
     // Initialize workspace and register bot `mimosa` via the real CLI binary.
     let init_out = env.run(&[
@@ -267,7 +301,8 @@ async fn server_http_runs_idempotency_cancel_and_sse_resume() {
     ]);
     assert!(
         init_out.status.success(),
-        "sheeps init failed: {}",
+        "sheeps init failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&init_out.stdout),
         String::from_utf8_lossy(&init_out.stderr)
     );
     let bot_added = env.run_json(&["bots", "add", "mimosa", "--json"]);

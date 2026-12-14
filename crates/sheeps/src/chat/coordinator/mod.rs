@@ -306,7 +306,8 @@ impl ChatCoordinator {
                 now,
             );
         }
-        let limited_adapter = manifest.adapter_version == "0"
+        let limited_adapter = (manifest.adapter_version == "0"
+            || manifest.adapter_version == "0.0.0")
             && manifest.capabilities.approvals == ApprovalMode::None
             && !manifest.capabilities.steer
             && manifest.capabilities.turn_end == TurnEndMode::Timeout;
@@ -363,6 +364,10 @@ impl ChatCoordinator {
             coordinator.notice = Some(reason.clone());
         } else {
             coordinator.refresh_health();
+            // Do not apply reconnect backoff from the initial startup probe so
+            // the first `tick()` can still reconnect and dispatch immediately.
+            coordinator.reconnect_attempts = 0;
+            coordinator.next_reconnect_at = None;
         }
         Ok(coordinator)
     }

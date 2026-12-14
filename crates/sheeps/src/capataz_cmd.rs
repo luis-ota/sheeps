@@ -103,7 +103,7 @@ pub fn run(command: CapatazCommand) -> Result<(), String> {
                 store
                     .connection_mut()
                     .execute(
-                        "UPDATE capataz_workspaces SET name = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                        "UPDATE workspaces SET name = ?2, updated_at_ms = ?3 WHERE id = ?1",
                         rusqlite::params![ws_id, name, updated.updated_at_ms],
                     )
                     .map_err(|e| e.to_string())?;
