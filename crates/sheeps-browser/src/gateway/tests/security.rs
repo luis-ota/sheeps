@@ -458,19 +458,20 @@ fn persistent_profile_auth_survives_restart_and_enforces_tainted_url() {
     else {
         panic!("expected open");
     };
-    let ToolOutcome::Handoff(handoff) = gw1
-        .invoke(
-            &p1,
-            BrowserRequest::Handoff(HandoffRequest {
-                handle: opened_1.handle.clone(),
-                reason: "login".into(),
-                timeout_ms: 5_000,
-                meta: RequestMeta::new(),
-            }),
-        )
-        .unwrap()
-    else {
-        panic!("expected handoff");
+    let handoff_req = || {
+        BrowserRequest::Handoff(HandoffRequest {
+            handle: opened_1.handle.clone(),
+            reason: "login".into(),
+            timeout_ms: 5_000,
+            meta: RequestMeta::new(),
+        })
+    };
+    let ToolOutcome::Handoff(started) = gw1.invoke(&p1, handoff_req()).unwrap() else {
+        panic!("expected pending handoff");
+    };
+    assert_eq!(started.state, HandoffState::Pending);
+    let ToolOutcome::Handoff(handoff) = gw1.invoke(&p1, handoff_req()).unwrap() else {
+        panic!("expected continued handoff");
     };
     assert_eq!(handoff.state, HandoffState::Continued);
 
