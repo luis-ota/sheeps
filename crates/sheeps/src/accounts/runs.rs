@@ -68,7 +68,7 @@ fn change_run_state(
         .change_wait_state(ChangeWaitState {
             ticket_id: ticket_id.to_owned(),
             expected_generation: current.generation,
-            target,
+            state: target,
             actor: actor(),
             now_ms: now_ms(),
         })
