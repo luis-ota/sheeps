@@ -29,7 +29,7 @@ pub struct ServeArgs {
     #[arg(long, default_value = "127.0.0.1:7742")]
     pub listen: String,
     /// operator bearer token required for non-loopback binds (or set SHEEPS_OPERATOR_TOKEN)
-    #[arg(long, env = "SHEEPS_OPERATOR_TOKEN")]
+    #[arg(long)]
     pub operator_token: Option<String>,
     /// enable loopback human approval routes
     #[arg(long)]
@@ -295,7 +295,10 @@ pub async fn run_serve(args: ServeArgs) -> Result<(), String> {
         .parse()
         .map_err(|e| format!("invalid listen address '{}': {e}", args.listen))?;
 
-    let policy = match args.operator_token {
+    let operator_token = args
+        .operator_token
+        .or_else(|| std::env::var("SHEEPS_OPERATOR_TOKEN").ok());
+    let policy = match operator_token {
         Some(token) if !token.trim().is_empty() => {
             ListenerPolicy::OperatorToken(SecretValue::new(token))
         }
@@ -527,30 +530,30 @@ pub fn run_automation(command: AutomationCommand) -> Result<(), String> {
             let store = ctx.open_store().map_err(|e| e.to_string())?;
             let mut server_store = ServerStore::from_backend(Box::new(store));
             let now = now_ms();
-            let work_id = format!("work_{}", ulid::Ulid::new());
+            let dedupe_key = format!("manual:{}", ulid::Ulid::new());
             let payload = json!({
                 "sheep": item.sheep,
                 "prompt_template": prompt,
             });
-            let payload_json = payload.to_string();
             let outcome = sheeps_server::store::queue::enqueue(
                 &mut server_store,
                 NewWorkItem {
-                    work_item_id: &work_id,
-                    automation_id: &item.id,
                     workspace_id: &item.workspace_id,
+                    automation_id: &item.id,
                     kind: "manual",
-                    idempotency_key: &format!("manual:{work_id}"),
-                    payload_json: &payload_json,
-                    run_key: Some(&format!("manual:{work_id}")),
-                    max_attempts: 3,
+                    priority: 1,
+                    dedupe_key: &dedupe_key,
                     available_at_ms: now,
+                    start_deadline_at_ms: None,
                     deadline_at_ms: None,
+                    max_attempts: 3,
+                    payload: &payload,
                     now_ms: now,
                 },
             )
             .map_err(|e| e.to_string())?;
-            let enqueued = matches!(outcome, EnqueueOutcome::Inserted(_));
+            let work_id = outcome.id().to_owned();
+            let enqueued = matches!(outcome, EnqueueOutcome::Created(_));
             emit_json_or(
                 json,
                 &json!({ "work_item_id": work_id, "enqueued": enqueued }),
@@ -624,30 +627,48 @@ pub fn run_automation(command: AutomationCommand) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("delivery '{delivery_id}' not found"))?;
             let now = now_ms();
-            let work_id = format!("work_{}", ulid::Ulid::new());
+            let dedupe_key = format!("replay:{delivery_id}:{}", ulid::Ulid::new());
+            let original_payload = match delivery.work_item_id.as_deref() {
+                Some(wi_id) => sheeps_server::store::queue::get(&server_store, wi_id)
+                    .map_err(|e| e.to_string())?
+                    .map(|wi| wi.payload())
+                    .transpose()
+                    .map_err(|e| e.to_string())?,
+                None => None,
+            };
+            let replay_payload = original_payload.unwrap_or_else(|| {
+                json!({
+                    "replay_delivery_id": delivery.delivery_id,
+                    "hook_id": delivery.hook_id,
+                    "event": delivery.event,
+                    "idempotency_key": delivery.idempotency_key,
+                    "body_sha256": delivery.body_sha256,
+                })
+            });
             let outcome = sheeps_server::store::queue::enqueue(
                 &mut server_store,
                 NewWorkItem {
-                    work_item_id: &work_id,
+                    workspace_id: &delivery.workspace_id,
                     automation_id: &automation,
-                    workspace_id: "default",
                     kind: "webhook",
-                    idempotency_key: &format!("replay:{delivery_id}:{work_id}"),
-                    payload_json: &delivery.payload_json,
-                    run_key: Some(&format!("replay:{work_id}")),
-                    max_attempts: 3,
+                    priority: 1,
+                    dedupe_key: &dedupe_key,
                     available_at_ms: now,
+                    start_deadline_at_ms: None,
                     deadline_at_ms: None,
+                    max_attempts: 3,
+                    payload: &replay_payload,
                     now_ms: now,
                 },
             )
             .map_err(|e| e.to_string())?;
+            let work_id = outcome.id().to_owned();
             emit_json_or(
                 json,
                 &json!({
                     "replayed": delivery_id,
                     "work_item_id": work_id,
-                    "enqueued": matches!(outcome, EnqueueOutcome::Inserted(_)),
+                    "enqueued": matches!(outcome, EnqueueOutcome::Created(_)),
                 }),
                 || format!("replayed {delivery_id} as {work_id}"),
             )
