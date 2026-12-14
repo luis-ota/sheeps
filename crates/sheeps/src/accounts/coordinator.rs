@@ -56,6 +56,7 @@ impl CoordinatorHandle {
     }
 
     /// Returns `true` if the background coordinator has not been stopped.
+    #[allow(dead_code)]
     pub fn is_running(&self) -> bool {
         !self.stop_flag.load(Ordering::Relaxed)
     }

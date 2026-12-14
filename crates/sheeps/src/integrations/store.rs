@@ -78,6 +78,7 @@ pub fn activate_for_bots(path: Option<&Path>, id: &str, bots: Vec<BotId>) -> Res
 }
 
 /// Mediates whether `bot_id` in `workspace_id` is authorized to invoke `integration_id`.
+#[allow(dead_code)]
 pub fn authorize_integration_action(
     config: &SheepsConfig,
     integration_id: &str,

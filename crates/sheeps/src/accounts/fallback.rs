@@ -16,6 +16,7 @@ use sheeps_store::AdmitOutcome;
 use super::AccountCliError;
 
 /// Result of routing a turn through the account pool with M5 `fallback_cli` support.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum M5RouteResult {
@@ -44,6 +45,7 @@ pub enum M5RouteResult {
 }
 
 /// Maps [`BrainRoutingConfig`] thresholds and [`RoutingSignals`] to a [`ModelTier`].
+#[allow(dead_code)]
 pub fn map_tier_from_brain_config(
     brain_routing: &BrainRoutingConfig,
     signals: &RoutingSignals,
@@ -62,6 +64,7 @@ pub fn map_tier_from_brain_config(
 /// When `admit` is [`AdmitOutcome::Waiting`] (quota/capacity exhausted or 429),
 /// this triggers [`FallbackTrigger::QuotaOrRateLimit`] and maps to `fallback_cli`
 /// using the complexity tier derived from `signals` (or `fallback_tier_override`).
+#[allow(dead_code)]
 pub fn route_with_fallback_on_exhaustion(
     admit: AdmitOutcome,
     config: &CliRoutingConfig,
@@ -137,6 +140,7 @@ pub fn route_with_fallback_on_exhaustion(
 }
 
 /// Portable context captured when rotating a run across accounts.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortableResumeContext {
     pub run_id: String,
@@ -151,6 +155,7 @@ pub struct PortableResumeContext {
 }
 
 /// Rehydrated environment and prompt preamble for resuming on a new account.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumePlan {
     pub target_account_id: String,
@@ -160,6 +165,7 @@ pub struct ResumePlan {
 
 /// Builds a [`ResumePlan`] that isolates the target account's home directory and
 /// rehydrates conversation context cleanly when rotating across accounts.
+#[allow(dead_code)]
 pub fn prepare_cross_account_resume(
     ctx: &PortableResumeContext,
     target_home: PathBuf,

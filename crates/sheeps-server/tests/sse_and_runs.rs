@@ -84,6 +84,24 @@ impl RuntimePort for ScriptedRuntime {
     }
 }
 
+impl RuntimePort for Arc<ScriptedRuntime> {
+    fn spawn(&self, request: SpawnRequest) -> DomainResult<TerminalRef> {
+        self.as_ref().spawn(request)
+    }
+
+    fn send(&self, terminal: &TerminalRef, input: &str) -> DomainResult<()> {
+        self.as_ref().send(terminal, input)
+    }
+
+    fn observe(&self, terminal: &TerminalRef) -> DomainResult<RuntimeObservation> {
+        self.as_ref().observe(terminal)
+    }
+
+    fn stop(&self, terminal: &TerminalRef) -> DomainResult<()> {
+        self.as_ref().stop(terminal)
+    }
+}
+
 fn seed_bot(state: &ServerState, name: &str, fence: sheeps_core::policy::Fence) {
     let mut ids = UlidIdGenerator;
     let bot_id = ids.bot_id().unwrap();

@@ -47,11 +47,13 @@ impl AppContext {
     }
 
     /// Returns the local secret store (keyring bridge + opt-in headless backend).
+    #[allow(dead_code)]
     pub fn secret_store(&self) -> crate::secret_cmd::LocalSecretStore {
         crate::secret_cmd::LocalSecretStore::from_context(self)
     }
 
     /// Returns the bounded subprocess JSONL plugin host.
+    #[allow(dead_code)]
     pub fn plugin_host(&self) -> crate::plugin_cmd::SubprocessPluginHost {
         crate::plugin_cmd::SubprocessPluginHost::new()
     }

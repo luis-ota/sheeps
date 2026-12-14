@@ -23,6 +23,7 @@ use sheeps_core::integrations::IntegrationsConfig;
 use self::install::Tools;
 pub(crate) use self::process::ExternalCommand;
 use self::process::{Found, Trusted};
+#[cfg(test)]
 pub use self::store::authorize_integration_action;
 
 /// What the owner sees for one integration.

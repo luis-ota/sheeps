@@ -391,6 +391,7 @@ impl ExternalCommand {
 
     /// Spawns this command inside an attached `herdr` pane instead of handing
     /// over the TUI terminal.
+    #[allow(dead_code)]
     pub async fn run_in_herdr_pane(
         &self,
         port: &dyn sheeps_herdr::HerdrPort,
