@@ -19,6 +19,7 @@ struct IsolatedEnv {
     state: PathBuf,
     cache: PathBuf,
     secrets: PathBuf,
+    bin: PathBuf,
     workspace: PathBuf,
 }
 
@@ -31,9 +32,18 @@ impl IsolatedEnv {
         let state = root.path().join("state");
         let cache = root.path().join("cache");
         let secrets = root.path().join("secrets");
+        let bin = root.path().join("bin");
         let workspace = root.path().join("workspace");
-        for dir in [&home, &config, &data, &state, &cache, &secrets, &workspace] {
+        for dir in [
+            &home, &config, &data, &state, &cache, &secrets, &bin, &workspace,
+        ] {
             std::fs::create_dir_all(dir).expect("create isolated dir");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod bin dir");
         }
         Self {
             _root: root,
@@ -43,13 +53,38 @@ impl IsolatedEnv {
             state,
             cache,
             secrets,
+            bin,
             workspace,
         }
     }
 
+    fn install_synthetic_engine(&self) {
+        let exe = self.bin.join("opencode");
+        std::fs::write(&exe, "#!/bin/sh\necho 'opencode 1.0.0'\n").expect("write fake opencode");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake opencode");
+        }
+        let auth_dir = self.data.join("opencode");
+        std::fs::create_dir_all(&auth_dir).expect("create opencode auth dir");
+        std::fs::write(
+            auth_dir.join("auth.json"),
+            r#"{"opencode":{"type":"api","key":"e2e-synthetic-token"}}"#,
+        )
+        .expect("write fake opencode auth");
+    }
+
     fn cmd(&self) -> Command {
+        let mut path_entries = vec![self.bin.clone()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path_entries.extend(std::env::split_paths(&existing));
+        }
+        let joined_path = std::env::join_paths(path_entries).expect("join PATH");
         let mut cmd = Command::new(BIN);
-        cmd.env("HOME", &self.home)
+        cmd.env("PATH", joined_path)
+            .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_DATA_HOME", &self.data)
             .env("XDG_STATE_HOME", &self.state)
@@ -216,7 +251,7 @@ printf '{"protocol_version":1,"request_id":"%s","ok":true,"result":{"kind":"desc
     std::fs::write(
         &good_manifest,
         format!(
-            "name = \"echo-plugin\"\nversion = \"0.1.0\"\nprotocol_version = 1\nexecutable = \"echo-plugin.sh\"\ndigest = \"sha256:{digest_hex}\"\ncapabilities = [\"audit\"]\n"
+            "name = \"echo-plugin\"\nversion = \"0.1.0\"\nprotocol_version = 1\nexecutable = \"echo-plugin.sh\"\ndigest = \"{digest_hex}\"\ncapabilities = [\"audit\"]\n"
         ),
     )
     .expect("write good manifest");
@@ -225,7 +260,7 @@ printf '{"protocol_version":1,"request_id":"%s","ok":true,"result":{"kind":"desc
     std::fs::write(
         &bad_manifest,
         format!(
-            "name = \"echo-plugin\"\nversion = \"0.1.0\"\nprotocol_version = 1\nexecutable = \"echo-plugin.sh\"\ndigest = \"sha256:{}\"\n",
+            "name = \"echo-plugin\"\nversion = \"0.1.0\"\nprotocol_version = 1\nexecutable = \"echo-plugin.sh\"\ndigest = \"{}\"\n",
             "0".repeat(64)
         ),
     )
@@ -269,6 +304,7 @@ printf '{"protocol_version":1,"request_id":"%s","ok":true,"result":{"kind":"desc
 #[test]
 fn schedule_create_list_pause_resume() {
     let env = IsolatedEnv::new();
+    env.install_synthetic_engine();
 
     let init_out = env.run(&[
         "init",
@@ -279,7 +315,8 @@ fn schedule_create_list_pause_resume() {
     ]);
     assert!(
         init_out.status.success(),
-        "sheeps init failed: {}",
+        "sheeps init failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&init_out.stdout),
         String::from_utf8_lossy(&init_out.stderr)
     );
     env.run_json(&["bots", "add", "mimosa", "--json"]);

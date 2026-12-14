@@ -175,9 +175,9 @@ fn memory_lifecycle_fts5_purge_queue_episodes_and_projection() {
     assert_eq!(fetched["id"], json!(mem_id));
     assert_eq!(fetched["subject"], json!("Rust FTS5 Index"));
 
-    // Verify / dispute state update.
-    let verified = env.run_json(&["memory", "verify", &mem_id, "--state", "disputed", "--json"]);
-    assert_eq!(verified["verification"], json!("disputed"));
+    // Verify / reject state update.
+    let verified = env.run_json(&["memory", "verify", &mem_id, "--state", "rejected", "--json"]);
+    assert_eq!(verified["verification"], json!("rejected"));
 
     // Project Markdown memory files.
     let proj_dir = env.workspace.join("memory-projection");
