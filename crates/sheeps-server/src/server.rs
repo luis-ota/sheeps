@@ -1089,8 +1089,11 @@ impl ServerState {
         }
 
         let mut rx = prepared.rx;
-        let mut heartbeat =
-            tokio::time::interval(Duration::from_millis(self.config.sse_heartbeat_ms.max(50)));
+        let heartbeat_period = Duration::from_millis(self.config.sse_heartbeat_ms.max(50));
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + heartbeat_period,
+            heartbeat_period,
+        );
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let idle_timeout = Duration::from_millis(self.config.sse_idle_timeout_ms.max(100));
 
