@@ -875,12 +875,14 @@ fn concurrent_grant_and_onboarding_lock_preserves_both() {
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("mode");
     let config_path = dir.path().join("config.toml");
 
-    let mut initial = sheeps_core::config::SheepsConfig::default();
-    initial.setup = Some(SetupConfig::new(OnboardingState::Done));
-    initial.workspace = Some(sheeps_core::config::WorkspaceConfig {
-        id: "ws-lock".to_owned(),
-        name: "lock-test".to_owned(),
-    });
+    let initial = sheeps_core::config::SheepsConfig {
+        setup: Some(SetupConfig::new(OnboardingState::Done)),
+        workspace: Some(sheeps_core::config::WorkspaceConfig {
+            id: "ws-lock".to_owned(),
+            name: "lock-test".to_owned(),
+        }),
+        ..Default::default()
+    };
     crate::config_store::write_config(&config_path, &initial).expect("write initial");
 
     let p1 = config_path.clone();

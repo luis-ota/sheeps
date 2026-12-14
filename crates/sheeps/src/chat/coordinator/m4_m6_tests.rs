@@ -258,7 +258,9 @@ fn m4_log_redacts_secrets_and_caps_size_and_export_is_atomic_and_redacted() {
         SubmitResult::Dispatched
     ));
 
-    let log_art = coord.capture_log(200, &[secret.clone()]).unwrap();
+    let log_art = coord
+        .capture_log(200, std::slice::from_ref(&secret))
+        .unwrap();
     assert!(!log_art.content.contains("sk-live-secret-99999999"));
     assert!(log_art.content.contains("[REDACTED]"));
     assert!(log_art.content.contains("[log truncated to"));
@@ -368,7 +370,16 @@ fn m5_queue_actions_safe_quit_notifications_and_capability_metrics() {
         coord.submit("second", true).unwrap(),
         SubmitResult::Queued
     ));
-    coord.cancel_queue_item(2).unwrap();
+    let second_seq = coord
+        .snapshot()
+        .unwrap()
+        .active
+        .queue
+        .iter()
+        .find(|row| row.preview.contains("second"))
+        .expect("queued item for 'second'")
+        .seq;
+    coord.cancel_queue_item(second_seq).unwrap();
 
     let mut app = App::new(coord, true);
     app.handle_key(crossterm::event::KeyEvent::new(
