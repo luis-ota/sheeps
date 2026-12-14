@@ -84,21 +84,24 @@ impl RuntimePort for ScriptedRuntime {
     }
 }
 
-impl RuntimePort for Arc<ScriptedRuntime> {
+#[derive(Clone, Debug)]
+struct SharedRuntime(Arc<ScriptedRuntime>);
+
+impl RuntimePort for SharedRuntime {
     fn spawn(&self, request: SpawnRequest) -> DomainResult<TerminalRef> {
-        self.as_ref().spawn(request)
+        self.0.spawn(request)
     }
 
     fn send(&self, terminal: &TerminalRef, input: &str) -> DomainResult<()> {
-        self.as_ref().send(terminal, input)
+        self.0.send(terminal, input)
     }
 
     fn observe(&self, terminal: &TerminalRef) -> DomainResult<RuntimeObservation> {
-        self.as_ref().observe(terminal)
+        self.0.observe(terminal)
     }
 
     fn stop(&self, terminal: &TerminalRef) -> DomainResult<()> {
-        self.as_ref().stop(terminal)
+        self.0.stop(terminal)
     }
 }
 
@@ -383,7 +386,10 @@ async fn worker_tick_runtime_port_invoker_and_reconciliation() {
     let run_id = json_body(&created)["run_id"].as_str().unwrap().to_owned();
 
     let runtime = Arc::new(ScriptedRuntime::new(RuntimeStatus::Working));
-    let invoker = RuntimePortInvoker::new(Arc::clone(&runtime), StoreCoordinator::new(&state));
+    let invoker = RuntimePortInvoker::new(
+        SharedRuntime(Arc::clone(&runtime)),
+        StoreCoordinator::new(&state),
+    );
 
     // Tick 1: claims work item, prepares run, spawns terminal, sends task.
     let report = state.tick(&invoker, TS * 1_000 + 10).unwrap();
@@ -448,7 +454,10 @@ async fn approval_gate_rejects_bearer_403_and_runs_after_human_approval() {
     assert!(created.starts_with("HTTP/1.1 202 Accepted"), "{created}");
 
     let runtime = Arc::new(ScriptedRuntime::new(RuntimeStatus::Working));
-    let invoker = RuntimePortInvoker::new(Arc::clone(&runtime), StoreCoordinator::new(&state));
+    let invoker = RuntimePortInvoker::new(
+        SharedRuntime(Arc::clone(&runtime)),
+        StoreCoordinator::new(&state),
+    );
 
     let gate_tick = state.tick(&invoker, TS * 1_000 + 10).unwrap();
     assert!(gate_tick.blocked);
