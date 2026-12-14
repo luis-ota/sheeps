@@ -866,6 +866,7 @@ mod tests {
             next_id: AtomicU64::new(0),
             tools: BTreeSet::new(),
             version: String::new(),
+            isolated_profile: Mutex::new(None),
         };
         let failure = wire
             .request("tools/call", json!({}), Duration::from_millis(50))
@@ -881,6 +882,7 @@ mod tests {
             next_id: AtomicU64::new(0),
             tools: BTreeSet::new(),
             version: String::new(),
+            isolated_profile: Mutex::new(None),
         });
         let held = wire
             .transport
@@ -937,6 +939,7 @@ mod tests {
             next_id: AtomicU64::new(0),
             tools: BTreeSet::new(),
             version: String::new(),
+            isolated_profile: Mutex::new(None),
         };
         let failure = wire
             .request("tools/call", json!({}), Duration::from_secs(1))

@@ -337,10 +337,10 @@ fn concurrent_bots_and_runs_are_isolated_and_cleaned_by_end_run() {
             meta: RequestMeta::new(),
         })
     };
-    let ToolOutcome::Open(open_a) = gateway.invoke(&principal_a, open_req()).unwrap() else {
+    let ToolOutcome::Opened(open_a) = gateway.invoke(&principal_a, open_req()).unwrap() else {
         panic!("expected open_a");
     };
-    let ToolOutcome::Open(open_b) = gateway.invoke(&principal_b, open_req()).unwrap() else {
+    let ToolOutcome::Opened(open_b) = gateway.invoke(&principal_b, open_req()).unwrap() else {
         panic!("expected open_b");
     };
 
@@ -369,7 +369,7 @@ fn concurrent_bots_and_runs_are_isolated_and_cleaned_by_end_run() {
             }),
         )
         .unwrap();
-    assert!(matches!(shot_a, ToolOutcome::Artifact(_)));
+    assert!(matches!(shot_a, ToolOutcome::Screenshot(_)));
     assert!(
         artifacts_root
             .join("store")
@@ -443,7 +443,7 @@ fn persistent_profile_auth_survives_restart_and_enforces_tainted_url() {
     .unwrap();
     gw1.register_profile(profile.clone()).unwrap();
     let p1 = Principal::new(bot, run_1, "ws", grant.clone()).unwrap();
-    let ToolOutcome::Open(opened_1) = gw1
+    let ToolOutcome::Opened(opened_1) = gw1
         .invoke(
             &p1,
             BrowserRequest::Open(OpenRequest {
@@ -490,7 +490,7 @@ fn persistent_profile_auth_survives_restart_and_enforces_tainted_url() {
     .unwrap();
     gw2.register_profile(profile).unwrap();
     let p2 = Principal::new(bot, run_2, "ws", grant).unwrap();
-    let ToolOutcome::Open(opened_2) = gw2
+    let ToolOutcome::Opened(opened_2) = gw2
         .invoke(
             &p2,
             BrowserRequest::Open(OpenRequest {
@@ -541,7 +541,7 @@ fn persistent_profile_auth_survives_restart_and_enforces_tainted_url() {
             }),
         )
         .unwrap();
-    assert!(matches!(read_out, ToolOutcome::Read(_)));
+    assert!(matches!(read_out, ToolOutcome::Text(_)));
 
     // After reading authenticated content, any subsequent open in the run fails with E_TAINTED_URL.
     assert_eq!(
