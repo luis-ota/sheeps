@@ -612,6 +612,8 @@ impl BrowseAdapter for FakeBrowse {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::adapter::ActAction;
 
