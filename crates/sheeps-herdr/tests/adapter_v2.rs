@@ -125,10 +125,11 @@ fn terminal_wire(
     state: &str,
     status: Option<Value>,
     exit_code: Option<i32>,
+    labels: Value,
 ) -> Value {
     json!({
         "address": address,
-        "labels": { "sheeps": "true" },
+        "labels": labels,
         "argv": ["claude"],
         "cwd": "/repo",
         "state": state,
@@ -226,31 +227,51 @@ async fn client_resize_requires_capability() {
 async fn runtime_port_lifecycle_over_mock_hc() {
     let status_seq = Arc::new(StdMutex::new(0_usize));
     let status_seq_clone = Arc::clone(&status_seq);
-    let transport = MockHcTransport::new(move |id, method, _params| match method {
+    let stored_labels = Arc::new(StdMutex::new(json!({ "sheeps": "true" })));
+    let stored_labels_clone = Arc::clone(&stored_labels);
+    let transport = MockHcTransport::new(move |id, method, params| match method {
         "hello" => hello_reply(id, "core-prod", &[]),
-        "terminal.run" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": terminal_wire("t42", "live", Some(json!({"state": "working"})), None)
-        }),
+        "terminal.run" => {
+            let labels = params["labels"].clone();
+            *stored_labels_clone.lock().unwrap() = labels.clone();
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": terminal_wire(
+                    "t42",
+                    "live",
+                    Some(json!({"state": "working"})),
+                    None,
+                    labels,
+                )
+            })
+        }
         "terminal.send" => json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": { "turn": 1, "status": "working", "started": true }
         }),
         "terminal.get" => {
+            let labels = stored_labels_clone.lock().unwrap().clone();
             let mut seq = status_seq_clone.lock().unwrap();
             *seq += 1;
             let result = match *seq {
-                1 => terminal_wire("t42", "live", Some(json!({"state": "working"})), None),
+                1 => terminal_wire(
+                    "t42",
+                    "live",
+                    Some(json!({"state": "working"})),
+                    None,
+                    labels,
+                ),
                 2 => terminal_wire(
                     "t42",
                     "live",
                     Some(json!({"state": "blocked", "kind": "question"})),
                     None,
+                    labels,
                 ),
-                3 => terminal_wire("t42", "live", Some(json!({"state": "done"})), None),
-                _ => terminal_wire("t42", "finished", None, Some(0)),
+                3 => terminal_wire("t42", "live", Some(json!({"state": "done"})), None, labels),
+                _ => terminal_wire("t42", "finished", None, Some(0), labels),
             };
             json!({ "jsonrpc": "2.0", "id": id, "result": result })
         }
