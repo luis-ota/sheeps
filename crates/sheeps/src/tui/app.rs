@@ -115,6 +115,11 @@ pub struct App {
     pub leader: Leader,
     pub prefix: bool,
     pub settings_config_path: Option<std::path::PathBuf>,
+    pub state_path: Option<std::path::PathBuf>,
+    pub capataz: state::panels::CapatazState,
+    pub accounts: state::panels::AccountPoolState,
+    pub memory: state::panels::MemoryReviewState,
+    pub waiting_capacity: Option<state::panels::WaitingCapacityBanner>,
     pub auto_continue_on_limits: bool,
     pub settings_feedback: Option<String>,
     pub toast: Option<String>,
@@ -159,6 +164,7 @@ impl App {
         let palette = Palette::new(options.color_level);
         let animation = Animation::new(options.animation, Instant::now());
         let settings_config_path = crate::config_store::config_file();
+        let state_path = crate::paths::state_dir().map(|dir| dir.join("state.sqlite3"));
         let auto_continue_on_limits =
             crate::config_store::auto_continue_enabled(settings_config_path.as_deref())
                 .unwrap_or(false);
@@ -207,6 +213,11 @@ impl App {
             leader: Leader::from_env_or_config(),
             prefix: false,
             settings_config_path,
+            state_path,
+            capataz: state::panels::CapatazState::default(),
+            accounts: state::panels::AccountPoolState::default(),
+            memory: state::panels::MemoryReviewState::default(),
+            waiting_capacity: None,
             auto_continue_on_limits,
             settings_feedback: None,
             toast: None,
@@ -396,6 +407,15 @@ impl App {
                 crate::config_store::auto_continue_enabled(self.settings_config_path.as_deref())
                     .unwrap_or(false);
             self.settings_feedback = None;
+        }
+        if overlay == Overlay::Capataz {
+            self.capataz.open_composer();
+        }
+        if overlay == Overlay::Accounts {
+            self.accounts.refresh_from_store(self.state_path.as_deref());
+        }
+        if overlay == Overlay::Memory {
+            self.memory.refresh_from_store(self.state_path.as_deref());
         }
         self.overlay = overlay;
         self.overlay_selected = 0;
@@ -1065,7 +1085,90 @@ impl App {
                 KeyCode::Enter | KeyCode::Char(' ') => self.toggle_auto_continue_setting(),
                 _ => {}
             },
+            Overlay::Capataz => self.handle_capataz_key(key),
+            Overlay::Accounts => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => self.accounts.move_selection(1),
+                KeyCode::Up | KeyCode::Char('k') => self.accounts.move_selection(-1),
+                KeyCode::Char('r') => {
+                    self.accounts.refresh_from_store(self.state_path.as_deref());
+                    self.toast = Some("accounts refreshed".into());
+                }
+                _ => {}
+            },
+            Overlay::Memory => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => self.memory.move_selection(1),
+                KeyCode::Up | KeyCode::Char('k') => self.memory.move_selection(-1),
+                KeyCode::Char('v') => {
+                    if self.memory.verify_selected() {
+                        self.toast = Some("memory entry verified".into());
+                    }
+                }
+                KeyCode::Char('f') => {
+                    if self.memory.forget_selected() {
+                        self.toast = Some("memory entry marked forgotten".into());
+                    }
+                }
+                KeyCode::Char('r') => {
+                    self.memory.refresh_from_store(self.state_path.as_deref());
+                    self.toast = Some("memory refreshed".into());
+                }
+                _ => {}
+            },
             Overlay::Help | Overlay::About | Overlay::Integrations | Overlay::None => {}
+        }
+        self.needs_redraw = true;
+    }
+
+    fn handle_capataz_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Tab {
+            self.capataz.cycle_gate_class();
+            return;
+        }
+        if self.capataz.composing {
+            match key.code {
+                KeyCode::Enter => {
+                    let workspace = self
+                        .selected_bot()
+                        .map(|bot| bot.workspace.clone())
+                        .or_else(|| {
+                            self.snapshot
+                                .workspaces
+                                .first()
+                                .map(|ws| ws.workspace.clone())
+                        })
+                        .unwrap_or_else(|| "default".to_owned());
+                    if self.capataz.submit_composer(workspace) {
+                        self.toast = Some("plan card drafted".into());
+                    }
+                }
+                KeyCode::Backspace => {
+                    self.capataz.composer.pop();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.capataz.composer.push(ch);
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key.code {
+            KeyCode::Char('a') => {
+                if let Some(summary) = self.capataz.create_plan() {
+                    self.toast = Some(format!("plan created: {summary}"));
+                }
+            }
+            KeyCode::Char('e') => {
+                if self.capataz.adjust_plan() {
+                    self.toast = Some("adjusting plan".into());
+                }
+            }
+            KeyCode::Char('d') => {
+                if self.capataz.deny_plan() {
+                    self.toast = Some("plan denied".into());
+                }
+            }
+            KeyCode::Char('c') => self.capataz.open_composer(),
+            _ => {}
         }
     }
 
@@ -1297,6 +1400,55 @@ impl App {
             HitTarget::OverlayEntry { .. } => {}
             HitTarget::OverlayBackdrop => self.close_overlay(),
             HitTarget::CanvasSheep { .. } | HitTarget::CanvasBackground => {}
+            HitTarget::CapatazSlot => self.open_overlay(Overlay::Capataz),
+            HitTarget::CapatazGate(code) => {
+                self.capataz.gate_class = match code {
+                    "a0" => state::panels::GateClass::A0,
+                    "a1" => state::panels::GateClass::A1,
+                    "a2" => state::panels::GateClass::A2,
+                    "a3" => state::panels::GateClass::A3,
+                    _ => self.capataz.gate_class,
+                };
+                if let Some(card) = self.capataz.plan_card.as_mut() {
+                    card.gate_class = self.capataz.gate_class;
+                }
+                self.needs_redraw = true;
+            }
+            HitTarget::CapatazCreate => {
+                if let Some(summary) = self.capataz.create_plan() {
+                    self.toast = Some(format!("plan created: {summary}"));
+                    self.needs_redraw = true;
+                }
+            }
+            HitTarget::CapatazAdjust => {
+                if self.capataz.adjust_plan() {
+                    self.toast = Some("adjusting plan".into());
+                    self.needs_redraw = true;
+                }
+            }
+            HitTarget::CapatazDeny => {
+                if self.capataz.deny_plan() {
+                    self.toast = Some("plan denied".into());
+                    self.needs_redraw = true;
+                }
+            }
+            HitTarget::WaitingCapacityPause => {
+                if let Some(banner) = self.waiting_capacity.as_mut() {
+                    banner.paused = !banner.paused;
+                    self.toast = Some(if banner.paused {
+                        "waiting_capacity paused".into()
+                    } else {
+                        "waiting_capacity resumed".into()
+                    });
+                    self.needs_redraw = true;
+                }
+            }
+            HitTarget::WaitingCapacityManage => self.open_overlay(Overlay::Accounts),
+            HitTarget::WaitingCapacityCancel => {
+                self.waiting_capacity = None;
+                self.toast = Some("waiting_capacity cancelled".into());
+                self.needs_redraw = true;
+            }
             HitTarget::Background | HitTarget::Section { .. } => self.mode = Mode::Navigate,
         }
     }
@@ -1423,6 +1575,9 @@ impl App {
             CommandId::Reject => self.decide_approval(false),
             CommandId::CloseOverlay => self.close_overlay(),
             CommandId::Quit => self.open_overlay(Overlay::Quit),
+            CommandId::Capataz => self.open_overlay(Overlay::Capataz),
+            CommandId::Accounts => self.open_overlay(Overlay::Accounts),
+            CommandId::Memory => self.open_overlay(Overlay::Memory),
             CommandId::RetryConnection => {
                 if self.events.is_none() {
                     self.events = self.runtime.subscribe().ok();

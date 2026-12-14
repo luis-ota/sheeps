@@ -8,13 +8,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+use sheeps_core::chat::{ActionCommand, ChatApprovalId};
 use sheeps_core::ids::{BotId, RunId};
 use sheeps_herdr::{
     ATTEMPT_LABEL, BOT_LABEL, RUN_LABEL, SHEEPS_MARKER, TerminalRecord, TerminalState,
 };
-use sheeps_store::{BotRecord, ReaderStore};
+use sheeps_store::{BotRecord, ReaderStore, Store};
 
-use super::runtime::TerminalBinding;
+use super::runtime::{Approval, TerminalBinding};
 use super::state::{
     Accessory, BotStatus, BotView, ConnectionState, Snapshot, ThreadKind, ThreadView, WorkspaceView,
 };
@@ -24,6 +26,7 @@ pub(super) const NAME_LABEL: &str = "sheeps.name";
 pub(super) const PROVIDER_LABEL: &str = "sheeps.provider";
 pub(super) const WORKSPACE_LABEL: &str = "sheeps.workspace";
 pub(super) const TASK_LABEL: &str = "sheeps.task";
+pub(super) const BOT_NAME_LABEL: &str = "sheeps.bot";
 
 /// Attach notice for a sheep whose only terminal is a chat terminal. Chat
 /// terminals carry `sheeps.bot_id` but no run, so they are shown on the canvas
@@ -47,6 +50,115 @@ pub(super) fn read_registered_bots(state_path: Option<&Path>) -> Vec<BotRecord> 
         return Vec::new();
     };
     reader.list_all_bots(false).unwrap_or_default()
+}
+
+pub(super) fn read_pending_approvals(
+    state_path: Option<&Path>,
+    now_ms: u64,
+) -> HashMap<BotId, Approval> {
+    let mut out = HashMap::new();
+    let Some(path) = state_path.filter(|path| path.exists()) else {
+        return out;
+    };
+    let Ok(mut store) = Store::open(path) else {
+        return out;
+    };
+
+    let mut chat_rows: Vec<(String, String, String, i64, String)> = Vec::new();
+    if let Ok(mut stmt) = store.connection().prepare(
+        "SELECT ca.id, ca.action_kind, ca.command_json, ca.expires_at_ms, cs.sheep_bot_id
+         FROM chat_approvals ca
+         JOIN chat_sessions cs ON cs.id = ca.session_id
+         WHERE ca.state = 'pending' AND cs.sheep_bot_id IS NOT NULL
+         ORDER BY ca.requested_at_ms ASC, ca.id ASC",
+    ) && let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    }) {
+        for row in rows.flatten() {
+            chat_rows.push(row);
+        }
+    }
+
+    for (id, action_kind, command_json, expires_at_ms, bot_id_raw) in chat_rows {
+        let (Ok(bot_id), Ok(chat_id)) = (BotId::parse(&bot_id_raw), ChatApprovalId::parse(&id))
+        else {
+            continue;
+        };
+        if store.gate_display_nonce(chat_id).ok().flatten().is_none() {
+            let _ = store.issue_gate_display(chat_id, &ulid::Ulid::new().to_string());
+        }
+        let command = serde_json::from_str::<ActionCommand>(&command_json).ok();
+        let destination = command
+            .as_ref()
+            .map(|cmd| cmd.cwd.clone())
+            .unwrap_or_else(|| "chat".to_owned());
+        let payload = command
+            .as_ref()
+            .map(ActionCommand::display)
+            .unwrap_or(command_json);
+        let remaining_ms = u64::try_from(expires_at_ms)
+            .unwrap_or(0)
+            .saturating_sub(now_ms);
+        out.entry(bot_id).or_insert(Approval {
+            id,
+            action: action_kind,
+            destination,
+            payload,
+            expires_in: Duration::from_millis(remaining_ms),
+        });
+    }
+
+    if let Ok(mut stmt) = store.connection().prepare(
+        "SELECT a.approval_id, a.action, a.payload_json, a.expires_at_ms, r.bot_id
+         FROM approvals a
+         JOIN runs r ON r.run_id = a.run_id
+         WHERE a.state = 'pending'
+         ORDER BY a.requested_at_ms ASC, a.approval_id ASC",
+    ) && let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    }) {
+        for (approval_id, action, payload, expires_at_ms, bot_id_raw) in rows.flatten() {
+            let Ok(bot_id) = BotId::parse(&bot_id_raw) else {
+                continue;
+            };
+            let remaining_ms = expires_at_ms
+                .and_then(|ms| u64::try_from(ms).ok())
+                .map(|ms| ms.saturating_sub(now_ms))
+                .unwrap_or(300_000);
+            out.entry(bot_id).or_insert(Approval {
+                id: approval_id,
+                action,
+                destination: "run".to_owned(),
+                payload,
+                expires_in: Duration::from_millis(remaining_ms),
+            });
+        }
+    }
+
+    out
+}
+
+pub(super) fn attach_pending_approvals(
+    snapshot: &mut Snapshot,
+    approvals: &HashMap<BotId, Approval>,
+) {
+    for bot in &mut snapshot.bots {
+        if let Some(approval) = approvals.get(&bot.id) {
+            bot.approval = Some(approval.clone());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -163,6 +275,7 @@ fn bot_view(
         .clone()
         .or_else(|| record.labels.get(NAME_LABEL).cloned())
         .or_else(|| registered.map(|bot| bot.name.clone()))
+        .or_else(|| record.labels.get(BOT_NAME_LABEL).cloned())
         .unwrap_or_else(|| short_name(bot_id));
     let provider = record
         .labels
@@ -325,10 +438,32 @@ pub(super) fn bot_of(record: &TerminalRecord) -> Option<BotId> {
         .labels
         .get(SHEEPS_MARKER)
         .filter(|value| value.as_str() == "true")?;
-    record
+    if let Some(id) = record
         .labels
         .get(BOT_LABEL)
         .and_then(|value| BotId::parse(value).ok())
+    {
+        return Some(id);
+    }
+    let raw = record
+        .labels
+        .get(BOT_NAME_LABEL)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())?;
+    if let Ok(id) = BotId::parse(raw) {
+        return Some(id);
+    }
+    Some(fallback_bot_id(raw))
+}
+
+fn fallback_bot_id(name: &str) -> BotId {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sheeps.bot:");
+    hasher.update(name.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    BotId::from_ulid(ulid::Ulid::from_bytes(bytes))
 }
 
 pub(super) fn run_of(record: &TerminalRecord) -> Option<RunId> {

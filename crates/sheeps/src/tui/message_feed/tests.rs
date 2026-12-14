@@ -529,3 +529,27 @@ fn closing_the_feed_empties_the_queue() {
     feed.set_open(false);
     assert!(feed.drain().is_empty());
 }
+
+#[test]
+fn pulse_kind_distinguishes_sheep_and_sheep_to_sheep() {
+    use crate::tui::canvas::PulseKind;
+
+    let a = bot();
+    let b = BotId::parse("01K46SHEEPS000000000000077").unwrap();
+    assert_eq!(
+        pulse_kind(MessageEvent {
+            from: Endpoint::Sheep(a),
+            to: Endpoint::Foreman,
+            gate: false,
+        }),
+        PulseKind::Sheep
+    );
+    assert_eq!(
+        pulse_kind(MessageEvent {
+            from: Endpoint::Sheep(a),
+            to: Endpoint::Sheep(b),
+            gate: false,
+        }),
+        PulseKind::SheepToSheep
+    );
+}

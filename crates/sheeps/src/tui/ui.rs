@@ -328,7 +328,12 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     if inner.is_empty() {
         return;
     }
-    let [search, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    let [search, bento_slot, list] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(inner);
     let search_style = if app.overlay == super::state::Overlay::Search {
         p.selected(p.mint)
     } else {
@@ -343,6 +348,21 @@ fn draw_sidebar(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
     hits.push(HitArea {
         rect: search,
         target: HitTarget::Search,
+        layer: HitLayer::Main,
+    });
+    let bento_style = if app.overlay == super::state::Overlay::Capataz {
+        p.selected(p.mint)
+    } else {
+        Style::new().fg(p.mint)
+    };
+    let bento_label = truncate(
+        &format!("@ bento · {} [c]", app.capataz.gate_class.code()),
+        bento_slot.width as usize,
+    );
+    Paragraph::new(Line::from(Span::styled(bento_label, bento_style))).render(bento_slot, buf);
+    hits.push(HitArea {
+        rect: bento_slot,
+        target: HitTarget::CapatazSlot,
         layer: HitLayer::Main,
     });
     if app.snapshot.bots.is_empty() {
@@ -553,6 +573,24 @@ fn area_name_width(app: &App) -> usize {
 }
 
 fn draw_main(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitArea>) -> Rendered {
+    let area = if let Some(banner) = app.waiting_capacity.clone() {
+        if area.height >= 4 {
+            let [banner_area, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+            super::state::panels::draw_waiting_capacity_banner(
+                app,
+                &banner,
+                banner_area,
+                buf,
+                hits,
+            );
+            rest
+        } else {
+            area
+        }
+    } else {
+        area
+    };
     if let Some(bot) = app.selected_bot().cloned() {
         let face_height = if bot.accessory == Accessory::None {
             3
@@ -1110,6 +1148,9 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::About => ("about", p.lavender),
         Overlay::Integrations => ("integrations", p.mint),
         Overlay::Canvas => ("canvas", p.mint),
+        Overlay::Capataz => ("capataz · bento", p.mint),
+        Overlay::Accounts => ("accounts & pools", p.lavender),
+        Overlay::Memory => ("memory & review", p.lavender),
         Overlay::None => ("", p.mint),
     };
     if card_only {
@@ -1141,6 +1182,9 @@ fn draw_overlay(app: &mut App, area: Rect, buf: &mut Buffer, hits: &mut Vec<HitA
         Overlay::Settings => draw_settings(app, inner, buf, hits),
         Overlay::About => draw_about(app, inner, buf, hits),
         Overlay::Integrations => super::integration_view::draw(app, inner, buf, hits),
+        Overlay::Capataz => super::state::panels::draw_capataz(app, inner, buf, hits),
+        Overlay::Accounts => super::state::panels::draw_accounts(app, inner, buf, hits),
+        Overlay::Memory => super::state::panels::draw_memory(app, inner, buf, hits),
         Overlay::Canvas => {}
         Overlay::None => {}
     }
@@ -1708,7 +1752,7 @@ fn lower(value: &str) -> String {
     value.to_lowercase()
 }
 
-fn truncate(value: &str, width: usize) -> String {
+pub(super) fn truncate(value: &str, width: usize) -> String {
     if value.chars().count() <= width {
         return value.to_owned();
     }

@@ -43,6 +43,15 @@ pub enum Endpoint {
     Sheep(BotId),
 }
 
+/// Pulse classification derived from endpoints and gate flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PulseKind {
+    Human,
+    Sheep,
+    SheepToSheep,
+    Gate,
+}
+
 /// A message travelling between two endpoints. `gate` marks a request for a
 /// human decision; those pulses are drawn in the honey accent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +59,26 @@ pub struct MessageEvent {
     pub from: Endpoint,
     pub to: Endpoint,
     pub gate: bool,
+}
+
+impl MessageEvent {
+    pub fn kind(self) -> PulseKind {
+        if self.gate {
+            PulseKind::Gate
+        } else if matches!(
+            (self.from, self.to),
+            (Endpoint::Sheep(_), Endpoint::Sheep(_))
+        ) {
+            PulseKind::SheepToSheep
+        } else if matches!(
+            (self.from, self.to),
+            (Endpoint::Sheep(_), Endpoint::Foreman)
+        ) {
+            PulseKind::Sheep
+        } else {
+            PulseKind::Human
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

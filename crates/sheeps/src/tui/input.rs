@@ -51,6 +51,14 @@ pub enum HitTarget {
     },
     /// Empty canvas space. It swallows clicks so they never reach the screen below.
     CanvasBackground,
+    CapatazSlot,
+    CapatazGate(&'static str),
+    CapatazCreate,
+    CapatazAdjust,
+    CapatazDeny,
+    WaitingCapacityPause,
+    WaitingCapacityManage,
+    WaitingCapacityCancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

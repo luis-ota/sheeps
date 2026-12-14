@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 use ratatui::widgets::{Clear, Widget};
 
 use super::layout::{Layout, Pasture, TILE_W, Tile};
-use super::{CanvasState, Endpoint, MessageEvent, bot_of, motion};
+use super::{CanvasState, Endpoint, MessageEvent, PulseKind, bot_of, motion};
 use crate::sanitize;
 use crate::tui::animation::Pose;
 use crate::tui::input::{HitArea, HitLayer, HitTarget};
@@ -308,8 +309,9 @@ impl Painter<'_> {
         if room == 0 {
             return;
         }
+        let clipped = truncate_display_width(text, usize::from(room));
         self.buf
-            .set_stringn(pos.x, pos.y, text, usize::from(room), style);
+            .set_stringn(pos.x, pos.y, clipped, usize::from(room), style);
     }
 
     /// `true` when the whole rectangle is inside the viewport vertically.
@@ -596,20 +598,54 @@ fn anchor(layout: &Layout, snapshot: &Snapshot, endpoint: Endpoint) -> Option<(u
 }
 
 fn route_color(ctx: &Ctx, event: MessageEvent) -> ratatui::style::Color {
-    if event.gate {
-        ctx.palette.honey
-    } else {
-        ctx.palette.mint
+    match event.kind() {
+        PulseKind::Gate => ctx.palette.honey,
+        PulseKind::SheepToSheep => ctx.palette.lavender,
+        PulseKind::Sheep | PulseKind::Human => ctx.palette.mint,
     }
 }
 
 fn route_style(ctx: &Ctx, event: MessageEvent) -> Style {
-    let color = if event.gate {
-        ctx.palette.honey
-    } else {
-        ctx.palette.lavender
+    let color = match event.kind() {
+        PulseKind::Gate => ctx.palette.honey,
+        PulseKind::SheepToSheep => ctx.palette.lavender,
+        PulseKind::Sheep => ctx.palette.mint,
+        PulseKind::Human => ctx.palette.ink,
     };
     Style::new().fg(color)
+}
+
+pub(super) fn display_width(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    if display_width(text) <= max_cols {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    let budget = if max_cols >= 2 {
+        max_cols - 1
+    } else {
+        max_cols
+    };
+    let mut buf = [0u8; 4];
+    for ch in text.chars() {
+        let ch_width = Span::raw(ch.encode_utf8(&mut buf)).width();
+        if used + ch_width > budget {
+            break;
+        }
+        out.push(ch);
+        used += ch_width;
+    }
+    if max_cols >= 2 && used < max_cols {
+        out.push('…');
+    }
+    out
 }
 
 fn selected_rect(canvas: &CanvasState, snapshot: &Snapshot) -> Option<Rect> {

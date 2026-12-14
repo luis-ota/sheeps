@@ -146,6 +146,33 @@ fn a_finished_chat_terminal_never_defines_the_tile() {
 }
 
 #[test]
+fn unregistered_bot_name_and_ulid_project_and_explain_on_attach() {
+    let named = terminal(
+        "unreg-name",
+        &[(SHEEPS_MARKER, "true"), ("sheeps.bot", "miso")],
+        1_000,
+    );
+    let ulid_sheep = BotId::parse("01K46SHEEPS000000000000099").unwrap();
+    let ulid_record = terminal(
+        "unreg-ulid",
+        &[
+            (SHEEPS_MARKER, "true"),
+            ("sheeps.bot", &ulid_sheep.to_string()),
+        ],
+        2_000,
+    );
+    let known: Known = Arc::new(Mutex::new(HashMap::new()));
+    let snapshot = project(&[named.clone(), ulid_record.clone()], &known, 3_000);
+    assert_eq!(snapshot.bots.len(), 2);
+    assert!(snapshot.bots.iter().any(|b| b.name == "miso"));
+    assert!(snapshot.bots.iter().any(|b| b.id == ulid_sheep));
+    assert_eq!(
+        attach_target(&[ulid_record], ulid_sheep).err().as_deref(),
+        Some(CHAT_TERMINAL_NOTICE)
+    );
+}
+
+#[test]
 fn a_sheep_without_any_terminal_has_nothing_to_attach() {
     let sheep = BotId::parse("01K46SHEEPS000000000000001").unwrap();
     let other = BotId::parse("01K46SHEEPS000000000000003").unwrap();
