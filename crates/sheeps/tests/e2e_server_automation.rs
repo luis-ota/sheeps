@@ -309,7 +309,40 @@ async fn server_http_runs_idempotency_cancel_and_sse_resume() {
     assert_eq!(bot_added["bot"]["name"], json!("mimosa"));
 
     // Start an in-process sheeps-server TCP listener with a scoped token and sheep spec.
-    let store = Store::open(env.state_db_path()).expect("open store");
+    let mut store = Store::open(env.state_db_path()).expect("open store");
+    // `bots add` records the registry row in `bots`; persist an initial domain
+    // `bot_versions` row so `DomainService::create_run` can load the bot spec.
+    let bot_id =
+        sheeps_core::ids::BotId::parse(bot_added["bot"]["id"].as_str().expect("bot id string"))
+            .expect("valid bot id");
+    let domain_bot = sheeps_core::model::Bot::new(
+        bot_id,
+        "mimosa".into(),
+        sheeps_core::model::HumanId::new("user-1").expect("human id"),
+        "check repository".into(),
+        sheeps_core::model::ProviderConfig::new(
+            "opencode".into(),
+            vec!["opencode".into()],
+            "default".into(),
+        )
+        .expect("provider config"),
+        env.workspace.clone(),
+        sheeps_core::policy::PolicySnapshot::new(
+            sheeps_core::policy::PolicyVersion::new(1),
+            sheeps_core::policy::Fence::Read,
+            std::collections::BTreeSet::new(),
+        ),
+        sheeps_core::model::RunLimits::default(),
+        sheeps_core::time::Timestamp::from_millis(1_700_000_000_000),
+    )
+    .expect("valid domain bot");
+    {
+        use sheeps_core::ports::StorePort;
+        let mut port = sheeps_store::DomainStore::new(store.connection_mut());
+        let mut tx = port.transaction().expect("begin domain tx");
+        tx.save_bot(&domain_bot).expect("save domain bot version");
+        tx.commit().expect("commit domain bot version");
+    }
     let server_store = ServerStore::from_backend(Box::new(store));
 
     let mut tokens = TokenRegistry::new();
