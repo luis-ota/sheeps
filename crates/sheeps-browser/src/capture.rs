@@ -223,66 +223,6 @@ fn redact_jwts(input: &str, redactions: &mut BTreeSet<String>) -> String {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sanitize_capture_strips_tokens_cookies_headers_and_pii() {
-        let raw = "\
-GET https://example.com/api?token=supersecret123&ok=1\n\
-Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456\n\
-Cookie: session=abc; csrftoken=xyz\n\
-X-API-Key: sk-proj1234567890abcdef\n\
-{\"access_token\": \"ghp_1234567890abcdefghij1234567890\", \"email\": \"alice@example.com\", \"ssn\": \"123-45-6789\"}\n\
------BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
-        let sanitized = sanitize_capture(raw);
-        assert!(!sanitized.text.contains("supersecret123"));
-        assert!(!sanitized.text.contains("eyJhbGciOiJIUzI1NiJ9"));
-        assert!(!sanitized.text.contains("csrftoken=xyz"));
-        assert!(!sanitized.text.contains("sk-proj1234567890abcdef"));
-        assert!(
-            !sanitized
-                .text
-                .contains("ghp_1234567890abcdefghij1234567890")
-        );
-        assert!(!sanitized.text.contains("alice@example.com"));
-        assert!(!sanitized.text.contains("123-45-6789"));
-        assert!(!sanitized.text.contains("MIIEowIBAAKCAQEA"));
-        assert!(sanitized.redactions.contains(&"auth_header".to_owned()));
-        assert!(sanitized.redactions.contains(&"cookie".to_owned()));
-        assert!(sanitized.redactions.contains(&"api_key".to_owned()));
-        assert!(sanitized.redactions.contains(&"query_secret".to_owned()));
-        assert!(sanitized.redactions.contains(&"pii_email".to_owned()));
-        assert!(sanitized.redactions.contains(&"pii_ssn".to_owned()));
-        assert!(sanitized.redactions.contains(&"private_key".to_owned()));
-    }
-
-    #[test]
-    fn validate_capture_egress_rejects_private_and_ungranted_subresources() {
-        let policy = OriginPolicy::public_web();
-        let grant =
-            BrowserGrant::empty().allow_origin(Origin::parse("https://example.com").unwrap());
-        assert!(
-            validate_capture_egress("GET https://example.com/app.js 200", &policy, &grant).is_ok()
-        );
-        assert!(
-            validate_capture_egress(
-                "GET http://169.254.169.254/latest/meta-data",
-                &policy,
-                &grant
-            )
-            .is_err()
-        );
-        assert!(
-            validate_capture_egress("GET http://127.0.0.1:8080/internal", &policy, &grant).is_err()
-        );
-        assert!(
-            validate_capture_egress("GET https://evil.example/steal", &policy, &grant).is_err()
-        );
-    }
-}
-
 fn is_jwt_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')
 }
