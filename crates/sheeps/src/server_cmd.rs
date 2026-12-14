@@ -9,7 +9,6 @@ use std::time::Duration;
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sheeps_core::ports::RuntimePort;
 use sheeps_core::secret::SecretValue;
 use sheeps_herdr::{HerdrClient, HerdrConfig, HerdrCoreRuntimePort};
 use sheeps_server::store::queue::{EnqueueOutcome, NewWorkItem};

@@ -564,7 +564,7 @@ fn decide_approval_in_store(
             nonce,
         };
         let backend = ratatui::backend::TestBackend::new(240, 24);
-        let mut terminal = ratatui::Terminal::new(backend).map_err(|error| match error {})?;
+        let mut terminal = ratatui::Terminal::new(backend).unwrap_or_else(|error| match error {});
         let mut cap = None;
         terminal
             .draw(|frame| {
@@ -578,7 +578,7 @@ fn decide_approval_in_store(
                     true,
                 );
             })
-            .map_err(|error| match error {})?;
+            .unwrap_or_else(|error| match error {});
         let evidence = cap
             .ok_or_else(|| "gate command did not fit for proof rendering".to_owned())?
             .into_evidence();

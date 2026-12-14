@@ -463,7 +463,7 @@ mod capataz_tests {
         // Remote channel cannot request A3 step-up.
         let mut remote_share_ctx = share_ctx;
         remote_share_ctx.via_remote_channel = true;
-        assert!(remote_share_ctx.is_denied());
+        assert!(evaluate_capataz_request(&remote_share_ctx).is_denied());
 
         // Cross-workspace guest mutation with active share escalates to >= A2.
         let mut guest_ctx = base_ctx(CapatazPhase::F3, &client, "sheep.pause");

@@ -420,7 +420,9 @@ fn cross_cutting_traffic_episode_and_frozen_core_memory() {
         .create_memory(
             NewMemory {
                 id: MemoryId::from_ulid(Ulid::new()),
-                scope: MemoryScope::Workspace(ws.clone()),
+                scope: MemoryScope::Workspace {
+                    workspace: ws.clone(),
+                },
                 kind: MemoryKind::Fact,
                 subject: "build_tool".to_owned(),
                 body: "always use uv and bun".to_owned(),
