@@ -434,11 +434,21 @@ fn cap_log_tail(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
     }
-    let mut start = text.len().saturating_sub(max_bytes);
-    while start < text.len() && !text.is_char_boundary(start) {
-        start += 1;
+    let head_budget = max_bytes / 4;
+    let tail_budget = max_bytes.saturating_sub(head_budget);
+    let mut head_end = head_budget.min(text.len());
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
     }
-    format!("[log truncated to {max_bytes} bytes]\n{}", &text[start..])
+    let mut tail_start = text.len().saturating_sub(tail_budget).max(head_end);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    format!(
+        "{}\n[log truncated to {max_bytes} bytes]\n{}",
+        &text[..head_end],
+        &text[tail_start..]
+    )
 }
 
 fn guess_media_type(path: &Path) -> &'static str {

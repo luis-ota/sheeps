@@ -872,6 +872,7 @@ fn grant_mediation_denies_and_allows_per_sheep() {
 #[test]
 fn concurrent_grant_and_onboarding_lock_preserves_both() {
     let dir = tempfile::tempdir().expect("tempdir");
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("mode");
     let config_path = dir.path().join("config.toml");
 
     let mut initial = sheeps_core::config::SheepsConfig::default();
