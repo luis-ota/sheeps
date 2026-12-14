@@ -20,7 +20,8 @@ use crate::tui::app::{App, TuiOptions};
 use crate::tui::input::{HitTarget, InputEvent};
 use crate::tui::runtime::{Approval, RuntimeEvent, RuntimePort, TerminalBinding};
 use crate::tui::state::{
-    Accessory, BotId, BotStatus, BotView, ConnectionState, Mode, Overlay, Snapshot, WorkspaceView,
+    Accessory, BotId, BotStatus, BotView, ConnectionState, Mode, Overlay, Snapshot, ThreadKind,
+    ThreadView, WorkspaceView,
 };
 use crate::tui::theme::{ColorLevel, Palette};
 use crate::tui::ui;

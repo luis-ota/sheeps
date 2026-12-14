@@ -458,6 +458,14 @@ pub fn execute_hit(target: &HitTarget, hits: &HitMap) -> Option<CommandId> {
         HitTarget::Detach => Some(CommandId::DetachTui),
         HitTarget::Quit => Some(CommandId::Quit),
         HitTarget::OverlayBackdrop => Some(CommandId::CloseOverlay),
+        HitTarget::CapatazSlot => Some(CommandId::Capataz),
+        HitTarget::WaitingCapacityManage => Some(CommandId::Accounts),
+        HitTarget::CapatazGate(_)
+        | HitTarget::CapatazCreate
+        | HitTarget::CapatazAdjust
+        | HitTarget::CapatazDeny
+        | HitTarget::WaitingCapacityPause
+        | HitTarget::WaitingCapacityCancel => None,
     }
 }
 

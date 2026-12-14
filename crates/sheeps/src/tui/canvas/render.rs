@@ -635,7 +635,8 @@ pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
     };
     let mut buf = [0u8; 4];
     for ch in text.chars() {
-        let ch_width = Span::raw(ch.encode_utf8(&mut buf)).width();
+        let encoded: &str = ch.encode_utf8(&mut buf);
+        let ch_width = Span::raw(encoded).width();
         if used + ch_width > budget {
             break;
         }
