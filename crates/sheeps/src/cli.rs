@@ -7,8 +7,18 @@ use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::accounts::{AccountsCommand, PoolsCommand};
 use crate::bots::cli::BotsCommand;
+use crate::browser_cmd::BrowserCommand;
+use crate::capataz_cmd::CapatazCommand;
+use crate::config_cmd::{ConfigCommand, GrantsCommand};
 use crate::integrations::cli::IntegrationsCommand;
+use crate::memory_cmd::MemoryCommand;
+use crate::plugin_cmd::PluginCommand;
+use crate::runs_cmd::RunsCommand;
+use crate::schedule_cmd::ScheduleCommand;
+use crate::secret_cmd::SecretCommand;
+use crate::server_cmd::{AutomationCommand, SendArgs, ServeArgs};
 use crate::settings::SettingsCommand;
+use crate::web_cmd::WebCommand;
 
 /// control plane in the terminal for teams of autonomous agents.
 #[derive(Debug, Parser)]
@@ -59,8 +69,39 @@ pub enum Command {
         #[arg(long, value_name = "PATH")]
         workspace: Option<PathBuf>,
     },
-    /// print a basic environment diagnostic
-    Doctor,
+    /// print a full environment diagnostic
+    Doctor {
+        /// emit machine-readable json diagnostic report
+        #[arg(long)]
+        json: bool,
+    },
+    /// start the sheeps HTTP edge and autonomy worker
+    #[command(alias = "server")]
+    Serve(ServeArgs),
+    /// manage automations, webhook deliveries, and signatures
+    Automation(AutomationCommand),
+    /// publish a wake event into the durable automation event log
+    Send(SendArgs),
+    /// inspect browse runtime, profiles, grants, and invoke browser.* tools
+    Browser(BrowserCommand),
+    /// inspect and invoke Exa search.* and Firecrawl Local web.* tools
+    Web(WebCommand),
+    /// create, list, pause, resume, and run recurring bot schedules
+    Schedule(ScheduleCommand),
+    /// install, enable, disable, list and describe subprocess plugins
+    Plugin(PluginCommand),
+    /// manage secret references without storing plaintext in config or sqlite
+    Secret(SecretCommand),
+    /// validate, inspect layered origins, and print JSON Schema for config
+    Config(ConfigCommand),
+    /// list and revoke active chat action grants
+    Grants(GrantsCommand),
+    /// manage Capataz workspaces, steward grants, and brain model routing
+    Capataz(CapatazCommand),
+    /// search, inspect, create, verify, forget, purge, and project durable memory
+    Memory(MemoryCommand),
+    /// inspect, pause, resume, and cancel coordinated run wait tickets
+    Runs(RunsCommand),
     /// manage nonsecret codex/openai account enrollments and capacity routing
     Accounts(AccountsCommand),
     /// inspect account pools and coordinated capacity waits
@@ -226,7 +267,7 @@ mod tests {
             Cli::try_parse_from(["sheeps", "doctor"])
                 .expect("doctor parses")
                 .command,
-            Some(Command::Doctor)
+            Some(Command::Doctor { json: false })
         ));
         assert!(matches!(
             Cli::try_parse_from(["sheeps", "bench"])

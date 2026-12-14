@@ -45,6 +45,16 @@ impl AppContext {
     pub fn open_store(&self) -> Result<sheeps_store::Store, sheeps_store::StoreError> {
         sheeps_store::Store::open(&self.state_path)
     }
+
+    /// Returns the local secret store (keyring bridge + opt-in headless backend).
+    pub fn secret_store(&self) -> crate::secret_cmd::LocalSecretStore {
+        crate::secret_cmd::LocalSecretStore::from_context(self)
+    }
+
+    /// Returns the bounded subprocess JSONL plugin host.
+    pub fn plugin_host(&self) -> crate::plugin_cmd::SubprocessPluginHost {
+        crate::plugin_cmd::SubprocessPluginHost::new()
+    }
 }
 
 #[cfg(test)]

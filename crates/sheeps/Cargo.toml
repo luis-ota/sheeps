@@ -11,12 +11,24 @@ name = "sheeps"
 path = "src/main.rs"
 
 [dependencies]
+sheeps-browser = { workspace = true }
 sheeps-chat-proof = { workspace = true, features = ["render"] }
 sheeps-core = { workspace = true }
 sheeps-herdr = { workspace = true }
+sheeps-server = { workspace = true }
 sheeps-store = { workspace = true }
+sheeps-tools-contracts = { workspace = true }
+sheeps-web-tools = { workspace = true }
+async-trait = { workspace = true }
 base64 = "0.22"
 clap = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+schemars = { workspace = true }
+secrecy = { workspace = true }
+url = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time", "net", "rt", "macros", "signal"] }
 ratatui = { workspace = true }
 rusqlite = { workspace = true }
