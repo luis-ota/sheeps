@@ -173,6 +173,7 @@ impl ActionCard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRef {
     /// `diff_turn`, `diff_working`, `diff_branch`, `log`, `checks`, `export`.
+    #[serde(rename = "artifact_kind")]
     pub kind: String,
     /// Short label shown in the chip.
     pub label: String,
@@ -279,5 +280,20 @@ mod tests {
         assert_eq!(excerpt.len(), 3);
         assert_eq!(excerpt[0], "line 0");
         assert!(excerpt[2].contains("3 more lines"));
+    }
+
+    #[test]
+    fn artifact_part_serde_round_trip() {
+        let part = Part::Artifact(ArtifactRef {
+            kind: "diff_turn".into(),
+            label: "Turn diff".into(),
+            path: Some("diffs/turn-1.patch".into()),
+        });
+        let json = serde_json::to_string(&part).expect("serialize Part::Artifact");
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse JSON value");
+        assert_eq!(value["kind"], "artifact");
+        assert_eq!(value["artifact_kind"], "diff_turn");
+        let decoded: Part = serde_json::from_str(&json).expect("deserialize Part::Artifact");
+        assert_eq!(decoded, part);
     }
 }
