@@ -594,14 +594,14 @@ pub fn evaluate_capataz_request(ctx: &PolicyEvalContext) -> PolicyEvalOutcome {
             "capataz cannot create another capataz",
         );
     }
-    if verb == ToolVerb::WorkspaceFsWrite || verb == ToolVerb::WorkspaceFsPatch {
-        if ctx.target_fence == Some(Fence::Read) {
-            return PolicyEvalOutcome::deny(
-                PolicyDenialCode::EPolicyDenied,
-                Some(InvariantId::I5),
-                "cannot write inside a read-only pasture",
-            );
-        }
+    if (verb == ToolVerb::WorkspaceFsWrite || verb == ToolVerb::WorkspaceFsPatch)
+        && ctx.target_fence == Some(Fence::Read)
+    {
+        return PolicyEvalOutcome::deny(
+            PolicyDenialCode::EPolicyDenied,
+            Some(InvariantId::I5),
+            "cannot write inside a read-only pasture",
+        );
     }
 
     // 9. Phase gating (F0-F3).

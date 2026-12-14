@@ -30,12 +30,6 @@ pub struct RoutingSignals {
     pub max_confirmation_class: ConfirmationClass,
 }
 
-impl Default for ConfirmationClass {
-    fn default() -> Self {
-        Self::A0
-    }
-}
-
 /// Explicit triggers that allow entering `fallback_cli` (§8.6).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,

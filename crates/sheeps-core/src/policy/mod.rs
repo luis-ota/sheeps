@@ -304,7 +304,7 @@ mod capataz_tests {
             created_at: Timestamp::from_millis(1_000),
             expires_at: Timestamp::from_millis(100_000),
             text_digest: ContentHash::compute_bytes(b"pastor request"),
-            workspaces: workspace_set(&[workspace.clone()]),
+            workspaces: workspace_set(std::slice::from_ref(workspace)),
             resolved_targets: BTreeSet::new(),
             allowed_families: families.iter().map(|s| (*s).to_string()).collect(),
             shares: BTreeSet::new(),

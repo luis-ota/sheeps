@@ -107,11 +107,23 @@ impl fmt::Display for CapatazPhase {
 
 /// Confirmation class for mediated Capataz operations (`a0..a3`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum ConfirmationClass {
     /// Read or reversible internal effect with no notification.
+    #[default]
     A0,
     /// Reversible, limited mutation with notification.
     A1,
