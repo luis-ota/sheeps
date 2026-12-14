@@ -30,7 +30,7 @@ use sheeps_core::ids::BotId;
 use sheeps_store::chat_traffic::{ChatTrafficCursor, ChatTrafficKind, ChatTrafficRecord};
 use sheeps_store::{ReaderStore, StoreError};
 
-use crate::tui::canvas::{Endpoint, MessageEvent};
+use crate::tui::canvas::{Endpoint, MessageEvent, PulseKind};
 
 /// How often the store is read while the canvas is open.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -253,6 +253,12 @@ pub(crate) fn to_event(
         ChatTrafficKind::SheepMessage { from, to } => between_sheep(from, to, roster),
         kind => with_session_sheep(kind, &record.session_bot, roster),
     }
+}
+
+/// Returns the canvas pulse classification for a mapped message event.
+#[allow(dead_code)]
+pub(crate) fn pulse_kind(event: MessageEvent) -> PulseKind {
+    event.kind()
 }
 
 /// Sheep or foreman to sheep or foreman. Both names must resolve.

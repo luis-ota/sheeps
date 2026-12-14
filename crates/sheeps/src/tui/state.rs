@@ -8,6 +8,9 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+#[path = "panels.rs"]
+pub(crate) mod panels;
+
 pub use sheeps_core::ids::{BotId, RunId};
 pub use sheeps_core::model::RunState;
 #[cfg(test)]
@@ -211,6 +214,9 @@ pub enum Overlay {
     Integrations,
     /// Full-screen pasture view of the flock (see `canvas`).
     Canvas,
+    Capataz,
+    Accounts,
+    Memory,
 }
 
 /// Why the TUI loop ended. Detach only closes the TUI; quit explicitly stops

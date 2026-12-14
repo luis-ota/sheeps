@@ -40,6 +40,9 @@ pub enum CommandId {
     RetryConnection,
     MarkSeen,
     Canvas,
+    Capataz,
+    Accounts,
+    Memory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +63,7 @@ pub struct Command {
     pub context: CommandContext,
 }
 
-pub const COMMANDS: [Command; 36] = [
+pub const COMMANDS: [Command; 39] = [
     Command {
         id: CommandId::NavigateDown,
         category: "navigation",
@@ -313,6 +316,27 @@ pub const COMMANDS: [Command; 36] = [
         shortcut: "{leader} c",
         context: CommandContext::Global,
     },
+    Command {
+        id: CommandId::Capataz,
+        category: "capataz",
+        label: "open capataz bento",
+        shortcut: "c",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Accounts,
+        category: "accounts",
+        label: "accounts and pools",
+        shortcut: "{leader} p",
+        context: CommandContext::Global,
+    },
+    Command {
+        id: CommandId::Memory,
+        category: "memory",
+        label: "memory and review",
+        shortcut: "{leader} y",
+        context: CommandContext::Global,
+    },
 ];
 
 /// Visible top menu, in presentation order. Detach is the primary action.
@@ -368,6 +392,9 @@ pub fn resolve(event: KeyEvent, context: CommandContext) -> Option<CommandId> {
         (KeyCode::Char('r'), CommandContext::Navigate | CommandContext::Observe, false, true) => {
             Some(CommandId::RetryConnection)
         }
+        (KeyCode::Char('c'), CommandContext::Navigate | CommandContext::Observe, false, true) => {
+            Some(CommandId::Capataz)
+        }
         (KeyCode::Up, CommandContext::Observe, _, _) => Some(CommandId::ScrollUp),
         (KeyCode::Down, CommandContext::Observe, _, _) => Some(CommandId::ScrollDown),
         (KeyCode::PageUp, CommandContext::Observe, _, _) => Some(CommandId::PageUp),
@@ -411,6 +438,8 @@ pub fn resolve_prefixed(event: KeyEvent) -> Option<Option<CommandId>> {
         KeyCode::Char('i') => Some(CommandId::Integrations),
         KeyCode::Char('r') => Some(CommandId::Reload),
         KeyCode::Char('a') => Some(CommandId::About),
+        KeyCode::Char('p') => Some(CommandId::Accounts),
+        KeyCode::Char('y') => Some(CommandId::Memory),
         _ => None,
     })
 }

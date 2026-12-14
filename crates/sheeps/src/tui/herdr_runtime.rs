@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use sheeps_core::Timestamp;
+use sheeps_core::chat::{ChatApprovalId, DecisionScope};
 use sheeps_core::ids::BotId;
 #[cfg(test)]
 use sheeps_core::ids::RunId;
@@ -29,13 +31,17 @@ use sheeps_herdr::{
     HerdrPort, ReadRequest, SHEEPS_MARKER, SendRequest, TerminalFilter, TerminalRecord,
     TerminalRef, TerminalStatus,
 };
+use sheeps_store::Store;
+use sheeps_store::chat_model::{DecideChatApproval, DenyChatApproval};
+use sheeps_store::model::{ApprovalState, DecideApprovalCommand};
 
 use super::canvas::MessageEvent;
 #[cfg(test)]
 use super::herdr_projection::{CHAT_TERMINAL_NOTICE, TASK_LABEL, project};
 use super::herdr_projection::{
-    Known, attach_target, binding_from_record, bot_of, lock, newest_for_bot,
-    project_with_registered, read_registered_bots, remember_known, run_of,
+    Known, attach_pending_approvals, attach_target, binding_from_record, bot_of, lock,
+    newest_for_bot, project_with_registered, read_pending_approvals, read_registered_bots,
+    remember_known, run_of,
 };
 use super::message_feed::MessageFeed;
 use super::runtime::{RuntimeEvent, RuntimePort, TerminalBinding};
@@ -233,7 +239,7 @@ fn worker_main(
 }
 
 struct Worker {
-    client: Arc<HerdrClient>,
+    client: Arc<dyn HerdrPort>,
     state_path: StatePath,
     known: Known,
     terminals: Terminals,
@@ -243,7 +249,11 @@ struct Worker {
 
 impl Worker {
     fn new(config: HerdrConfig, state_path: StatePath) -> Self {
-        let client = Arc::new(HerdrClient::new(config));
+        let client: Arc<dyn HerdrPort> = Arc::new(HerdrClient::new(config));
+        Self::with_port(client, state_path)
+    }
+
+    fn with_port(client: Arc<dyn HerdrPort>, state_path: StatePath) -> Self {
         Self {
             client,
             state_path,
@@ -299,25 +309,17 @@ impl Worker {
             Request::SendInput(bot_id, bytes, reply) => {
                 let _ = reply.send(self.send_input(bot_id, &bytes).await);
             }
-            Request::SendMouse(_, _, reply) => {
-                let _ = reply.send(Err(
-                    "the core protocol does not accept raw mouse input; use observe mode".into(),
-                ));
+            Request::SendMouse(bot_id, bytes, reply) => {
+                let _ = reply.send(self.send_mouse(bot_id, &bytes).await);
             }
-            Request::Resize(_, _, _, reply) => {
-                let _ = reply.send(Err(
-                    "the core protocol does not expose terminal resizing".into()
-                ));
+            Request::Resize(bot_id, rows, cols, reply) => {
+                let _ = reply.send(self.resize(bot_id, rows, cols).await);
             }
-            Request::Approve(_, _, reply) => {
-                let _ = reply.send(Err(
-                    "approval belongs to the gate coordinator, not to the core adapter".into(),
-                ));
+            Request::Approve(bot_id, approval_id, reply) => {
+                let _ = reply.send(self.decide_approval(bot_id, &approval_id, true).await);
             }
-            Request::Reject(_, _, reply) => {
-                let _ = reply.send(Err(
-                    "rejection belongs to the gate coordinator, not to the core adapter".into(),
-                ));
+            Request::Reject(bot_id, approval_id, reply) => {
+                let _ = reply.send(self.decide_approval(bot_id, &approval_id, false).await);
             }
             Request::Shutdown(reply) => {
                 let result = self.shutdown_terminals().await;
@@ -354,16 +356,18 @@ impl Worker {
             remember(&self.known, &self.terminals, record);
         }
         let state_path = lock(&self.state_path).clone();
-        let registered =
-            tokio::task::spawn_blocking(move || read_registered_bots(state_path.as_deref()))
-                .await
-                .unwrap_or_default();
-        Ok(project_with_registered(
-            &records,
-            &registered,
-            &self.known,
-            now_ms(),
-        ))
+        let now = now_ms();
+        let (registered, approvals) = tokio::task::spawn_blocking(move || {
+            (
+                read_registered_bots(state_path.as_deref()),
+                read_pending_approvals(state_path.as_deref(), now),
+            )
+        })
+        .await
+        .unwrap_or_default();
+        let mut snapshot = project_with_registered(&records, &registered, &self.known, now);
+        attach_pending_approvals(&mut snapshot, &approvals);
+        Ok(snapshot)
     }
 
     async fn shutdown_terminals(&self) -> Result<(), String> {
@@ -447,10 +451,188 @@ impl Worker {
         };
         self.client.send(request).await.map(|_| ()).map_err(err)
     }
+
+    async fn send_mouse(&self, bot_id: BotId, bytes: &[u8]) -> Result<(), String> {
+        let terminal = terminal_for_bot(&self.known, &self.terminals, bot_id)
+            .ok_or_else(|| format!("bot {bot_id} has no bound terminal"))?;
+        send_mouse_with(terminal, bytes, |terminal, bytes| async move {
+            self.client.send_raw(&terminal, bytes).await.map_err(err)
+        })
+        .await
+    }
+
+    async fn resize(&self, bot_id: BotId, rows: u16, cols: u16) -> Result<(), String> {
+        let terminal = terminal_for_bot(&self.known, &self.terminals, bot_id)
+            .ok_or_else(|| format!("bot {bot_id} has no bound terminal"))?;
+        resize_with(terminal, rows, cols, |terminal, rows, cols| async move {
+            self.client.resize(&terminal, rows, cols).await.map_err(err)
+        })
+        .await
+    }
+
+    async fn decide_approval(
+        &self,
+        bot_id: BotId,
+        approval_id: &str,
+        approve: bool,
+    ) -> Result<(), String> {
+        let path = lock(&self.state_path)
+            .clone()
+            .ok_or_else(|| "no state store configured".to_owned())?;
+        let approval_id = approval_id.to_owned();
+        let now = now_ms();
+        tokio::task::spawn_blocking(move || {
+            decide_approval_in_store(&path, bot_id, &approval_id, approve, now)
+        })
+        .await
+        .map_err(|error| format!("approval task failed: {error}"))?
+    }
+}
+
+async fn send_mouse_with<'a, Fut>(
+    terminal: TerminalRef,
+    bytes: &'a [u8],
+    call: impl FnOnce(TerminalRef, &'a [u8]) -> Fut,
+) -> Result<(), String>
+where
+    Fut: Future<Output = Result<(), String>>,
+{
+    call(terminal, bytes).await
+}
+
+async fn resize_with<Fut>(
+    terminal: TerminalRef,
+    rows: u16,
+    cols: u16,
+    call: impl FnOnce(TerminalRef, u16, u16) -> Fut,
+) -> Result<(), String>
+where
+    Fut: Future<Output = Result<(), String>>,
+{
+    call(terminal, rows, cols).await
+}
+
+fn decide_approval_in_store(
+    path: &PathBuf,
+    _bot_id: BotId,
+    approval_id: &str,
+    approve: bool,
+    now: u64,
+) -> Result<(), String> {
+    if !path.exists() {
+        return Err("state store does not exist".to_owned());
+    }
+    #[cfg(unix)]
+    let actor = format!("uid:{}", rustix::process::geteuid().as_raw());
+    #[cfg(not(unix))]
+    return Err("no authenticated local actor on this platform".to_owned());
+
+    let mut store = Store::open(path).map_err(|error| error.to_string())?;
+    if let Ok(chat_id) = ChatApprovalId::parse(approval_id) {
+        let approval = store
+            .chat_approval(chat_id)
+            .map_err(|error| error.to_string())?;
+        let session = store
+            .get_chat_session(approval.session_id)
+            .map_err(|error| error.to_string())?;
+        let nonce = match store
+            .gate_display_nonce(chat_id)
+            .map_err(|error| error.to_string())?
+        {
+            Some(existing) => existing,
+            None => {
+                let minted = ulid::Ulid::new().to_string();
+                store
+                    .issue_gate_display(chat_id, &minted)
+                    .map_err(|error| error.to_string())?;
+                minted
+            }
+        };
+        let now_ts = Timestamp::from_millis(now);
+        store
+            .mark_gate_displayed(chat_id, &nonce, now_ts)
+            .map_err(|error| error.to_string())?;
+        let remaining_s = approval.expires_at.as_millis().saturating_sub(now) / 1000;
+        let gate_view = sheeps_chat_proof::GateView {
+            id: approval.id,
+            command: approval.command.clone(),
+            risk: approval.risk_class.word().to_owned(),
+            reason: approval.reason.clone(),
+            expires_in: format!("{remaining_s}s"),
+            index: 1,
+            total: 1,
+            nonce,
+        };
+        let backend = ratatui::backend::TestBackend::new(240, 24);
+        let mut terminal = ratatui::Terminal::new(backend).map_err(|error| error.to_string())?;
+        let mut cap = None;
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                cap = sheeps_chat_proof::render_gate(
+                    frame,
+                    area,
+                    approval.session_id,
+                    "sheep",
+                    &gate_view,
+                    true,
+                );
+            })
+            .map_err(|error| error.to_string())?;
+        let evidence = cap
+            .ok_or_else(|| "gate command did not fit for proof rendering".to_owned())?
+            .into_evidence();
+        if approve {
+            store
+                .approve_chat_gate(
+                    DecideChatApproval {
+                        approval_id: approval.id,
+                        scope: DecisionScope::Once,
+                        decided_by: actor,
+                        evidence,
+                        note: None,
+                        decided_at: now_ts,
+                    },
+                    &session.flock_id,
+                )
+                .map_err(|error| error.to_string())?;
+        } else {
+            store
+                .deny_chat_gate(
+                    DenyChatApproval {
+                        approval_id: approval.id,
+                        decided_by: actor,
+                        evidence,
+                        note: Some("rejected in TUI".to_owned()),
+                        decided_at: now_ts,
+                    },
+                    &session.flock_id,
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        return Ok(());
+    }
+
+    if let Ok(ulid) = ulid::Ulid::from_string(approval_id) {
+        let decided_at_ms = i64::try_from(now).unwrap_or(i64::MAX);
+        store
+            .decide_approval(DecideApprovalCommand {
+                approval_id: ulid,
+                expected_state: ApprovalState::Pending,
+                approved: approve,
+                decided_by: actor,
+                decision_reason: (!approve).then(|| "rejected in TUI".to_owned()),
+                decided_at_ms,
+            })
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    Err(format!("invalid approval id: {approval_id}"))
 }
 
 /// Core event loop: status, labels and reconnects become TUI events.
-async fn run_events(client: Arc<HerdrClient>, events: Sender<RuntimeEvent>, known: Known) {
+async fn run_events(client: Arc<dyn HerdrPort>, events: Sender<RuntimeEvent>, known: Known) {
     let filter = EventFilter {
         labels: BTreeMap::from([(SHEEPS_MARKER.to_owned(), "true".to_owned())]),
         terminal: None,
@@ -585,7 +767,7 @@ fn send_status(events: &Sender<RuntimeEvent>, known: &Known, record: &TerminalRe
 
 /// Continuous real-screen reads; emits only when the text changes.
 async fn poll_screens(
-    client: Arc<HerdrClient>,
+    client: Arc<dyn HerdrPort>,
     known: Known,
     terminals: Terminals,
     events: EventSlot,
@@ -861,5 +1043,139 @@ mod tests {
             "all concurrent kills should succeed"
         );
         assert_eq!(lock(&killed).len(), 2);
+    }
+
+    #[test]
+    fn resize_and_send_mouse_dispatch_to_bound_terminal() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let bot = BotId::parse("01K46SHEEPS000000000000050").unwrap();
+        let run = RunId::parse("01K46SHEEPS000000000000051").unwrap();
+        let record = live_record(&bot.to_string(), &run.to_string(), 1_000);
+        let known: Known = Arc::new(Mutex::new(HashMap::new()));
+        let terminals: Terminals = Arc::new(Mutex::new(HashMap::new()));
+        remember(&known, &terminals, &record);
+
+        let bound = terminal_for_bot(&known, &terminals, bot).expect("bound terminal");
+        let mut resized = None;
+        let res = rt.block_on(resize_with(bound.clone(), 42, 132, |t, r, c| async move {
+            resized = Some((t.as_display(), r, c));
+            Ok(())
+        }));
+        assert!(res.is_ok());
+        assert_eq!(resized, Some((bound.as_display(), 42, 132)));
+
+        let mut mouse_bytes = None;
+        let mouse_res = rt.block_on(send_mouse_with(bound.clone(), b"\x1b[<0;10;5M", |t, b| {
+            let captured = b.to_vec();
+            async move {
+                mouse_bytes = Some((t.as_display(), captured));
+                Ok(())
+            }
+        }));
+        assert!(mouse_res.is_ok());
+        assert_eq!(
+            mouse_bytes,
+            Some((bound.as_display(), b"\x1b[<0;10;5M".to_vec()))
+        );
+    }
+
+    #[test]
+    fn store_approve_and_reject_project_and_clear_pending_approvals() {
+        use sheeps_core::chat::{
+            ActionCommand, ActionKind, ChatApproval, ChatApprovalId, ChatSession, RiskClass,
+            SessionId,
+        };
+        use sheeps_store::chat_model::NewChatApproval;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.sqlite3");
+        let mut store = Store::open(&path).expect("open store");
+        let now = Timestamp::from_millis(10_000);
+        let bot_id = BotId::parse("01K46SHEEPS000000000000060").unwrap();
+        let session_id = SessionId::from_ulid(ulid::Ulid::new());
+        let mut session = ChatSession::new(
+            session_id,
+            "flock-tui",
+            "mimosa",
+            "/tmp/ws",
+            "opencode",
+            now,
+        )
+        .expect("session");
+        session.sheep_bot_id = Some(bot_id);
+        store.create_chat_session(&session).expect("create session");
+        store
+            .pin_chat_sheep_bot_id(session_id, bot_id)
+            .expect("pin bot");
+
+        let app_id_1 = ChatApprovalId::from_ulid(ulid::Ulid::new());
+        let cmd_1 = ActionCommand::new(
+            ActionKind::Shell,
+            "/tmp/ws",
+            vec!["echo".into(), "hi".into()],
+            vec![],
+            vec![],
+        )
+        .expect("cmd");
+        let approval_1 = ChatApproval::request(
+            app_id_1,
+            session_id,
+            None,
+            cmd_1,
+            RiskClass::Low,
+            Some("run echo".into()),
+            "v1",
+            now,
+            60_000,
+        )
+        .expect("approval");
+        store
+            .request_chat_approval(NewChatApproval {
+                flock_id: "flock-tui".into(),
+                approval: approval_1,
+            })
+            .expect("insert approval");
+
+        let pending = read_pending_approvals(Some(&path), 10_000);
+        assert!(pending.contains_key(&bot_id));
+        assert_eq!(pending[&bot_id].id, app_id_1.to_string());
+
+        decide_approval_in_store(&path, bot_id, &app_id_1.to_string(), true, 10_500)
+            .expect("approve chat gate");
+        let after = read_pending_approvals(Some(&path), 10_500);
+        assert!(!after.contains_key(&bot_id));
+
+        let app_id_2 = ChatApprovalId::from_ulid(ulid::Ulid::new());
+        let cmd_2 = ActionCommand::new(
+            ActionKind::Shell,
+            "/tmp/ws",
+            vec!["ls".into()],
+            vec![],
+            vec![],
+        )
+        .expect("cmd2");
+        let approval_2 = ChatApproval::request(
+            app_id_2,
+            session_id,
+            None,
+            cmd_2,
+            RiskClass::Low,
+            Some("list".into()),
+            "v1",
+            now,
+            60_000,
+        )
+        .expect("approval2");
+        store
+            .request_chat_approval(NewChatApproval {
+                flock_id: "flock-tui".into(),
+                approval: approval_2,
+            })
+            .expect("insert approval2");
+        decide_approval_in_store(&path, bot_id, &app_id_2.to_string(), false, 10_600)
+            .expect("reject chat gate");
+        assert!(read_pending_approvals(Some(&path), 10_600).is_empty());
     }
 }

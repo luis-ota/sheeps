@@ -906,3 +906,108 @@ fn frame_render_stays_within_the_budget() {
         "p99 of the canvas frame at 80x24: {p99:?}"
     );
 }
+
+#[test]
+fn cjk_labels_truncate_by_display_width_at_80x24_and_120x32() {
+    use super::render::{display_width, truncate_display_width};
+
+    let cjk = "羊牧場テストプロジェクト";
+    let clipped = truncate_display_width(cjk, 7);
+    assert!(display_width(&clipped) <= 7);
+    assert!(clipped.ends_with('…'));
+
+    let mut snapshot = fixture(2);
+    snapshot.bots[0].name = "東京牧場羊一".into();
+    snapshot.bots[0].task = "日本語のタスクを実行中".into();
+    for (w, h) in [(80, 24), (120, 32)] {
+        let mut state = CanvasState::new(Instant::now());
+        let buffer = paint(
+            &mut state,
+            &snapshot,
+            true,
+            Instant::now(),
+            Rect::new(0, 0, w, h),
+        );
+        let rendered = text_of(&buffer);
+        assert!(rendered.contains("foreman"));
+        assert!(rendered.contains("東京"));
+    }
+}
+
+#[test]
+fn channel_pastures_and_pulse_kinds_are_projected() {
+    use super::PulseKind;
+
+    let mut snapshot = fixture(2);
+    let b0 = snapshot.bots[0].id;
+    let b1 = snapshot.bots[1].id;
+    snapshot.workspaces = vec![WorkspaceView {
+        workspace: "/tmp/ws".into(),
+        name: "ws".into(),
+        path: "/tmp/ws".into(),
+        expanded: true,
+        threads: vec![
+            ThreadView {
+                workspace: "/tmp/ws".into(),
+                id: "/tmp/ws#design".into(),
+                name: "design".into(),
+                kind: ThreadKind::Channel,
+                expanded: true,
+                bot_ids: vec![b0],
+                unread: 0,
+            },
+            ThreadView {
+                workspace: "/tmp/ws".into(),
+                id: "/tmp/ws#build".into(),
+                name: "build".into(),
+                kind: ThreadKind::Channel,
+                expanded: true,
+                bot_ids: vec![b1],
+                unread: 0,
+            },
+        ],
+        bot_ids: vec![b0, b1],
+    }];
+
+    let layout = Layout::build(&snapshot, 80);
+    let labels: Vec<&str> = layout.pastures.iter().map(|p| p.label.as_str()).collect();
+    assert!(labels.contains(&"ws#design"), "labels={labels:?}");
+    assert!(labels.contains(&"ws#build"), "labels={labels:?}");
+
+    assert_eq!(
+        MessageEvent {
+            from: Endpoint::Foreman,
+            to: Endpoint::Sheep(b0),
+            gate: false
+        }
+        .kind(),
+        PulseKind::Human
+    );
+    assert_eq!(
+        MessageEvent {
+            from: Endpoint::Sheep(b0),
+            to: Endpoint::Foreman,
+            gate: false
+        }
+        .kind(),
+        PulseKind::Sheep
+    );
+    assert_eq!(
+        MessageEvent {
+            from: Endpoint::Sheep(b0),
+            to: Endpoint::Sheep(b1),
+            gate: false
+        }
+        .kind(),
+        PulseKind::SheepToSheep
+    );
+    assert_eq!(
+        MessageEvent {
+            from: Endpoint::Sheep(b0),
+            to: Endpoint::Foreman,
+            gate: true
+        }
+        .kind(),
+        PulseKind::Gate
+    );
+}

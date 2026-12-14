@@ -60,6 +60,10 @@ pub fn roster_hash(snapshot: &Snapshot) -> u64 {
     for workspace in &snapshot.workspaces {
         workspace.name.hash(&mut hasher);
         workspace.bot_ids.hash(&mut hasher);
+        for thread in &workspace.threads {
+            thread.name.hash(&mut hasher);
+            thread.bot_ids.hash(&mut hasher);
+        }
     }
     hasher.finish()
 }
@@ -142,6 +146,36 @@ fn plan_pastures(snapshot: &Snapshot) -> Vec<(String, Vec<Option<usize>>)> {
     let mut plan: Vec<(String, Vec<Option<usize>>)> = vec![("foreman".to_owned(), vec![None])];
     let mut placed = vec![false; snapshot.bots.len()];
     for workspace in &snapshot.workspaces {
+        let ws_name = sanitize::text(&workspace.name.to_lowercase());
+        let use_thread_pastures = workspace.threads.len() > 1
+            || workspace
+                .threads
+                .iter()
+                .any(|thread| thread.name.to_lowercase() != "main");
+        if use_thread_pastures {
+            for thread in &workspace.threads {
+                let mut members = Vec::new();
+                for id in &thread.bot_ids {
+                    let Some(index) = snapshot.bots.iter().position(|bot| bot.id == *id) else {
+                        continue;
+                    };
+                    if placed[index] {
+                        continue;
+                    }
+                    placed[index] = true;
+                    members.push(Some(index));
+                }
+                if !members.is_empty() {
+                    let thread_name = sanitize::text(&thread.name.to_lowercase());
+                    let label = if thread_name.is_empty() {
+                        ws_name.clone()
+                    } else {
+                        format!("{ws_name}#{thread_name}")
+                    };
+                    plan.push((label, members));
+                }
+            }
+        }
         let mut members = Vec::new();
         for id in &workspace.bot_ids {
             let Some(index) = snapshot.bots.iter().position(|bot| bot.id == *id) else {
@@ -154,7 +188,7 @@ fn plan_pastures(snapshot: &Snapshot) -> Vec<(String, Vec<Option<usize>>)> {
             members.push(Some(index));
         }
         if !members.is_empty() {
-            plan.push((sanitize::text(&workspace.name.to_lowercase()), members));
+            plan.push((ws_name, members));
         }
     }
     let loose: Vec<Option<usize>> = placed
