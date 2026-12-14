@@ -1,22 +1,20 @@
-use rusqlite::params;
-use sheeps_core::chat::{
-    MessageId, Origin, Part, PartId, QueueItemId, SessionId, SessionState, TurnId,
-};
+use sheeps_core::chat::{SessionId, SessionState};
 use sheeps_core::ids::{BotId, MemoryId, RunId};
 use sheeps_core::memory::{
     Confidence, MemoryActor, MemoryKind, MemoryOrigin, MemoryQuery, MemoryReadScope, MemoryScope,
-    MemorySourceKind, MemoryStatus, MemoryWriteContext, NewMemory, Trust, WorkspaceId,
+    MemoryStatus, MemoryWriteContext, NewMemory, Trust, Verification, WorkspaceId,
 };
+use sheeps_core::model::HumanId;
 use sheeps_core::secret::SecretRef;
 use sheeps_core::time::Timestamp;
 use sheeps_store::{
     BrowserApprovalClass, BrowserAuditDecision, BrowserDataClass, BrowserProfileAuthRecord,
     CapatazApprovalClass, CapatazChannelKind, CapatazPhase, ChannelRecord, ChatArtifactKind,
     FrozenPlanRecord, FrozenPlanState, IntentTicketRecord, IntentTicketState, MissedPolicy, NewBot,
-    NewBrowserAuditEntry, NewBrowserGrant, NewChatArtifact, NewChatMessage, NewChatPart,
-    NewChatSession, NewPluginInstall, NewQueueItem, NewSchedule, NewSecretRef, PastureRecord,
-    ScheduleState, Sha256Hash, SheepShareRecord, SheepShareState, StewardBindingKind,
-    StewardBindingRecord, Store, StoreError, SubmitChatMessage, TeamRecord, WorkspaceRecord,
+    NewBrowserAuditEntry, NewBrowserGrant, NewChatArtifact, NewChatSession, NewPluginInstall,
+    NewSchedule, NewSecretRef, PastureRecord, ScheduleState, Sha256Hash, SheepShareRecord,
+    SheepShareState, StewardBindingKind, StewardBindingRecord, Store, StoreError, TeamRecord,
+    WorkspaceRecord,
 };
 use tempfile::tempdir;
 use ulid::Ulid;
@@ -124,7 +122,7 @@ fn secrets_metadata_refs_never_store_plaintext() {
 #[test]
 fn chat_artifacts_crud_across_all_kinds() {
     let (_dir, mut store) = open_temp_store();
-    let session_id = SessionId::new();
+    let session_id = SessionId::from_ulid(Ulid::new());
     store
         .create_chat_session(NewChatSession {
             id: session_id,
@@ -197,8 +195,8 @@ fn chat_support_manifests_and_event_cursors() {
         manifest.manifest_hash
     );
 
-    let s1 = SessionId::new();
-    let s2 = SessionId::new();
+    let s1 = SessionId::from_ulid(Ulid::new());
+    let s2 = SessionId::from_ulid(Ulid::new());
     for (sid, core) in [(s1, "core-old"), (s2, "core-new")] {
         store
             .create_chat_session(NewChatSession {
@@ -233,7 +231,7 @@ fn boot_reconcile_50_synthetic_sessions_freezes_i1_i10_violations_and_stale_core
     let mut stale_core_sessions = Vec::new();
 
     for i in 0..50 {
-        let sid = SessionId::new();
+        let sid = SessionId::from_ulid(Ulid::new());
         store
             .create_chat_session(NewChatSession {
                 id: sid,
@@ -441,8 +439,8 @@ fn capataz_crud_across_all_tables() {
 #[test]
 fn browser_state_crud_and_pending_intents() {
     let (_dir, mut store) = open_temp_store();
-    let bot_id = BotId::new();
-    let run_id = RunId::new();
+    let bot_id = BotId::from_ulid(Ulid::new());
+    let run_id = RunId::from_ulid(Ulid::new());
 
     let auth = store
         .upsert_browser_profile_auth(BrowserProfileAuthRecord {
@@ -592,9 +590,7 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
         .unwrap();
 
     let human = MemoryWriteContext {
-        actor: MemoryActor::Human {
-            id: Some("luis".to_owned()),
-        },
+        actor: MemoryActor::Human(HumanId::new("luis").unwrap()),
         run_id: None,
         policy_version: "v1".to_owned(),
     };
@@ -603,30 +599,30 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
     let m1 = store
         .create_memory(
             NewMemory {
-                id: MemoryId::new(),
-                scope: MemoryScope::workspace(ws1.clone()),
+                id: MemoryId::from_ulid(Ulid::new()),
+                scope: MemoryScope::Workspace {
+                    workspace: ws1.clone(),
+                },
                 kind: MemoryKind::Fact,
                 subject: "Database".to_owned(),
                 body: "Postgres is shared on core".to_owned(),
                 tags: vec!["infra".to_owned()],
+                status: MemoryStatus::Active,
                 trust: Trust::Trusted,
                 confidence: Confidence::new(90).unwrap(),
-                origin: MemoryOrigin {
-                    source_kind: MemorySourceKind::Human,
-                    source_id: None,
-                    run_id: None,
-                    episode_id: None,
-                    observed_at: Timestamp::from_millis(1_000),
-                },
+                verification: Verification::Unverified,
+                origin: MemoryOrigin::Human(HumanId::new("luis").unwrap()),
+                run_id: None,
+                episode_id: None,
+                observed_at: Timestamp::from_millis(1_000),
                 stale_after: None,
                 expires_at: None,
                 supersedes_id: None,
                 pinned: false,
                 locked: false,
-                active: true,
+                now: Timestamp::from_millis(1_000),
             },
             human.clone(),
-            Timestamp::from_millis(1_000),
         )
         .unwrap()
         .record;
@@ -634,30 +630,30 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
     let m2_dup = store
         .create_memory(
             NewMemory {
-                id: MemoryId::new(),
-                scope: MemoryScope::workspace(ws1.clone()),
+                id: MemoryId::from_ulid(Ulid::new()),
+                scope: MemoryScope::Workspace {
+                    workspace: ws1.clone(),
+                },
                 kind: MemoryKind::Fact,
                 subject: "Database".to_owned(),
                 body: "Postgres is shared on core".to_owned(),
                 tags: vec!["infra".to_owned()],
+                status: MemoryStatus::Active,
                 trust: Trust::Trusted,
                 confidence: Confidence::new(50).unwrap(),
-                origin: MemoryOrigin {
-                    source_kind: MemorySourceKind::Human,
-                    source_id: None,
-                    run_id: None,
-                    episode_id: None,
-                    observed_at: Timestamp::from_millis(1_100),
-                },
+                verification: Verification::Unverified,
+                origin: MemoryOrigin::Human(HumanId::new("luis").unwrap()),
+                run_id: None,
+                episode_id: None,
+                observed_at: Timestamp::from_millis(1_100),
                 stale_after: None,
                 expires_at: None,
                 supersedes_id: None,
                 pinned: false,
                 locked: false,
-                active: true,
+                now: Timestamp::from_millis(1_100),
             },
             human.clone(),
-            Timestamp::from_millis(1_100),
         )
         .unwrap()
         .record;
@@ -665,30 +661,30 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
     let m3_stale = store
         .create_memory(
             NewMemory {
-                id: MemoryId::new(),
-                scope: MemoryScope::workspace(ws1.clone()),
+                id: MemoryId::from_ulid(Ulid::new()),
+                scope: MemoryScope::Workspace {
+                    workspace: ws1.clone(),
+                },
                 kind: MemoryKind::Fact,
                 subject: "Ephemeral".to_owned(),
                 body: "Old cache note".to_owned(),
                 tags: vec![],
+                status: MemoryStatus::Active,
                 trust: Trust::Trusted,
                 confidence: Confidence::new(50).unwrap(),
-                origin: MemoryOrigin {
-                    source_kind: MemorySourceKind::Human,
-                    source_id: None,
-                    run_id: None,
-                    episode_id: None,
-                    observed_at: Timestamp::from_millis(1_000),
-                },
+                verification: Verification::Unverified,
+                origin: MemoryOrigin::Human(HumanId::new("luis").unwrap()),
+                run_id: None,
+                episode_id: None,
+                observed_at: Timestamp::from_millis(1_000),
                 stale_after: Some(Timestamp::from_millis(1_500)),
                 expires_at: None,
                 supersedes_id: None,
                 pinned: false,
                 locked: false,
-                active: true,
+                now: Timestamp::from_millis(1_000),
             },
             human.clone(),
-            Timestamp::from_millis(1_000),
         )
         .unwrap()
         .record;
@@ -699,7 +695,7 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
             MemoryQuery::new(MemoryReadScope::workspace(ws1.clone())).with_text("Postgres"),
         )
         .unwrap();
-    assert_eq!(hits.records.len(), 2);
+    assert_eq!(hits.hits.len(), 2);
 
     // Curator archives stale and dedupes m2_dup.
     let curator = store
@@ -782,7 +778,7 @@ fn memory_fts5_purge_queue_curator_and_f3_share() {
 #[test]
 fn schedules_missed_policy_aligned_with_core() {
     let (_dir, mut store) = open_temp_store();
-    let bot_id = BotId::new();
+    let bot_id = BotId::from_ulid(Ulid::new());
     store
         .create_bot(NewBot {
             bot_id,
