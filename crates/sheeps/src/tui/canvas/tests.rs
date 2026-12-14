@@ -212,9 +212,17 @@ fn text_of(buffer: &Buffer) -> String {
     let area = buffer.area;
     (0..area.height)
         .map(|y| {
-            (0..area.width)
-                .map(|x| buffer[(x, y)].symbol())
-                .collect::<String>()
+            let mut row = String::new();
+            let mut x = 0;
+            while x < area.width {
+                let sym = buffer[(x, y)].symbol();
+                row.push_str(sym);
+                let step = u16::try_from(super::render::display_width(sym))
+                    .unwrap_or(1)
+                    .max(1);
+                x = x.saturating_add(step);
+            }
+            row
         })
         .collect::<Vec<_>>()
         .join("\n")

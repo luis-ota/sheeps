@@ -1146,6 +1146,7 @@ mod tests {
                 now,
             )
             .expect("insert approval");
+        drop(store);
 
         let pending = read_pending_approvals(Some(&path), 10_000);
         assert!(pending.contains_key(&bot_id));
@@ -1171,6 +1172,7 @@ mod tests {
             60_000,
         )
         .expect("approval2");
+        let mut store = Store::open(&path).expect("reopen store");
         store
             .request_chat_approval(
                 NewChatApproval {
@@ -1180,6 +1182,7 @@ mod tests {
                 now,
             )
             .expect("insert approval2");
+        drop(store);
         decide_approval_in_store(&path, bot_id, &app_id_2.to_string(), false, 10_600)
             .expect("reject chat gate");
         assert!(read_pending_approvals(Some(&path), 10_600).is_empty());

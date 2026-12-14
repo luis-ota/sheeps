@@ -128,6 +128,7 @@ pub fn draw(
         buf: &mut *buf,
         view,
         scroll: canvas.scroll,
+        unicode: look.unicode,
     };
     for pasture in &layout.pastures {
         draw_pasture(&mut painter, pasture, &ctx);
@@ -274,6 +275,7 @@ struct Painter<'a> {
     buf: &'a mut Buffer,
     view: Rect,
     scroll: u16,
+    unicode: bool,
 }
 
 impl Painter<'_> {
@@ -309,7 +311,7 @@ impl Painter<'_> {
         if room == 0 {
             return;
         }
-        let clipped = truncate_display_width(text, usize::from(room));
+        let clipped = truncate_display_width_with_mode(text, usize::from(room), self.unicode);
         self.buf
             .set_stringn(pos.x, pos.y, clipped, usize::from(room), style);
     }
@@ -620,16 +622,30 @@ pub(super) fn display_width(text: &str) -> usize {
 }
 
 pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
+    truncate_display_width_with_mode(text, max_cols, true)
+}
+
+fn truncate_display_width_with_mode(text: &str, max_cols: usize, unicode: bool) -> String {
     if max_cols == 0 {
         return String::new();
     }
     if display_width(text) <= max_cols {
         return text.to_owned();
     }
+    let ellipsis = if unicode {
+        "…"
+    } else if max_cols >= 4 {
+        "..."
+    } else {
+        "."
+    };
+    let ellipsis_width = display_width(ellipsis);
     let mut out = String::new();
     let mut used = 0usize;
-    let budget = if max_cols >= 2 {
-        max_cols - 1
+    let budget = if max_cols >= 2 && max_cols > ellipsis_width {
+        max_cols - ellipsis_width
+    } else if max_cols >= 2 {
+        0
     } else {
         max_cols
     };
@@ -643,8 +659,8 @@ pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
         out.push(ch);
         used += ch_width;
     }
-    if max_cols >= 2 && used < max_cols {
-        out.push('…');
+    if max_cols >= 2 && used + ellipsis_width <= max_cols {
+        out.push_str(ellipsis);
     }
     out
 }
