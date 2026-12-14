@@ -461,7 +461,7 @@ async fn approval_gate_rejects_bearer_403_and_runs_after_human_approval() {
     );
 
     let gate_tick = state
-        .tick(&invoker, sheeps_server::store::now_ms() + 10)
+        .tick(&invoker, sheeps_server::store::now_ms())
         .unwrap();
     assert!(gate_tick.blocked);
     let approval_id = gate_tick.approval_id.unwrap();

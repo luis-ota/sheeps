@@ -299,6 +299,7 @@ pub fn decide(
         return Err(ServerError::ApprovalOrderBlocked);
     }
 
+    let decided_at_ms = now_ms.max(record.requested_at_ms);
     let state = match decision {
         ApprovalDecision::Approve => "approved",
         ApprovalDecision::Deny => "denied",
@@ -307,7 +308,7 @@ pub fn decide(
         "UPDATE approvals
          SET state = ?2, decided_at_ms = ?3, decided_by = ?4, decision_reason = ?5
          WHERE approval_id = ?1 AND state = 'pending'",
-        rusqlite::params![approval_id, state, now_ms, human.actor(), reason],
+        rusqlite::params![approval_id, state, decided_at_ms, human.actor(), reason],
     )?;
     let resolution = match decision {
         ApprovalDecision::Approve => ApprovalResolution::Queued,
@@ -324,7 +325,7 @@ pub fn decide(
         approval_id,
         resolution,
         reason_code,
-        now_ms,
+        decided_at_ms,
     )?;
     audit::append(
         &tx,
@@ -345,7 +346,7 @@ pub fn decide(
                 "action_digest": &record.action_digest,
                 "reason": reason,
             }),
-            occurred_at_ms: now_ms,
+            occurred_at_ms: decided_at_ms,
         },
     )?;
     record = get_from(&tx, approval_id)?.ok_or(ServerError::Internal)?;
@@ -415,10 +416,11 @@ pub fn consume(
         }
         Err(error) => return Err(error),
     };
+    let consumed_at_ms = now_ms.max(record.requested_at_ms);
     tx.execute(
         "UPDATE approvals SET state = 'consumed', consumed_at_ms = ?2
          WHERE approval_id = ?1 AND state = 'approved'",
-        rusqlite::params![approval_id, now_ms],
+        rusqlite::params![approval_id, consumed_at_ms],
     )?;
     audit::append(
         &tx,
@@ -434,7 +436,7 @@ pub fn consume(
                 "work_item_id": record.work_item_id,
                 "action_digest": action_digest,
             }),
-            occurred_at_ms: now_ms,
+            occurred_at_ms: consumed_at_ms,
         },
     )?;
     tx.commit()?;

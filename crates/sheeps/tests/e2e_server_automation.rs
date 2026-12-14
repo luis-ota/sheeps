@@ -306,7 +306,7 @@ async fn server_http_runs_idempotency_cancel_and_sse_resume() {
         String::from_utf8_lossy(&init_out.stderr)
     );
     let bot_added = env.run_json(&["bots", "add", "mimosa", "--json"]);
-    assert_eq!(bot_added["name"], json!("mimosa"));
+    assert_eq!(bot_added["bot"]["name"], json!("mimosa"));
 
     // Start an in-process sheeps-server TCP listener with a scoped token and sheep spec.
     let store = Store::open(env.state_db_path()).expect("open store");

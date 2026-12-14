@@ -289,7 +289,13 @@ impl CoordinatorApi for StoreCoordinator<'_> {
         let mut store = self.state.lock_store()?;
         let connection = store.connection_mut();
         let bot_id = lookup_bot(connection, &request.sheep.name)?;
-        let raw_key = lookup_work_item_run_key(connection, &request.work_item_id)?
+        let existing_key = lookup_work_item_run_key(connection, &request.work_item_id)?;
+        let acceptance_criterion = if existing_key.is_some() {
+            "complete the requested task"
+        } else {
+            "complete the automation task"
+        };
+        let raw_key = existing_key
             .unwrap_or_else(|| format!("auto:{}:{}", request.automation_id, request.work_item_id));
         let idempotency_key = IdempotencyKey::new(raw_key).map_err(domain_error)?;
         let clock = SystemClock;
@@ -300,7 +306,7 @@ impl CoordinatorApi for StoreCoordinator<'_> {
             idempotency_key: idempotency_key.clone(),
             trigger: RunTrigger::Manual,
             task: request.task.clone(),
-            acceptance_criteria: vec!["complete the automation task".to_owned()],
+            acceptance_criteria: vec![acceptance_criterion.to_owned()],
         };
         let run = match service
             .create_run(&mut port, bot_id, new_run)
