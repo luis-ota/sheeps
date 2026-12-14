@@ -179,7 +179,7 @@ fn encode_event(event: &AuditEvent) -> StoredAuditEvent {
     StoredAuditEvent {
         call_id: event.call_id.clone(),
         occurred_at_ms: event.occurred_at.as_millis(),
-        tool: event.tool.name().to_owned(),
+        tool: event.tool.as_str().to_owned(),
         class: event.class.as_str().to_owned(),
         decision: encode_decision(event.decision).to_owned(),
         bot_id: event.bot_id.as_ulid().to_string(),
