@@ -18,6 +18,9 @@ pub enum Mode {
     Queue,
     Diag,
     PolicyReview,
+    Sessions,
+    Artifact,
+    QuitConfirm,
 }
 
 /// Resolved UI action. It carries no domain payload.
@@ -42,6 +45,17 @@ pub enum UiAction {
     CopyLast,
     Paste,
     Quit,
+    QuitConfirmYes,
+    QuitConfirmNo,
+    MoveUp,
+    MoveDown,
+    Select,
+    CancelQueueItem,
+    ResendQueueItem,
+    MarkDelivered,
+    RevokeGrant,
+    ArchiveSession,
+    NewSession,
     Ignore,
 }
 
@@ -62,6 +76,17 @@ pub enum ComposerAction {
     Diag,
     Quiet,
     Quit,
+    Diff,
+    Log,
+    Checks,
+    Export,
+    Bots,
+    Sessions,
+    NewSession,
+    ArchiveSession,
+    Reconnect,
+    ResumeSession,
+    OpenArtifact,
 }
 
 fn control(key: &KeyEvent) -> bool {
@@ -75,12 +100,42 @@ fn shift(key: &KeyEvent) -> bool {
 /// Translates one key in the current region.
 pub fn map_key(mode: Mode, key: KeyEvent) -> UiAction {
     match mode {
-        Mode::Palette | Mode::Help | Mode::Queue | Mode::Diag | Mode::PolicyReview => {
-            match key.code {
-                KeyCode::Esc => UiAction::CloseOverlay,
-                _ => UiAction::Ignore,
-            }
-        }
+        Mode::Palette | Mode::Help | Mode::PolicyReview | Mode::Artifact => match key.code {
+            KeyCode::Esc => UiAction::CloseOverlay,
+            KeyCode::Up => UiAction::MoveUp,
+            KeyCode::Down => UiAction::MoveDown,
+            _ => UiAction::Ignore,
+        },
+        Mode::Queue => match key.code {
+            KeyCode::Esc => UiAction::CloseOverlay,
+            KeyCode::Up | KeyCode::Char('k') => UiAction::MoveUp,
+            KeyCode::Down | KeyCode::Char('j') => UiAction::MoveDown,
+            KeyCode::Char('c') => UiAction::CancelQueueItem,
+            KeyCode::Char('r') => UiAction::ResendQueueItem,
+            KeyCode::Char('m') => UiAction::MarkDelivered,
+            _ => UiAction::Ignore,
+        },
+        Mode::Diag => match key.code {
+            KeyCode::Esc => UiAction::CloseOverlay,
+            KeyCode::Up | KeyCode::Char('k') => UiAction::MoveUp,
+            KeyCode::Down | KeyCode::Char('j') => UiAction::MoveDown,
+            KeyCode::Char('x') => UiAction::RevokeGrant,
+            _ => UiAction::Ignore,
+        },
+        Mode::Sessions => match key.code {
+            KeyCode::Esc => UiAction::CloseOverlay,
+            KeyCode::Up | KeyCode::Char('k') => UiAction::MoveUp,
+            KeyCode::Down | KeyCode::Char('j') => UiAction::MoveDown,
+            KeyCode::Enter => UiAction::Select,
+            KeyCode::Char('a') => UiAction::ArchiveSession,
+            KeyCode::Char('n') => UiAction::NewSession,
+            _ => UiAction::Ignore,
+        },
+        Mode::QuitConfirm => match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => UiAction::QuitConfirmYes,
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => UiAction::QuitConfirmNo,
+            _ => UiAction::Ignore,
+        },
         Mode::Gate => match key.code {
             KeyCode::Char(character) => match character.to_ascii_lowercase() {
                 'a' => UiAction::ApproveOnce,

@@ -46,6 +46,22 @@ pub fn default_command(adapter: &str, command: Vec<String>) -> Vec<String> {
     vec![binary.to_owned()]
 }
 
+/// Returns `true` when `--plain`, `NO_COLOR`, or `TERM=dumb` is active.
+pub fn is_plain_terminal(plain_flag: bool) -> bool {
+    plain_flag
+        || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+        || matches!(std::env::var("TERM").as_deref(), Ok("dumb"))
+}
+
+/// Resolves an optional adapter manifest path inside the workspace `.sheeps/adapters/`.
+fn resolve_manifest_path(cwd: &std::path::Path, adapter_id: &str) -> Option<std::path::PathBuf> {
+    let candidate = cwd
+        .join(".sheeps")
+        .join("adapters")
+        .join(format!("{adapter_id}.json"));
+    candidate.is_file().then_some(candidate)
+}
+
 /// Opens chat with the real durable store and `hc`.
 pub fn run(options: ChatOptions) -> Result<(), String> {
     let store = AppContext::default()
@@ -56,13 +72,21 @@ pub fn run(options: ChatOptions) -> Result<(), String> {
         ..Default::default()
     };
     let client: Arc<dyn HerdrPort> = Arc::new(HerdrClient::new(config));
-    let adapter = HerdrChatAdapter::new(
-        client,
-        ChatAdapterConfig::opaque(&options.flock_id, &options.adapter_id),
+    let manifest_path = resolve_manifest_path(&options.cwd, &options.adapter_id);
+    let adapter_config = ChatAdapterConfig::from_manifest_path(
+        &options.flock_id,
+        &options.adapter_id,
+        manifest_path.as_deref(),
     )
-    .map_err(|error| format!("chat adapter: {error}"))?;
-    let plain = options.plain;
-    let coordinator = ChatCoordinator::open(options, Box::new(adapter), store)?;
+    .map_err(|error| format!("chat manifest: {}", error.message))?;
+    let limited = adapter_config.degraded;
+    let manifest_hash = adapter_config.manifest_hash.map(|h| h.to_string());
+    let adapter = HerdrChatAdapter::new(client, adapter_config)
+        .map_err(|error| format!("chat adapter: {error}"))?;
+    let plain = is_plain_terminal(options.plain);
+    let mut coordinator = ChatCoordinator::open(options, Box::new(adapter), store)?;
+    coordinator.set_limited_adapter(limited);
+    coordinator.set_manifest_hash(manifest_hash);
     tui::run(coordinator, plain)
 }
 

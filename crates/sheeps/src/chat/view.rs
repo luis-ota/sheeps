@@ -14,6 +14,7 @@ use sheeps_core::time::Timestamp;
 use sheeps_store::Store;
 use sheeps_store::chat_model::{ChatMessageRecord, QueueItemRecord};
 
+use crate::chat::coordinator::ComposerAttachment;
 use crate::chat::keys::ComposerAction;
 
 /// Optional metric. `None` never becomes zero.
@@ -53,6 +54,25 @@ pub struct SessionSummary {
     pub gate_count: u32,
     pub queue_depth: u32,
     pub active: bool,
+    pub archived: bool,
+}
+
+/// Capability-aware metrics snapshot passed from the coordinator.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AdapterMetricsView {
+    pub tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub context_used: Option<u64>,
+    pub context_limit: Option<u64>,
+}
+
+/// Summary of a persisted chat artifact for the active session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactSummary {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub size_bytes: u64,
 }
 
 /// Semantic style of a part (color only reinforces it).
@@ -128,12 +148,17 @@ pub struct ActiveView {
     pub turn_elapsed: Metric,
     pub tokens: Metric,
     pub cost: Metric,
+    pub context: Metric,
     pub adapter_id: String,
+    pub limited_adapter: bool,
+    pub ungated: bool,
     pub unconfirmed_note: Option<String>,
     pub timeline: Vec<RenderMessage>,
     pub gate: Option<GateView>,
     pub auto_continue_prompt: Option<AutoContinuePromptView>,
     pub queue: Vec<QueueRow>,
+    pub artifacts: Vec<ArtifactSummary>,
+    pub pending_attachments: Vec<ComposerAttachment>,
     pub draft_body: String,
     pub draft_cursor: usize,
     pub palette: Vec<PaletteEntry>,
@@ -147,9 +172,32 @@ pub struct ChatSnapshot {
     pub active: ActiveView,
 }
 
-/// Palette entry: id, label, shortcut, availability and reason.
+/// Palette section group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteGroup {
+    Messages,
+    Approvals,
+    Review,
+    Session,
+    System,
+}
+
+impl PaletteGroup {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Messages => "messages",
+            Self::Approvals => "approvals",
+            Self::Review => "review",
+            Self::Session => "session",
+            Self::System => "system",
+        }
+    }
+}
+
+/// Palette entry: group, id, label, shortcut, availability and reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteEntry {
+    pub group: PaletteGroup,
     pub id: &'static str,
     pub title: &'static str,
     pub shortcut: &'static str,
@@ -163,6 +211,10 @@ pub struct ViewContext<'a> {
     pub manifest: &'a Manifest,
     pub policy_version: &'a str,
     pub role: &'a str,
+    pub limited_adapter: bool,
+    pub ungated: bool,
+    pub metrics: &'a AdapterMetricsView,
+    pub pending_attachments: &'a [ComposerAttachment],
 }
 
 fn clock_text(at: Timestamp) -> String {
@@ -351,6 +403,7 @@ pub fn build_snapshot(
                 gate_count,
                 queue_depth,
                 active: session.id == record.id,
+                archived: session.archived_at.is_some(),
             });
         }
         rows
@@ -364,12 +417,27 @@ pub fn build_snapshot(
         None => Metric::unreported("no turn running"),
     };
     let tokens = if context.manifest.capabilities.tokens {
-        Metric::unreported("adapter reports the field but this build does not read it")
+        match context.metrics.tokens {
+            Some(total) => Metric::reported(total.to_string()),
+            None => Metric::unreported("no token sample yet"),
+        }
     } else {
         Metric::unreported("adapter does not report")
     };
     let cost = if context.manifest.capabilities.cost {
-        Metric::unreported("adapter reports the field but this build does not read it")
+        match context.metrics.cost_usd {
+            Some(usd) => Metric::reported(format!("${usd:.4}")),
+            None => Metric::unreported("no cost sample yet"),
+        }
+    } else {
+        Metric::unreported("adapter does not report")
+    };
+    let context_metric = if context.manifest.capabilities.context {
+        match (context.metrics.context_used, context.metrics.context_limit) {
+            (Some(used), Some(limit)) => Metric::reported(format!("{used}/{limit}")),
+            (Some(used), None) => Metric::reported(used.to_string()),
+            _ => Metric::unreported("no context sample yet"),
+        }
     } else {
         Metric::unreported("adapter does not report")
     };
@@ -377,7 +445,9 @@ pub fn build_snapshot(
     let palette = palette_for(
         !pending.is_empty(),
         record.state,
-        queue.iter().any(|item| item.state == QueueState::Queued),
+        queue
+            .iter()
+            .any(|item| !matches!(item.state, QueueState::Acked | QueueState::Cancelled)),
         queue.iter().any(|item| item.state.in_flight()),
     );
 
@@ -396,7 +466,10 @@ pub fn build_snapshot(
         turn_elapsed,
         tokens,
         cost,
+        context: context_metric,
         adapter_id: record.adapter_id.clone(),
+        limited_adapter: context.limited_adapter,
+        ungated: context.ungated,
         unconfirmed_note: record
             .terminal_binding
             .as_ref()
@@ -407,6 +480,8 @@ pub fn build_snapshot(
             .map(|gate| gate_view(gate, 1, pending.len() as u32, now)),
         auto_continue_prompt: None,
         queue: queue_rows(&queue, now),
+        artifacts: Vec::new(),
+        pending_attachments: context.pending_attachments.to_vec(),
         draft_body: draft
             .as_ref()
             .map(|draft| draft.body.clone())
@@ -429,8 +504,11 @@ pub fn palette_for(
     has_queued: bool,
     has_in_flight: bool,
 ) -> Vec<PaletteEntry> {
+    let disconnected = state == SessionState::Disconnected;
     vec![
+        // Messages
         PaletteEntry {
+            group: PaletteGroup::Messages,
             id: "send",
             title: "send message",
             shortcut: "enter",
@@ -442,6 +520,7 @@ pub fn palette_for(
             },
         },
         PaletteEntry {
+            group: PaletteGroup::Messages,
             id: "queue",
             title: "queue message",
             shortcut: "ctrl+enter",
@@ -449,6 +528,7 @@ pub fn palette_for(
             reason: if gate_pending { "resolve the gate" } else { "" },
         },
         PaletteEntry {
+            group: PaletteGroup::Messages,
             id: "cancel",
             title: "cancel turn",
             shortcut: "esc esc",
@@ -460,6 +540,7 @@ pub fn palette_for(
             },
         },
         PaletteEntry {
+            group: PaletteGroup::Messages,
             id: "queue-view",
             title: "inspect queue",
             shortcut: "/queue",
@@ -467,6 +548,16 @@ pub fn palette_for(
             reason: if has_queued { "" } else { "queue is empty" },
         },
         PaletteEntry {
+            group: PaletteGroup::Messages,
+            id: "copy-last",
+            title: "copy last reply",
+            shortcut: "ctrl+y",
+            enabled: true,
+            reason: "",
+        },
+        // Approvals
+        PaletteEntry {
+            group: PaletteGroup::Approvals,
             id: "approve-once",
             title: "approve once",
             shortcut: "a",
@@ -474,6 +565,15 @@ pub fn palette_for(
             reason: if gate_pending { "" } else { "no gate pending" },
         },
         PaletteEntry {
+            group: PaletteGroup::Approvals,
+            id: "approve-turn",
+            title: "approve for turn",
+            shortcut: "t",
+            enabled: gate_pending,
+            reason: if gate_pending { "" } else { "no gate pending" },
+        },
+        PaletteEntry {
+            group: PaletteGroup::Approvals,
             id: "approve-flock",
             title: "approve for flock",
             shortcut: "f",
@@ -481,20 +581,114 @@ pub fn palette_for(
             reason: if gate_pending { "" } else { "no gate pending" },
         },
         PaletteEntry {
+            group: PaletteGroup::Approvals,
             id: "deny",
             title: "deny gate",
             shortcut: "d",
             enabled: gate_pending,
             reason: if gate_pending { "" } else { "no gate pending" },
         },
+        // Review & Artifacts
         PaletteEntry {
-            id: "copy-last",
-            title: "copy last reply",
-            shortcut: "y",
+            group: PaletteGroup::Review,
+            id: "diff",
+            title: "git diff",
+            shortcut: "/diff",
             enabled: true,
             reason: "",
         },
         PaletteEntry {
+            group: PaletteGroup::Review,
+            id: "log",
+            title: "terminal log",
+            shortcut: "/log",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Review,
+            id: "checks",
+            title: "checks report",
+            shortcut: "/checks",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Review,
+            id: "open-artifact",
+            title: "open latest artifact",
+            shortcut: "/open",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Review,
+            id: "export",
+            title: "export session",
+            shortcut: "/export",
+            enabled: true,
+            reason: "",
+        },
+        // Session & Flock
+        PaletteEntry {
+            group: PaletteGroup::Session,
+            id: "sessions",
+            title: "sessions picker",
+            shortcut: "/sessions",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Session,
+            id: "new-session",
+            title: "new session",
+            shortcut: "/new",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Session,
+            id: "bots",
+            title: "list bots",
+            shortcut: "/bots",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Session,
+            id: "archive-session",
+            title: "archive / restore session",
+            shortcut: "/archive",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::Session,
+            id: "reconnect",
+            title: "reconnect adapter",
+            shortcut: "/reconnect",
+            enabled: disconnected || state == SessionState::Unknown,
+            reason: if disconnected || state == SessionState::Unknown {
+                ""
+            } else {
+                "adapter is connected"
+            },
+        },
+        PaletteEntry {
+            group: PaletteGroup::Session,
+            id: "resume-session",
+            title: "resume session (gen+1)",
+            shortcut: "/resume",
+            enabled: disconnected || state == SessionState::Unknown,
+            reason: if disconnected || state == SessionState::Unknown {
+                ""
+            } else {
+                "terminal is active"
+            },
+        },
+        // System
+        PaletteEntry {
+            group: PaletteGroup::System,
             id: "toggle-sidebar",
             title: "toggle flock sidebar",
             shortcut: "ctrl+b",
@@ -502,20 +696,31 @@ pub fn palette_for(
             reason: "",
         },
         PaletteEntry {
-            id: "help",
-            title: "help",
-            shortcut: "?",
+            group: PaletteGroup::System,
+            id: "quiet",
+            title: "toggle quiet notifications",
+            shortcut: "/quiet",
             enabled: true,
             reason: "",
         },
         PaletteEntry {
+            group: PaletteGroup::System,
+            id: "help",
+            title: "help",
+            shortcut: "? /help",
+            enabled: true,
+            reason: "",
+        },
+        PaletteEntry {
+            group: PaletteGroup::System,
             id: "diag",
-            title: "diagnostics",
+            title: "diagnostics & grants",
             shortcut: "/diag",
             enabled: true,
             reason: "",
         },
         PaletteEntry {
+            group: PaletteGroup::System,
             id: "quit",
             title: "quit",
             shortcut: "ctrl+q",
@@ -533,15 +738,45 @@ pub fn palette_action(id: &str) -> Option<ComposerAction> {
         "cancel" => Some(ComposerAction::Cancel),
         "queue-view" => Some(ComposerAction::OpenQueue),
         "approve-once" => Some(ComposerAction::ApproveOnce),
+        "approve-turn" => Some(ComposerAction::ApproveTurn),
         "approve-flock" => Some(ComposerAction::ApproveFlock),
         "deny" => Some(ComposerAction::Deny),
         "copy-last" => Some(ComposerAction::CopyLast),
+        "diff" => Some(ComposerAction::Diff),
+        "log" => Some(ComposerAction::Log),
+        "checks" => Some(ComposerAction::Checks),
+        "open-artifact" => Some(ComposerAction::OpenArtifact),
+        "export" => Some(ComposerAction::Export),
+        "sessions" => Some(ComposerAction::Sessions),
+        "new-session" => Some(ComposerAction::NewSession),
+        "bots" => Some(ComposerAction::Bots),
+        "archive-session" => Some(ComposerAction::ArchiveSession),
+        "reconnect" => Some(ComposerAction::Reconnect),
+        "resume-session" => Some(ComposerAction::ResumeSession),
         "toggle-sidebar" => Some(ComposerAction::ToggleSidebar),
+        "quiet" => Some(ComposerAction::Quiet),
         "help" => Some(ComposerAction::Help),
         "diag" => Some(ComposerAction::Diag),
         "quit" => Some(ComposerAction::Quit),
         _ => None,
     }
+}
+
+/// Generates registry-driven `/help` rows directly from `palette_for(...)`.
+pub fn help_lines_from_palette(entries: &[PaletteEntry]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current_group: Option<PaletteGroup> = None;
+    for entry in entries {
+        if current_group != Some(entry.group) {
+            if current_group.is_some() {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{}]", entry.group.label()));
+            current_group = Some(entry.group);
+        }
+        lines.push(format!("  {:<26} {}", entry.title, entry.shortcut));
+    }
+    lines
 }
 
 /// Relative path shown in the header.
