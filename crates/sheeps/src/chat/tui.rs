@@ -147,7 +147,7 @@ impl App {
                 if let Some(gate) = &snapshot.active.gate
                     && self.notified_gates.insert(gate.id)
                 {
-                    self.emit_notification(&format!("sheeps gate: {}", gate.command));
+                    self.emit_notification(&format!("sheeps gate: {}", gate.command.display()));
                 }
                 let is_working = snapshot.active.state == SessionState::Working;
                 if self.was_working && !is_working && !self.terminal_focused {
@@ -1137,7 +1137,6 @@ pub fn run(coordinator: ChatCoordinator, plain: bool) -> Result<(), String> {
                 Ok(Event::Paste(text)) => app.handle_paste(&text),
                 Ok(Event::FocusGained) => app.terminal_focused = true,
                 Ok(Event::FocusLost) => app.terminal_focused = false,
-                Ok(_) => {}
                 Err(error) => break Err(format!("event: {error}")),
             },
             Ok(false) => {}

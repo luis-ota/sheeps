@@ -98,7 +98,7 @@ impl ChatCoordinator {
                 let _ =
                     self.finish_turn(turn.id, TurnOutcome::Unknown, None, Some("core_id_changed"));
             }
-            let next_gen = session.generation.saturating_add(1);
+            let next_gen = session.terminal_generation.saturating_add(1);
             let _ = self.store.set_chat_binding(
                 session.id,
                 None,

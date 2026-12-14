@@ -6,20 +6,19 @@ use std::sync::{Arc, Mutex};
 
 use sheeps_core::chat::{
     AckEvidence, AckKind, AdapterError, AdapterErrorClass, AdapterHealth, AdapterObservation,
-    ApprovalMode, ChatAdapter, DecisionKey, DeliveryEnvelope, DeliveryReceipt,
-    EnsureTerminalRequest, Manifest, SessionState, TerminalBinding, TurnOutcome, TurnState,
+    ChatAdapter, DeliveryEnvelope, DeliveryReceipt, EnsureTerminalRequest, Manifest, SessionState,
+    TerminalBinding, TurnOutcome, TurnState,
 };
-use sheeps_core::ids::WorkspaceId;
+use sheeps_core::ids::MemoryId;
 use sheeps_core::memory::{
-    EpisodeFilter, MemoryKind, MemoryScope, NewMemoryRecord, SourceKind, Trust, Verification,
+    Confidence, MemoryActor, MemoryKind, MemoryOrigin, MemoryScope, MemoryStatus,
+    MemoryWriteContext, NewMemory, Trust, Verification, WorkspaceId,
 };
+use sheeps_core::model::HumanId;
 use sheeps_core::secret::SecretValue;
 use sheeps_core::time::Timestamp;
-use sheeps_store::chat_model::{
-    ChatArtifactKind, ChatConnection, NewChatApproval, NewChatMessage, NewChatPart,
-};
-use sheeps_store::chat_traffic::ChatTrafficKind;
-use sheeps_store::{ReaderStore, Store};
+use sheeps_store::Store;
+use sheeps_store::chat_model::ChatArtifactKind;
 use tempfile::TempDir;
 use ulid::Ulid;
 
@@ -97,7 +96,7 @@ impl ChatAdapter for MockAdapter {
     fn send(&mut self, _binding: &TerminalBinding, envelope: &DeliveryEnvelope) -> DeliveryReceipt {
         DeliveryReceipt::Accepted {
             evidence: AckEvidence {
-                kind: AckKind::Adapter,
+                kind: AckKind::TurnStarted,
                 source: "mock".into(),
                 observed: "accepted".into(),
                 nonce: Some(envelope.nonce.clone()),
@@ -171,8 +170,8 @@ fn m4_git_diff_handles_renames_and_binary_files_and_persists_artifact() {
         .args(["mv", "old.txt", "new.txt"])
         .status()
         .unwrap();
-    fs::write(dir.join("hello.txt"), "v2\n").unwrap();
-    fs::write(dir.join("blob.bin"), [0_u8, 159, 146, 150, 0, 1, 2]).unwrap();
+    fs::write(dir.path().join("hello.txt"), "v2\n").unwrap();
+    fs::write(dir.path().join("blob.bin"), [0_u8, 159, 146, 150, 0, 1, 2]).unwrap();
     Command::new("git")
         .arg("-C")
         .arg(dir.path())
@@ -180,7 +179,8 @@ fn m4_git_diff_handles_renames_and_binary_files_and_persists_artifact() {
         .status()
         .unwrap();
 
-    let store = Store::open_in_memory().unwrap();
+    let store_dir = TempDir::new().unwrap();
+    let store = Store::open(store_dir.path().join("sheeps.db")).unwrap();
     let (adapter, _) = MockAdapter::new("core-1", Manifest::minimal("opencode"));
     let mut coord = ChatCoordinator::open(
         test_options(dir.path().to_path_buf(), "bot-a"),
@@ -208,7 +208,7 @@ fn m4_git_diff_handles_renames_and_binary_files_and_persists_artifact() {
 #[test]
 fn m4_write_scope_and_cross_session_conflict_warning() {
     let dir = TempDir::new().unwrap();
-    let store = Store::open_in_memory().unwrap();
+    let store = Store::open(dir.path().join("sheeps.db")).unwrap();
     let (adapter, _) = MockAdapter::new("core-1", Manifest::minimal("opencode"));
     let mut coord = ChatCoordinator::open(
         test_options(dir.path().to_path_buf(), "bot-a"),
@@ -239,7 +239,7 @@ fn m4_write_scope_and_cross_session_conflict_warning() {
 #[test]
 fn m4_log_redacts_secrets_and_caps_size_and_export_is_atomic_and_redacted() {
     let dir = TempDir::new().unwrap();
-    let store = Store::open_in_memory().unwrap();
+    let store = Store::open(dir.path().join("sheeps.db")).unwrap();
     let (adapter, mock_state) = MockAdapter::new("core-1", Manifest::minimal("opencode"));
     {
         let mut st = mock_state.lock().unwrap();
@@ -285,7 +285,7 @@ fn m4_log_redacts_secrets_and_caps_size_and_export_is_atomic_and_redacted() {
 fn m4_composer_attachments_enforce_workspace_fence_and_attach_parts() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("notes.md"), "# hello").unwrap();
-    let store = Store::open_in_memory().unwrap();
+    let store = Store::open(dir.path().join("sheeps.db")).unwrap();
     let (adapter, _) = MockAdapter::new("core-1", Manifest::minimal("opencode"));
     let mut coord = ChatCoordinator::open(
         test_options(dir.path().to_path_buf(), "bot-a"),
@@ -338,7 +338,7 @@ fn m5_palette_and_help_registry_snapshot_have_zero_orphans() {
 #[test]
 fn m5_queue_actions_safe_quit_notifications_and_capability_metrics() {
     let dir = TempDir::new().unwrap();
-    let store = Store::open_in_memory().unwrap();
+    let store = Store::open(dir.path().join("sheeps.db")).unwrap();
     let mut manifest = Manifest::minimal("opencode");
     manifest.capabilities.tokens = true;
     manifest.capabilities.cost = true;
@@ -382,7 +382,7 @@ fn m5_queue_actions_safe_quit_notifications_and_capability_metrics() {
 #[test]
 fn m6_core_id_change_invalidates_bindings_and_100_event_timeline_batch() {
     let dir = TempDir::new().unwrap();
-    let store = Store::open_in_memory().unwrap();
+    let store = Store::open(dir.path().join("sheeps.db")).unwrap();
     let (adapter, mock_state) = MockAdapter::new("core-1", Manifest::minimal("opencode"));
     let mut coord = ChatCoordinator::open(
         test_options(dir.path().to_path_buf(), "bot-a"),
@@ -412,26 +412,36 @@ fn m6_core_id_change_invalidates_bindings_and_100_event_timeline_batch() {
 #[test]
 fn cross_cutting_traffic_episode_and_frozen_core_memory() {
     let dir = TempDir::new().unwrap();
-    let mut store = Store::open_in_memory().unwrap();
-    let ws = WorkspaceId::new();
+    let mut store = Store::open(dir.path().join("sheeps.db")).unwrap();
+    let ws = WorkspaceId::new("ws-test").unwrap();
+    let actor = MemoryActor::Human(HumanId::new("user-1").unwrap());
+    let ctx = MemoryWriteContext::new(actor, "v1", None).unwrap();
     store
-        .create_memory(NewMemoryRecord {
-            scope: MemoryScope::workspace(ws),
-            kind: MemoryKind::Fact,
-            key: "build_tool".to_owned(),
-            body: "always use uv and bun".to_owned(),
-            trust: Trust::Human,
-            confidence: 1.0,
-            verification: Verification::Verified,
-            source_kind: SourceKind::Manual,
-            source_id: "test".to_owned(),
-            run_id: None,
-            episode_id: None,
-            observed_at: Timestamp::from_millis(1_000),
-            stale_after: None,
-            expires_at: None,
-            pinned: true,
-        })
+        .create_memory(
+            NewMemory {
+                id: MemoryId::from_ulid(Ulid::new()),
+                scope: MemoryScope::workspace(ws.clone()),
+                kind: MemoryKind::Fact,
+                subject: "build_tool".to_owned(),
+                body: "always use uv and bun".to_owned(),
+                tags: Vec::new(),
+                status: MemoryStatus::Active,
+                trust: Trust::Trusted,
+                confidence: Confidence::new(100).unwrap(),
+                verification: Verification::Verified,
+                origin: MemoryOrigin::Human(HumanId::new("user-1").unwrap()),
+                run_id: None,
+                episode_id: None,
+                observed_at: Timestamp::from_millis(1_000),
+                stale_after: None,
+                expires_at: None,
+                supersedes_id: None,
+                pinned: true,
+                locked: false,
+                now: Timestamp::from_millis(1_000),
+            },
+            ctx,
+        )
         .unwrap();
 
     let (adapter, _) = MockAdapter::new("core-1", Manifest::minimal("opencode"));

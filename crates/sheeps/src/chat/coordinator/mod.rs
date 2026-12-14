@@ -17,13 +17,13 @@ use std::path::PathBuf;
 use sheeps_core::accounts::{AutoContinueChoice, should_auto_continue};
 use sheeps_core::chat::{
     AdapterHealth, ApprovalMode, ChatApproval, ChatApprovalId, EnsureTerminalRequest, Fence,
-    FencePolicy, GateState, Grant, GrantId, Manifest, MessageId, Origin, PROTOCOL_GENERATION, Part,
-    PartId, QueueState, SessionId, SessionState, TerminalBinding, TrustedExecutables, TurnEndMode,
-    TurnId,
+    FencePolicy, GateState, Grant, GrantId, Manifest, MessageId, Origin, Part, PartId, QueueState,
+    SessionId, SessionState, TerminalBinding, TrustedExecutables, TurnEndMode, TurnId,
 };
 use sheeps_core::memory::EpisodeId;
 use sheeps_core::ports::{Clock, IdGenerator, UlidIdGenerator};
 use sheeps_core::time::Timestamp;
+use sheeps_herdr::PROTOCOL_GENERATION;
 use sheeps_store::chat_model::{
     ChatConnection, ChatSessionRecord, ChatTimelinePage, NewChatMessage, NewChatPart,
     NewChatSession, NewQueueItem, ResendChatItem, SubmitChatMessage,
@@ -982,18 +982,21 @@ impl ChatCoordinator {
             .map_err(|_| "id generation failed".to_owned())?;
         let created = self
             .store
-            .resend_chat_item(ResendChatItem {
-                old_id: old.id,
-                new_item: NewQueueItem {
-                    id: new_id,
-                    body: old.body,
-                    created_at: now,
-                    retry_of: Some(old.id),
+            .resend_chat_item(
+                ResendChatItem {
+                    old_id: old.id,
+                    new_item: NewQueueItem {
+                        id: new_id,
+                        body: old.body,
+                        created_at: now,
+                        retry_of: Some(old.id),
+                    },
+                    message_id,
+                    part_id,
+                    actor_id: actor,
                 },
-                message_id,
-                part_id,
-                actor_id: actor,
-            })
+                now,
+            )
             .map_err(|error| format!("resend #{seq}: {error}"))?;
         self.notice = Some(format!("queued resend #{} of #{seq}", created.seq));
         Ok(created.seq)
@@ -1113,7 +1116,7 @@ impl ChatCoordinator {
             .store
             .get_chat_session(self.session)
             .map_err(|error| format!("session: {error}"))?;
-        let next_gen = record.generation.saturating_add(1).max(1);
+        let next_gen = record.terminal_generation.saturating_add(1).max(1);
         let binding = self
             .adapter
             .ensure_terminal(EnsureTerminalRequest {
@@ -1244,7 +1247,7 @@ impl ChatCoordinator {
                 "  - {} [{}] {}",
                 g.id,
                 g.scope.word(),
-                g.command_pattern
+                g.command_hash
             ));
         }
         Ok(lines.join("\n"))
